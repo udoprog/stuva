@@ -9,7 +9,7 @@ use kolli::{deb, msi, msix, rpm};
 use roxmltree::Document;
 
 use super::error::{Error, Kind};
-use super::{Archive, Entry, EntryKind};
+use super::{Archive, Entry, EntryKind, MAX_PACKAGE_MEMORY};
 use crate::fs::{Filesystem, ReadFile};
 
 type Result<T> = core::result::Result<T, Error>;
@@ -66,6 +66,16 @@ fn open(fs: &dyn Filesystem, path: &Path) -> Result<Input> {
     Ok(BufReader::new(fs.open(path).map_err(Kind::Open)?))
 }
 
+fn open_deb(fs: &dyn Filesystem, path: &Path) -> Result<deb::Reader<Input>> {
+    deb::Reader::with_memory_limit(open(fs, path)?, MAX_PACKAGE_MEMORY)
+        .map_err(failed(Archive::Deb))
+}
+
+fn open_rpm(fs: &dyn Filesystem, path: &Path) -> Result<rpm::Reader<Input>> {
+    rpm::Reader::with_memory_limit(open(fs, path)?, MAX_PACKAGE_MEMORY)
+        .map_err(failed(Archive::Rpm))
+}
+
 fn failed(format: Archive) -> impl Fn(kolli::Error) -> Error {
     move |e| Kind::PackageRead(format, e).into()
 }
@@ -88,11 +98,11 @@ pub(super) fn metadata(
 
     Ok(match format {
         Archive::Deb => {
-            let r = deb::Reader::new(open(fs, path)?).map_err(failed)?;
+            let r = open_deb(fs, path)?;
             found(r.name(), r.version().map(upstream), r.architecture())
         }
         Archive::Rpm => {
-            let r = rpm::Reader::new(open(fs, path)?).map_err(failed)?;
+            let r = open_rpm(fs, path)?;
             found(r.name(), Some(r.version()), r.architecture())
         }
         Archive::Msi => {
@@ -120,7 +130,7 @@ pub(super) fn read_deb(
     reader: &mut dyn FnMut(&mut dyn Entry) -> Result<()>,
 ) -> Result<()> {
     let failed = failed(Archive::Deb);
-    let mut package = deb::Reader::new(open(fs, path)?).map_err(&failed)?;
+    let mut package = open_deb(fs, path)?;
     let mut files = package.files().map_err(&failed)?;
 
     while let Some(mut file) = files.next_file().map_err(&failed)? {
@@ -150,7 +160,7 @@ pub(super) fn read_rpm(
     reader: &mut dyn FnMut(&mut dyn Entry) -> Result<()>,
 ) -> Result<()> {
     let failed = failed(Archive::Rpm);
-    let mut package = rpm::Reader::new(open(fs, path)?).map_err(&failed)?;
+    let mut package = open_rpm(fs, path)?;
     let mut files = package.files().map_err(&failed)?;
 
     // These come before the file which they are another name for, while an

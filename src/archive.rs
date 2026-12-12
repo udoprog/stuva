@@ -61,6 +61,10 @@ const MSIX_MANIFEST: &str = "AppxManifest.xml";
 /// (128 MiB), while the formats themselves allow for 4 GiB and more.
 const MAX_WINDOW: u32 = 128 << 20;
 
+/// How much memory can be used to decompress a deb or rpm. Some large ones are
+/// made with a window of 256 MiB, and the decoder needs a little besides that.
+const MAX_PACKAGE_MEMORY: u64 = 257 << 20;
+
 fn too_large_window() -> io::Error {
     io::Error::new(
         ErrorKind::OutOfMemory,

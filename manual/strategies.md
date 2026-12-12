@@ -178,7 +178,8 @@ system, so absolute paths in those are [dealt with](packages.md#packages-for-oth
 instead.
 
 A `.tar.xz` or `.tar.zst` which needs a window of more than 128 MiB to be
-decompressed is also refused. `xz -9` and `zstd --long=27` stay within that.
+decompressed is also refused. `xz -9` and `zstd --long=27` stay within that. A
+`.deb` or `.rpm` can need a window of up to 256 MiB, which some large ones do.
 
 ## If something goes wrong
 

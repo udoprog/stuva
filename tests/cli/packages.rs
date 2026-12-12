@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use kolli::{deb, msi, msix, rpm};
 use stuva::fs::Filesystem;
 
-use crate::fixtures::{Item, program, tar, tar_gz, target, zip};
+use crate::fixtures::{Item, program, tar, tar_gz, target, xz_with_window, zip};
 use crate::server::Asset;
 use crate::windows::windows_program;
 use crate::{Env, Output, pairs};
@@ -86,13 +86,18 @@ fn tool_msix(version: &str) -> Vec<u8> {
 
 /// A deb with anything in it, which the builder does not allow.
 fn deb_of(items: &[Item<'_>]) -> Vec<u8> {
+    deb_with("data.tar", tar(items))
+}
+
+/// A deb with the given member for its files.
+fn deb_with(data_name: &str, data: Vec<u8>) -> Vec<u8> {
     let control = b"Package: tool\nVersion: 1.0-1\nArchitecture: all\n";
     let mut out = b"!<arch>\n".to_vec();
 
     for (name, data) in [
         ("debian-binary", b"2.0\n".to_vec()),
         ("control.tar", tar(&[Item::File("control", control)])),
-        ("data.tar", tar(items)),
+        (data_name, data),
     ] {
         let size = data.len();
         let header = format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{size:<10}`\n", 0, 0, 0, 644);
@@ -111,6 +116,12 @@ type RpmFile<'a> = (&'a str, u16, u32, &'a [u8]);
 /// An rpm with anything in it, which the builder does not allow. Files with the
 /// same inode are the same, and the contents come with the last of them.
 fn rpm_of(files: &[RpmFile<'_>]) -> Vec<u8> {
+    rpm_with(files, None)
+}
+
+/// Like [`rpm_of`], with a payload which is compressed with xz if a size of its
+/// dictionary is given.
+fn rpm_with(files: &[RpmFile<'_>], window: Option<u32>) -> Vec<u8> {
     const INT16: u32 = 3;
     const INT32: u32 = 4;
     const STRING: u32 = 6;
@@ -139,7 +150,7 @@ fn rpm_of(files: &[RpmFile<'_>]) -> Vec<u8> {
     let modes: Vec<u8> = files.iter().flat_map(|f| f.1.to_be_bytes()).collect();
     let mut targets = targets.iter().map(|t| std::str::from_utf8(t).unwrap());
 
-    let tags: [(u32, u32, u32, Vec<u8>); 14] = [
+    let mut tags: Vec<(u32, u32, u32, Vec<u8>)> = vec![
         (1000, STRING, 1, b"tool\0".to_vec()),
         (1001, STRING, 1, b"1.0\0".to_vec()),
         (1002, STRING, 1, b"1\0".to_vec()),
@@ -165,6 +176,10 @@ fn rpm_of(files: &[RpmFile<'_>]) -> Vec<u8> {
         ),
         (1124, STRING, 1, b"cpio\0".to_vec()),
     ];
+
+    if window.is_some() {
+        tags.push((1125, STRING, 1, b"xz\0".to_vec()));
+    }
 
     let (mut index, mut store) = (Vec::new(), Vec::new());
 
@@ -211,7 +226,12 @@ fn rpm_of(files: &[RpmFile<'_>]) -> Vec<u8> {
     }
 
     entry("TRAILER!!!", 0, 0, b"");
-    out.extend(payload);
+
+    match window {
+        Some(size) => out.extend(xz_with_window(&payload, size)),
+        None => out.extend(payload),
+    }
+
     out
 }
 
@@ -668,6 +688,30 @@ async fn truncated_packages_leave_nothing_behind() {
         }
 
         env.install_package(name, package).await;
+    }
+}
+
+#[tokio::test]
+async fn packages_with_a_large_window() {
+    const SCRIPT: &[u8] = b"#!/bin/sh\n";
+    type WithWindow = fn(u32) -> Vec<u8>;
+
+    let deb = |window| {
+        let data = tar(&[Item::Script("usr/bin/tool", SCRIPT)]);
+        deb_with("data.tar.xz", xz_with_window(&data, window))
+    };
+
+    let rpm = |window| rpm_with(&[("usr/bin/tool", 0o100755, 1, SCRIPT)], Some(window));
+
+    let packs: [(&str, WithWindow); 2] = [("tool.deb", deb), ("tool.rpm", rpm)];
+
+    for (name, pack) in packs {
+        let env = Env::new().await;
+        env.rejects_package(name, pack(384 << 20), "memory limit reached")
+            .await;
+        env.install_package(name, pack(256 << 20)).await;
+        let installed = env.package("tool/1.0/usr/bin/tool");
+        assert_eq!(env.read(installed), SCRIPT, "{name}");
     }
 }
 

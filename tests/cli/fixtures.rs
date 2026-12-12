@@ -64,6 +64,16 @@ pub fn tar_xz(items: &[Item<'_>]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
+/// Compress with a dictionary of the given size, which is what has to be kept
+/// in memory to decompress it.
+pub fn xz_with_window(data: &[u8], dict_size: u32) -> Vec<u8> {
+    let mut options = XzOptions::with_preset(0);
+    options.lzma_options.dict_size = dict_size;
+    let mut encoder = XzWriter::new(Vec::new(), options).unwrap();
+    encoder.write_all(data).unwrap();
+    encoder.finish().unwrap()
+}
+
 pub fn tar_zst(items: &[Item<'_>]) -> Vec<u8> {
     compress_to_vec(tar(items).as_slice(), CompressionLevel::Fastest)
 }
