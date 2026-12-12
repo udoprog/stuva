@@ -22,6 +22,8 @@ const MAX_DEPTH: usize = 4;
 /// Everything there is to know about an archive before installing it.
 pub struct Inspection {
     pub file: String,
+    /// The platform to install it for.
+    pub target: Host,
     pub tree: Tree,
     pub identity: Identity,
     pub outcome: Outcome,
@@ -38,14 +40,14 @@ impl Inspection {
 
     /// Describe the archive to the user. Text from the archive is made safe to
     /// print.
-    pub fn describe(&self, dirs: &Dirs, host: &Host) -> String {
+    pub fn describe(&self, dirs: &Dirs) -> String {
         let mut out = String::new();
         // Writing to a string does not fail.
-        _ = self.write(&mut out, dirs, host);
+        _ = self.write(&mut out, dirs);
         out
     }
 
-    fn write(&self, out: &mut String, dirs: &Dirs, host: &Host) -> core::fmt::Result {
+    fn write(&self, out: &mut String, dirs: &Dirs) -> core::fmt::Result {
         writeln!(out, "{}", sanitize(&self.file))?;
 
         let found = |out: &mut String, what: &str, found: &Option<Found>| match found {
@@ -73,7 +75,10 @@ impl Inspection {
                     let how = match link.kind {
                         LinkKind::Symlink => "links to",
                         LinkKind::Wrapper => "runs",
+                        LinkKind::Wine => "uses Wine to run",
                         LinkKind::Desktop => "adapted from",
+                        LinkKind::Launcher => "starts",
+                        LinkKind::Icon => "is the icon of",
                     };
 
                     writeln!(
@@ -104,7 +109,7 @@ impl Inspection {
 
                 let remarks = strategy::remarks(&Context {
                     tree: &self.tree,
-                    host,
+                    host: &self.target,
                     name: name.unwrap_or_default(),
                 });
 

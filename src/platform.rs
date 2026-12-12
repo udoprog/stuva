@@ -10,6 +10,8 @@ use crate::fs::Filesystem;
 pub enum Os {
     Linux,
     Macos,
+    /// Programs for it are run through Wine.
+    Windows,
     /// Something stuva does not run on.
     Other(&'static str),
 }
@@ -39,7 +41,8 @@ pub struct Platform {
     pub libc: Option<Libc>,
 }
 
-/// The platform stuva runs on.
+/// The platform to install things for, which is the one that stuva runs on
+/// unless something else is asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Host {
     pub os: Os,
@@ -81,11 +84,33 @@ impl Host {
         Self { os, arch, libc }
     }
 
+    /// The platform to install things for if `platform` is asked for, with what
+    /// it leaves out being the same as here where that makes sense.
+    pub fn with(&self, platform: Platform) -> Self {
+        let os = platform.os.unwrap_or(self.os);
+
+        let arch = platform.arch.unwrap_or(match (self.os, os) {
+            // Wine only runs programs for x86 on macOS, whatever it runs on.
+            (Os::Macos, Os::Windows) => Arch::X86_64,
+            _ => self.arch,
+        });
+
+        let libc = platform
+            .libc
+            .unwrap_or(if os == self.os { self.libc } else { Libc::Gnu });
+
+        Self { os, arch, libc }
+    }
+
     /// Test if binaries for the given architecture run here.
     pub fn runs(&self, arch: Arch) -> bool {
         self.arch == arch
             || arch == Arch::Universal
-            || (self.os == Os::Linux && self.arch == Arch::X86_64 && arch == Arch::X86)
+            || matches!(
+                (self.os, self.arch, arch),
+                (Os::Linux | Os::Windows, Arch::X86_64, Arch::X86)
+                    | (Os::Windows, Arch::Aarch64, Arch::X86_64 | Arch::X86)
+            )
     }
 }
 
@@ -111,11 +136,9 @@ impl Word {
             "linux32" => Self::Both(Os::Linux, Arch::X86),
             "darwin" | "macos" | "osx" | "mac" | "apple" => Self::Os(Os::Macos),
             "macos64" | "osx64" | "darwin64" => Self::Both(Os::Macos, Arch::X86_64),
-            "windows" | "win" | "msvc" | "gnullvm" | "mingw" | "mingw64" => {
-                Self::Os(Os::Other("windows"))
-            }
-            "win64" | "windows64" => Self::Both(Os::Other("windows"), Arch::X86_64),
-            "win32" | "windows32" => Self::Both(Os::Other("windows"), Arch::X86),
+            "windows" | "win" | "msvc" | "gnullvm" | "mingw" | "mingw64" => Self::Os(Os::Windows),
+            "win64" | "windows64" => Self::Both(Os::Windows, Arch::X86_64),
+            "win32" | "windows32" => Self::Both(Os::Windows, Arch::X86),
             "freebsd" => Self::Os(Os::Other("freebsd")),
             "netbsd" => Self::Os(Os::Other("netbsd")),
             "openbsd" => Self::Os(Os::Other("openbsd")),
@@ -147,6 +170,13 @@ impl Word {
 }
 
 impl Platform {
+    /// Windows on any architecture.
+    pub const WINDOWS: Self = Self {
+        os: Some(Os::Windows),
+        arch: None,
+        libc: None,
+    };
+
     /// Add what a word says. The last word wins, except that more specific
     /// architectures and operating systems are kept: `linux-android` is
     /// Android and `arm-unknown-linux-gnueabihf` is arm.
@@ -159,7 +189,7 @@ impl Platform {
             Word::Filler => (None, None, None),
         };
 
-        if !matches!(self.os, Some(Os::Other(..))) {
+        if !matches!(self.os, Some(Os::Windows | Os::Other(..))) {
             self.os = os.or(self.os);
         }
 
@@ -178,6 +208,7 @@ impl fmt::Display for Os {
         f.write_str(match self {
             Self::Linux => "linux",
             Self::Macos => "macos",
+            Self::Windows => "windows",
             Self::Other(name) => name,
         })
     }

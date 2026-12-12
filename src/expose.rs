@@ -1,5 +1,7 @@
 //! Exposing what is in packages to the rest of the system.
 
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -7,12 +9,17 @@ use anyhow::{Context, Result, anyhow};
 
 use crate::db::{Checksum, Placed};
 use crate::dirs::Dirs;
+use crate::exe;
+use crate::format::{HEAD, is_graphical};
 use crate::fs::{Filesystem, Kind, optional};
 use crate::strategy::{Area, Link, LinkKind};
 use crate::unpack::checksum;
 
 /// Starts the line in generated files which tells which package they are for.
 const MARKER: &str = "# stuva-package: ";
+
+/// Runs `$program` through Wine or Proton, depending on if it is `$graphical`.
+const WINE: &str = include_str!("expose/wine.sh");
 
 /// Something which is ready to be put in place.
 pub struct Ready {
@@ -23,7 +30,7 @@ pub struct Ready {
 
 enum Content {
     Symlink(PathBuf),
-    File { text: String, executable: bool },
+    File { data: Vec<u8>, executable: bool },
 }
 
 impl Ready {
@@ -31,7 +38,7 @@ impl Ready {
     pub fn checksum(&self) -> Option<Checksum> {
         match &self.content {
             Content::Symlink(..) => None,
-            Content::File { text, .. } => Some(checksum(text.as_bytes())),
+            Content::File { data, .. } => Some(checksum(data)),
         }
     }
 }
@@ -70,6 +77,7 @@ pub fn prepare(
     };
 
     let mut out = Vec::new();
+    let mut bundled = HashMap::new();
 
     for link in links {
         let source = link.source.to_path(package);
@@ -77,9 +85,22 @@ pub fn prepare(
         let content = match link.kind {
             LinkKind::Symlink => Content::Symlink(source),
             LinkKind::Wrapper => Content::File {
-                text: wrapper(name, &source)?,
+                data: wrapper(name, &source)?.into_bytes(),
                 executable: true,
             },
+            LinkKind::Wine => {
+                let path = link.source.to_path(dir);
+                let mut head = Vec::new();
+
+                fs.open(&path)
+                    .and_then(|file| file.take(HEAD as u64).read_to_end(&mut head))
+                    .with_context(|| format!("reading {}", path.display()))?;
+
+                Content::File {
+                    data: wine(name, &source, is_graphical(&head))?.into_bytes(),
+                    executable: true,
+                }
+            }
             LinkKind::Desktop => {
                 let path = link.source.to_path(dir);
 
@@ -96,7 +117,60 @@ pub fn prepare(
                 };
 
                 Content::File {
-                    text,
+                    data: text.into_bytes(),
+                    executable: false,
+                }
+            }
+            LinkKind::Launcher | LinkKind::Icon => {
+                let found = match bundled.entry(&link.source) {
+                    Entry::Occupied(entry) => entry.into_mut(),
+                    Entry::Vacant(entry) => {
+                        let path = link.source.to_path(dir);
+                        let data = fs
+                            .read(&path)
+                            .with_context(|| format!("reading {}", path.display()))?;
+                        entry.insert(exe::read(&data, &format!("\n{MARKER}{name}\n")))
+                    }
+                };
+
+                let data = if link.kind == LinkKind::Icon {
+                    let Some(icon) = &found.icon else {
+                        tracing::debug!("{} has no icon", link.source);
+                        continue;
+                    };
+
+                    icon.clone()
+                } else {
+                    let sibling = |area, kind: &[LinkKind]| {
+                        links
+                            .iter()
+                            .find(|l| {
+                                l.area == area && kind.contains(&l.kind) && l.source == link.source
+                            })
+                            .map(|l| (l.dest.as_str(), l.dest.to_path(dirs.area(area))))
+                    };
+
+                    let Some((command, program)) = sibling(Area::Bin, &[LinkKind::Wine]) else {
+                        continue;
+                    };
+
+                    let icon = match &found.icon {
+                        Some(..) => sibling(Area::Data, &[LinkKind::Icon]),
+                        None => None,
+                    };
+
+                    launcher(
+                        name,
+                        found.title.as_deref().unwrap_or(command),
+                        &program,
+                        icon.as_ref().map(|(_, path)| path.as_path()),
+                        &source,
+                    )?
+                    .into_bytes()
+                };
+
+                Content::File {
+                    data,
                     executable: false,
                 }
             }
@@ -165,9 +239,7 @@ pub fn place(fs: &dyn Filesystem, ready: &Ready) -> Result<()> {
 
     let result = match &ready.content {
         Content::Symlink(target) => fs.symlink(target, &temporary),
-        Content::File { text, executable } => {
-            fs.write_new(&temporary, text.as_bytes(), *executable)
-        }
+        Content::File { data, executable } => fs.write_new(&temporary, data, *executable),
     }
     .and_then(|()| fs.rename(&temporary, path));
 
@@ -214,14 +286,30 @@ pub fn intact(fs: &dyn Filesystem, package: &Path, placed: &Placed) -> bool {
 
 /// A script which runs the program at `path` by its real path.
 fn wrapper(name: &str, path: &Path) -> Result<String> {
-    let path = path
-        .to_str()
-        .ok_or_else(|| anyhow!("{} is not valid unicode", path.display()))?;
+    let path = quote_path(path)?;
+    Ok(format!("{}exec {path} \"$@\"\n", script(name)))
+}
+
+/// A script which runs the program for Windows at `path` through Wine.
+fn wine(name: &str, path: &Path, graphical: bool) -> Result<String> {
+    let path = quote_path(path)?;
+    let graphical = if graphical { "yes" } else { "no" };
 
     Ok(format!(
-        "#!/bin/sh\n{MARKER}{name}\n# Generated by stuva, changes are going to be lost.\nexec {} \"$@\"\n",
-        quote_shell(path)
+        "{}program={path}\ngraphical={graphical}\n\n{WINE}",
+        script(name)
     ))
+}
+
+/// The start of a generated script.
+fn script(name: &str) -> String {
+    format!("#!/bin/sh\n{MARKER}{name}\n# Generated by stuva, changes are going to be lost.\n")
+}
+
+fn quote_path(path: &Path) -> Result<String> {
+    path.to_str()
+        .map(quote_shell)
+        .ok_or_else(|| anyhow!("{} is not valid unicode", path.display()))
 }
 
 fn quote_shell(text: &str) -> String {
@@ -272,6 +360,57 @@ fn desktop<'a>(
     runs.then_some(out)
 }
 
+/// A desktop entry for the program for Windows at `source`, which is run by
+/// `program`.
+fn launcher(
+    name: &str,
+    title: &str,
+    program: &Path,
+    icon: Option<&Path>,
+    source: &Path,
+) -> Result<String> {
+    let text = |path: &Path| {
+        path.to_str()
+            .map(escape)
+            .ok_or_else(|| anyhow!("{} is not valid unicode", path.display()))
+    };
+
+    let exec = program
+        .to_str()
+        .map(quote_exec)
+        .ok_or_else(|| anyhow!("{} is not valid unicode", program.display()))?;
+
+    let mut out = format!(
+        "{MARKER}{name}\n[Desktop Entry]\nType=Application\nName={}\nExec={exec}\n",
+        escape(title)
+    );
+
+    if let Some(icon) = icon {
+        out.push_str(&format!("Icon={}\n", text(icon)?));
+    }
+
+    // Programs for Windows are used to being started where they are.
+    if let Some(dir) = source.parent() {
+        out.push_str(&format!("Path={}\n", text(dir)?));
+    }
+
+    // What Wine calls their windows.
+    if let Some(file) = source.file_name() {
+        let class = file.to_string_lossy().to_lowercase();
+        out.push_str(&format!("StartupWMClass={}\n", escape(&class)));
+    }
+
+    Ok(out)
+}
+
+/// Escape the value of a desktop entry, where a line break would otherwise
+/// start another one.
+fn escape(text: &str) -> String {
+    text.replace('\\', r"\\")
+        .replace('\n', r"\n")
+        .replace('\r', r"\r")
+}
+
 /// Split the command off of the value of `Exec`.
 fn split_command(value: &str) -> (&str, &str) {
     if let Some(rest) = value.strip_prefix('"')
@@ -306,6 +445,8 @@ fn quote_exec(path: &str) -> String {
                 out.push_str(r"\\");
                 out.push(c);
             }
+            '\n' => out.push_str(r"\n"),
+            '\r' => out.push_str(r"\r"),
             c => out.push(c),
         }
     }
@@ -316,9 +457,206 @@ fn quote_exec(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::{Path, PathBuf};
+    use std::process::Command;
+    use std::time::{Duration, SystemTime};
 
-    use super::{desktop, quote_exec, wrapper};
+    use tempfile::TempDir;
+
+    use super::{desktop, launcher, quote_exec, wrapper};
+
+    /// Write a script which tells how it was run.
+    fn fake(path: &Path, text: &str) {
+        fake_script(path, &format!("echo \"{text}\" \"$@\"\n"));
+    }
+
+    /// Write something which sets up prefixes like Proton does, and keeps track
+    /// of every time.
+    fn fake_proton(path: &Path, name: &str) {
+        let text = format!(
+            r#"if [ "$1" != runinprefix ]; then
+    echo "$1" >> "$STEAM_COMPAT_DATA_PATH/setups"
+    echo "${{0%/proton}}/files/lib/" > "$STEAM_COMPAT_DATA_PATH/config_info"
+    echo 1 > "$STEAM_COMPAT_DATA_PATH/version"
+fi
+
+echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
+"#
+        );
+        fake_script(path, &text);
+
+        // Long before any prefix is set up.
+        set_modified(path, SystemTime::UNIX_EPOCH);
+    }
+
+    fn fake_script(path: &Path, text: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, format!("#!/bin/sh\n{text}")).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn set_modified(path: &Path, at: SystemTime) {
+        let file = fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(at).unwrap();
+    }
+
+    /// Somewhere to run the script for Wine, where none of what is actually
+    /// installed is found.
+    struct Scripts {
+        dir: TempDir,
+    }
+
+    impl Scripts {
+        fn new() -> Self {
+            let this = Self {
+                dir: tempfile::tempdir().unwrap(),
+            };
+
+            fs::create_dir_all(this.path("home")).unwrap();
+            fs::create_dir_all(this.path("bin")).unwrap();
+
+            for tool in ["sed", "sort", "tail", "cut", "mkdir", "grep"] {
+                let path = ["/usr/bin", "/bin"]
+                    .map(|dir| Path::new(dir).join(tool))
+                    .into_iter()
+                    .find(|path| path.exists())
+                    .unwrap();
+                symlink(path, this.path("bin").join(tool)).unwrap();
+            }
+
+            this
+        }
+
+        fn path(&self, path: &str) -> PathBuf {
+            self.dir.path().join(path)
+        }
+
+        fn run(&self, graphical: bool, wine: Option<&str>) -> String {
+            let system = self.path("system");
+            let script = super::wine("a", Path::new("/o'a b/x.exe"), graphical)
+                .unwrap()
+                .replace("/usr/share/steam", system.to_str().unwrap());
+            let path = self.path("script");
+            fs::write(&path, script).unwrap();
+
+            let mut command = Command::new("/bin/sh");
+
+            command
+                .arg(&path)
+                .args(["1 2", "3"])
+                .env_clear()
+                .env("HOME", self.path("home"))
+                .env("PATH", self.path("bin"));
+
+            if let Some(wine) = wine {
+                command.env("STUVA_WINE", wine);
+            }
+
+            let output = command.output().unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(output.status.success(), stderr.is_empty(), "{stderr}");
+            String::from_utf8(output.stdout).unwrap() + &stderr
+        }
+    }
+
+    #[test]
+    fn finds_wine() {
+        let scripts = Scripts::new();
+        let run = |wine: Option<&str>| scripts.run(true, wine);
+
+        assert!(run(None).contains("needs Wine"));
+
+        // Something else which is called the same.
+        fake(&scripts.path("bin/proton"), "profiler");
+        assert!(run(None).contains("needs Wine"));
+
+        let data = scripts.path("home/.local/share/stuva/proton");
+
+        let finds = |path: &Path| {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            fake_proton(&path.join("proton"), name);
+
+            assert_eq!(
+                run(None),
+                format!("{name}: {} run /o'a b/x.exe 1 2 3\n", data.display())
+            );
+        };
+
+        // Does not need Steam to have been started.
+        finds(&scripts.path("system/compatibilitytools.d/A-Proton"));
+
+        let steam = scripts.path("home/.local/share/Steam");
+        let library = scripts.path("a library");
+        fs::create_dir_all(steam.join("steamapps")).unwrap();
+
+        let list = format!(
+            "\"libraryfolders\"\n{{\n\t\"0\"\n\t{{\n\t\t\"path\"\t\t\"{}\"\n\t\t\"label\"\t\t\"\"\n\t}}\n\t\"1\"\n\t{{\n\t\t\"path\"\t\t\"/not/mounted\"\n\t}}\n}}\n",
+            library.display()
+        );
+        fs::write(steam.join("steamapps/libraryfolders.vdf"), list).unwrap();
+
+        // Every one of these goes before those which are already there.
+        for path in [
+            steam.join("compatibilitytools.d/GE-Proton10-4"),
+            library.join("steamapps/common/Proton - Experimental"),
+            steam.join("steamapps/common/Proton 9.0 (Beta)"),
+            library.join("steamapps/common/Proton 10.0"),
+        ] {
+            finds(&path);
+        }
+
+        fake(&scripts.path("bin/wine"), "wine");
+        assert_eq!(run(None), "wine /o'a b/x.exe 1 2 3\n");
+        assert!(run(Some("proton")).starts_with("Proton 10.0: "));
+
+        let other = scripts.path("other/proton");
+        fake(&other, "other");
+        assert_eq!(run(other.to_str()), "other run /o'a b/x.exe 1 2 3\n");
+
+        let other = scripts.path("other/wine");
+        fake(&other, "wine 2");
+        assert_eq!(run(other.to_str()), "wine 2 /o'a b/x.exe 1 2 3\n");
+    }
+
+    #[test]
+    fn sets_up_proton_for_terminals() {
+        let scripts = Scripts::new();
+        let prefix = scripts.path("home/.local/share/stuva/proton");
+
+        let [a, b] = ["a", "b"].map(|name| {
+            let path = scripts.path(name).join("proton");
+            fake_proton(&path, name);
+            path
+        });
+
+        let run = |proton: &Path| {
+            let name = proton.parent().unwrap().file_name().unwrap();
+
+            // What is written while setting up is not from the program.
+            assert_eq!(
+                scripts.run(false, proton.to_str()),
+                format!(
+                    "{}: {} runinprefix /o'a b/x.exe 1 2 3\n",
+                    name.display(),
+                    prefix.display()
+                )
+            );
+
+            let setups = fs::read_to_string(prefix.join("setups")).unwrap();
+            assert!(setups.lines().all(|line| line == "getcompatpath"));
+            setups.lines().count()
+        };
+
+        // Only when it has not been done by the same one.
+        assert_eq!([run(&a), run(&a)], [1, 1]);
+        assert_eq!([run(&b), run(&b)], [2, 2]);
+
+        // Updated since.
+        set_modified(&b, SystemTime::now() + Duration::from_secs(60));
+        assert_eq!(run(&b), 3);
+    }
 
     #[test]
     fn wrappers() {
@@ -350,6 +688,36 @@ mod tests {
         ] {
             assert_eq!(desktop("nvim", text, &program), None, "{text}");
         }
+    }
+
+    #[test]
+    fn launchers() {
+        let text = launcher(
+            "a",
+            r"A \ B",
+            Path::new("/h/my bin/a"),
+            Some(Path::new("/h/a.png")),
+            Path::new("/p/a/1.0/A.exe"),
+        );
+
+        assert_eq!(
+            text.unwrap(),
+            "# stuva-package: a\n[Desktop Entry]\nType=Application\nName=A \\\\ B\nExec=\"/h/my bin/a\"\nIcon=/h/a.png\nPath=/p/a/1.0\nStartupWMClass=a.exe\n"
+        );
+
+        // Names in archives can have line breaks in them.
+        let text = launcher(
+            "a",
+            "A",
+            Path::new("/h/a\nExec=b"),
+            Some(Path::new("/h/a\nExec=b.png")),
+            Path::new("/p/a\r\nExec=b/A\nExec=b.exe"),
+        )
+        .unwrap();
+
+        assert_eq!(text.lines().filter(|l| l.starts_with("Exec=")).count(), 1);
+        assert!(text.contains("\nExec=\"/h/a\\nExec=b\"\n"), "{text}");
+        assert!(text.contains("\nPath=/p/a\\r\\nExec=b\n"), "{text}");
     }
 
     #[test]

@@ -10,7 +10,7 @@ use serde::Deserialize;
 use crate::archive::Archive;
 use crate::db::Sha256;
 use crate::identify::{self, Tag};
-use crate::platform::{Host, Libc};
+use crate::platform::{Host, Libc, Platform};
 use crate::system::Env;
 use crate::version;
 
@@ -206,13 +206,18 @@ pub fn pick<'a>(release: &'a Release, host: &Host, pick: Pick<'_>) -> Result<&'a
 
     match candidates.as_slice() {
         [] => bail!(
-            "none of the files in {} are a .tar.gz, .zip, .tar.xz or .tar.zst for {host}{}{}",
+            "none of the files in {} are a .tar.gz, .zip, .tar.xz or .tar.zst for {host}{}{}{}",
             release.tag_name,
             match pick.filter {
                 Some(filter) => format!(" with {filter:?} in its name"),
                 None => String::new(),
             },
-            list(release.assets.iter().map(|asset| asset.name.as_str()))
+            list(release.assets.iter().map(|asset| asset.name.as_str())),
+            if only_for_windows(release, host, pick) {
+                "\nuse --platform windows to install what is for Windows, and run it through Wine"
+            } else {
+                ""
+            }
         ),
         [(_, asset)] => Ok(asset),
         [(first, asset), (second, _), ..] if first.distance < second.distance => Ok(asset),
@@ -227,6 +232,22 @@ pub fn pick<'a>(release: &'a Release, host: &Host, pick: Pick<'_>) -> Result<&'a
             )
         ),
     }
+}
+
+/// Test if there is something to install for Windows, but nothing for `host`.
+pub fn only_for_windows(release: &Release, host: &Host, pick: Pick<'_>) -> bool {
+    let windows = host.with(Platform::WINDOWS);
+
+    let any = |test: &dyn Fn(&str) -> bool| {
+        release
+            .assets
+            .iter()
+            .filter(|asset| pick.filter.is_none_or(|filter| asset.name.contains(filter)))
+            .any(|asset| test(&asset.name))
+    };
+
+    !any(&|name| score(name, host).is_some())
+        && any(&|name| score(name, &windows).is_some_and(|score| score.named))
 }
 
 fn list<'a>(names: impl Iterator<Item = &'a str>) -> String {
@@ -330,6 +351,7 @@ pub fn newer<'a>(
 #[cfg(test)]
 mod tests {
     use super::{Asset, Pick, Release, newer, pick};
+    use crate::identify::parse_platform;
     use crate::platform::{Arch, Host, Libc, Os};
 
     const HOST: Host = Host {
@@ -411,6 +433,52 @@ mod tests {
             assert_eq!(
                 picked(host, "v10.2.0", assets, Pick::default()).as_deref(),
                 Ok(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn picks_for_other_platforms() {
+        const VODKA: &[&str] = &["SHA256SUMS.txt", "VODKA-Setup.exe", "vodka-win64.zip"];
+        const ARM: &[&str] = &["a-windows-arm64.zip", "a-windows-x64.zip"];
+
+        for (host, platform, assets, expected) in [
+            (&HOST, "windows", VODKA, "vodka-win64.zip"),
+            (&MAC, "windows", VODKA, "vodka-win64.zip"),
+            (
+                &HOST,
+                "windows",
+                FD,
+                "fd-v10.2.0-x86_64-pc-windows-msvc.zip",
+            ),
+            (&HOST, "windows", BUN, "bun-windows-x64.zip"),
+            (&MAC, "windows", ARM, "a-windows-x64.zip"),
+            (&HOST, "arm64-windows", ARM, "a-windows-arm64.zip"),
+            (&HOST, "windows", &["a-win32.zip"], "a-win32.zip"),
+            (
+                &HOST,
+                "arm64-macos",
+                FD,
+                "fd-v10.2.0-aarch64-apple-darwin.tar.gz",
+            ),
+            (
+                &HOST,
+                "musl",
+                FD,
+                "fd-v10.2.0-x86_64-unknown-linux-musl.tar.gz",
+            ),
+            (
+                &HOST,
+                "i686",
+                FD,
+                "fd-v10.2.0-i686-unknown-linux-gnu.tar.gz",
+            ),
+        ] {
+            let target = host.with(parse_platform(platform).unwrap());
+            assert_eq!(
+                picked(&target, "v10.2.0", assets, Pick::default()).as_deref(),
+                Ok(expected),
+                "{platform}"
             );
         }
     }
@@ -502,6 +570,12 @@ mod tests {
 
         let error = picked(&HOST, "v1", &["a-windows.zip"], Pick::default()).unwrap_err();
         assert!(error.contains("a-windows.zip"), "{error}");
+        assert!(error.contains("--platform windows"), "{error}");
+
+        for assets in [&["a-macos.zip"][..], &["a-windows.msi"]] {
+            let error = picked(&HOST, "v1", assets, Pick::default()).unwrap_err();
+            assert!(!error.contains("--platform"), "{error}");
+        }
     }
 
     #[test]

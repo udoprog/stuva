@@ -17,13 +17,13 @@ use crate::archive::Archive;
 use crate::blocking::run_blocking;
 use crate::cache::{Cache, Cached};
 use crate::config::Config;
-use crate::db::{Db, NewPackage, Package, PlacedAt, Sha256};
+use crate::db::{Db, NewPackage, Package, PlacedAt, Policy, Sha256};
 use crate::dirs::Dirs;
 use crate::expose::{self, Occupant, Ready};
 use crate::fs::{Filesystem, Kind, Lock, optional};
 use crate::github::{self, Github, Pick};
 use crate::identify::{self, Evidence, Found, Identity, Tag};
-use crate::platform::Host;
+use crate::platform::{Host, Platform};
 use crate::report::Inspection;
 use crate::source::{self, Source};
 use crate::strategy::{self, Link, Outcome};
@@ -46,8 +46,14 @@ pub struct Options {
     pub version: Option<String>,
     /// Part of the name of the file to download from a release.
     pub asset: Option<String>,
+    /// The platform to install it for, rather than the one stuva runs on.
+    pub platform: Option<Platform>,
+    /// Whether to add graphical programs to the menu of applications.
+    pub desktop: Option<bool>,
     /// Replace what is in the way.
     pub force: bool,
+    /// Ask about what has not been decided yet.
+    pub ask: bool,
     /// The package that is being updated.
     pub previous: Option<Package>,
 }
@@ -58,6 +64,8 @@ struct Resolved {
     repo: Option<String>,
     tag: Option<String>,
     asset: Option<String>,
+    /// The platform to install it for, unless it is the one stuva runs on.
+    platform: Option<Platform>,
 }
 
 enum Location {
@@ -71,6 +79,8 @@ struct Inspected {
     resolved: Resolved,
     archive: Archive,
     inspection: Inspection,
+    /// What has been decided before, and what has now.
+    policies: (Policy, Policy),
 }
 
 /// A newer version of something that is installed.
@@ -279,12 +289,13 @@ impl App {
             resolved,
             archive,
             inspection,
+            policies: (before, policy),
         } = inspected;
 
         if !inspection.is_installable() {
             bail!(
                 "stuva does not know how to install this archive\n\n{}",
-                inspection.describe(&self.dirs, &self.host)
+                inspection.describe(&self.dirs)
             );
         }
 
@@ -330,6 +341,29 @@ impl App {
                 bail!(
                     "{name} {version} is already installed from a different archive, use --force to replace it"
                 );
+            }
+
+            if policy != before {
+                let package = NewPackage {
+                    name: name.clone(),
+                    version: version.clone(),
+                    strategy,
+                    url: cached.row.url.clone(),
+                    sha256: cached.row.sha256,
+                    repo: resolved.repo,
+                    tag: resolved.tag,
+                    asset: resolved.asset,
+                    policy,
+                    files: self.db.files(same.id).await?,
+                    links: plan.links,
+                };
+
+                let _guard = self.commit.lock().await;
+                self.expose_again(package).await?;
+                task.done(format!(
+                    "Changed how {name} {version} is exposed, which was already installed"
+                ));
+                return Ok(());
             }
 
             if same.active {
@@ -400,6 +434,7 @@ impl App {
                 repo: resolved.repo,
                 tag: resolved.tag,
                 asset: resolved.asset,
+                policy,
                 files,
                 links: plan.links,
             };
@@ -483,7 +518,7 @@ impl App {
 
         self.prune_cache().await?;
 
-        Ok(inspected.inspection.describe(&self.dirs, &self.host))
+        Ok(inspected.inspection.describe(&self.dirs))
     }
 
     /// Determine where to get the archive of a source.
@@ -493,6 +528,7 @@ impl App {
             repo: None,
             tag: None,
             asset: None,
+            platform: options.platform,
         };
 
         match source {
@@ -506,8 +542,77 @@ impl App {
                     None => self.github.latest(&repo).await?,
                 };
 
-                self.resolve_release(repo, &release, asset.as_deref(), options)
+                let mut platform = match options.platform {
+                    Some(platform) => Some(platform),
+                    None => {
+                        let prefix = Tag::parse(&release.tag_name).prefix;
+
+                        let packages = self.db.packages().await?;
+
+                        // The same project, as opposed to others in the same
+                        // repository.
+                        let package = packages.iter().find(|p| {
+                            p.repo
+                                .as_ref()
+                                .is_some_and(|r| r.eq_ignore_ascii_case(&repo))
+                                && p.tag
+                                    .as_ref()
+                                    .is_some_and(|t| Tag::parse(t).prefix == prefix)
+                        });
+
+                        match package {
+                            Some(package) => self.db.policy(&package.name).await?.platform,
+                            None => None,
+                        }
+                    }
+                };
+
+                let pick = Pick {
+                    filter: options.asset.as_deref(),
+                    previous: None,
+                };
+
+                if platform.is_none()
+                    && asset.is_none()
+                    && options.ask
+                    && github::only_for_windows(&release, &self.host, pick)
+                {
+                    let what = format!("{} of {repo}", release.tag_name);
+                    platform = self.ask_for_windows(&what, task).await?;
+                }
+
+                self.resolve_release(repo, &release, asset.as_deref(), options, platform)
             }
+        }
+    }
+
+    /// The platform to install something for.
+    fn target(&self, platform: Option<Platform>) -> Host {
+        match platform {
+            Some(platform) => self.host.with(platform),
+            None => self.host,
+        }
+    }
+
+    /// Ask a question, which is `None` if there is no one to ask.
+    async fn ask(&self, question: String, task: &Task) -> Result<Option<bool>> {
+        task.phase("Waiting");
+        let ui = self.ui.clone();
+        run_blocking(move || Ok(ui.confirm(&question)?)).await
+    }
+
+    /// Ask whether to install something for Windows. `None` if there is no one
+    /// to ask.
+    async fn ask_for_windows(&self, what: &str, task: &Task) -> Result<Option<Platform>> {
+        let question = format!(
+            "{what} is for Windows, and not {}. Install it to be run through Wine?",
+            self.host
+        );
+
+        match self.ask(question, task).await? {
+            Some(true) => Ok(Some(Platform::WINDOWS)),
+            Some(false) => bail!("{what} is only for Windows, which was declined"),
+            None => Ok(None),
         }
     }
 
@@ -517,6 +622,7 @@ impl App {
         release: &github::Release,
         asset: Option<&str>,
         options: &Options,
+        platform: Option<Platform>,
     ) -> Result<Resolved> {
         let asset = match asset {
             Some(name) => release
@@ -524,7 +630,7 @@ impl App {
                 .with_context(|| format!("{} of {repo} has no {name}", release.tag_name))?,
             None => github::pick(
                 release,
-                &self.host,
+                &self.target(platform),
                 Pick {
                     filter: options.asset.as_deref(),
                     previous: options
@@ -543,12 +649,13 @@ impl App {
             repo: Some(repo),
             tag: Some(release.tag_name.clone()),
             asset: Some(asset.name.clone()),
+            platform,
         })
     }
 
     async fn inspect_resolved(
         &self,
-        resolved: Resolved,
+        mut resolved: Resolved,
         options: &Options,
         task: &Task,
     ) -> Result<Inspected> {
@@ -599,18 +706,94 @@ impl App {
             segments: &segments,
         });
 
-        let outcome = strategy::decide(&strategy::Context {
+        // What was decided about something else by the same name is of no
+        // concern.
+        let before = match &identity.name {
+            Some(name)
+                if self
+                    .db
+                    .versions(&name.value)
+                    .await?
+                    .iter()
+                    .any(|p| p.repo == resolved.repo) =>
+            {
+                self.db.policy(&name.value).await?
+            }
+            _ => Policy::default(),
+        };
+
+        resolved.platform = resolved.platform.or(before.platform);
+
+        let context = |target| strategy::Context {
             tree: &tree,
-            host: &self.host,
+            host: target,
             name: identity
                 .name
                 .as_ref()
                 .map(|name| name.value.as_str())
                 .unwrap_or_default(),
-        });
+        };
+
+        let asks = options.ask
+            && identity.name.is_some()
+            && identity.version.is_some()
+            && tree.rejected.is_empty();
+
+        let host = self.target(resolved.platform);
+        let windows = self.host.with(Platform::WINDOWS);
+
+        let mut target = &host;
+        let mut outcome = strategy::decide(&context(target));
+
+        // Releases have been dealt with by the names of what is in them, but
+        // what is in anything else is not known until now.
+        if asks && resolved.platform.is_none() && matches!(outcome, Outcome::Rejected(..)) {
+            let other = strategy::decide(&context(&windows));
+
+            if matches!(other, Outcome::Planned(..)) {
+                resolved.platform = self.ask_for_windows(&cached.row.name, task).await?;
+
+                if resolved.platform.is_some() {
+                    (target, outcome) = (&windows, other);
+                }
+            }
+        }
+
+        let mut desktop = options.desktop.or(before.desktop);
+
+        if let Outcome::Planned(_, plan) = &mut outcome {
+            let graphical = context(target).graphical(plan);
+
+            if !graphical.is_empty() {
+                let names = graphical
+                    .iter()
+                    .map(|link| link.dest.to_string())
+                    .collect::<Vec<_>>();
+                let names = summarize(&names);
+
+                if asks && desktop.is_none() {
+                    let question = format!("Add {names} to the menu of applications?");
+                    desktop = self.ask(question, task).await?;
+                }
+
+                match desktop {
+                    Some(true) => graphical.iter().for_each(|link| plan.launch(link)),
+                    Some(false) => {}
+                    None => plan.notes.push(format!(
+                        "use --desktop to add {names} to the menu of applications"
+                    )),
+                }
+            }
+        }
+
+        let policy = Policy {
+            platform: resolved.platform,
+            desktop,
+        };
 
         let inspection = Inspection {
             file: cached.row.name.clone(),
+            target: *target,
             tree,
             identity,
             outcome,
@@ -621,6 +804,7 @@ impl App {
             resolved,
             archive,
             inspection,
+            policies: (before, policy),
         })
     }
 
@@ -753,9 +937,38 @@ impl App {
         Ok(())
     }
 
-    /// Switch to a version which is already installed.
-    async fn switch(&self, package: &Package, force: bool) -> Result<()> {
-        let dir = self.dirs.package(&package.name, &package.version);
+    /// Change what is exposed by a version which is already installed, without
+    /// touching what was unpacked.
+    async fn expose_again(&self, package: NewPackage) -> Result<()> {
+        let name = package.name.clone();
+        let dir = self.dirs.package(&name, &package.version);
+        self.check_there(&name, &package.version).await?;
+
+        let ready = self
+            .prepare(&name, &dir, &dir, package.links.clone())
+            .await?;
+        self.check(&name, &ready, false).await?;
+
+        let previous = self.placed(&name).await?;
+
+        let result = async {
+            let placed = self.expose(&name, &ready, previous).await?;
+            self.db.install(package, placed).await
+        }
+        .await;
+
+        if result.is_err()
+            && let Err(e) = self.restore(&name, &ready).await
+        {
+            tracing::warn!("could not restore what was exposed before: {e:#}");
+        }
+
+        result.map(drop)
+    }
+
+    /// Make sure that what was unpacked for a package still is there.
+    async fn check_there(&self, name: &str, version: &str) -> Result<()> {
+        let dir = self.dirs.package(name, version);
 
         let there = {
             let (fs, dir) = (self.fs.clone(), dir.clone());
@@ -764,12 +977,19 @@ impl App {
 
         if !there {
             bail!(
-                "{} {} is missing from {}, install it again with --force",
-                package.name,
-                package.version,
+                "{name} {version} is missing from {}, install it again with --force",
                 dir.display()
             );
         }
+
+        Ok(())
+    }
+
+    /// Switch to a version which is already installed.
+    async fn switch(&self, package: &Package, force: bool) -> Result<()> {
+        let dir = self.dirs.package(&package.name, &package.version);
+
+        self.check_there(&package.name, &package.version).await?;
 
         let links = self.db.links(package.id).await?;
         let links = links.into_iter().map(|placed| placed.link).collect();
@@ -1038,6 +1258,8 @@ impl App {
 
         let releases = self.github.releases(repo).await?;
 
+        let platform = self.db.policy(&package.name).await?.platform;
+
         let options = Options {
             previous: Some(package.clone()),
             ..Options::default()
@@ -1045,7 +1267,7 @@ impl App {
 
         for release in github::newer(&releases, tag, &package.version, prereleases) {
             // Files are often added some time after the release itself is made.
-            match self.resolve_release(repo.clone(), release, None, &options) {
+            match self.resolve_release(repo.clone(), release, None, &options, platform) {
                 Ok(..) => {
                     return Ok(Some(Update {
                         package: package.clone(),
@@ -1078,8 +1300,10 @@ impl App {
                 };
 
                 let result = async {
+                    let platform = app.db.policy(&update.package.name).await?.platform;
                     let repo = update.package.repo.clone().unwrap_or_default();
-                    let resolved = app.resolve_release(repo, &update.release, None, &options)?;
+                    let resolved =
+                        app.resolve_release(repo, &update.release, None, &options, platform)?;
                     app.install_resolved(resolved, &options, &task).await
                 }
                 .await

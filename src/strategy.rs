@@ -20,7 +20,7 @@ use relative_path::{RelativePath, RelativePathBuf};
 
 use crate::format::Format;
 use crate::identify;
-use crate::platform::Host;
+use crate::platform::{Host, Os};
 use crate::tree::{NodeKind, Tree};
 
 /// The strategies in the order they are tried.
@@ -41,6 +41,7 @@ pub trait Strategy: Sync {
 /// What a strategy has to go by.
 pub struct Context<'a> {
     pub tree: &'a Tree,
+    /// The platform to install it for.
     pub host: &'a Host,
     /// The name of the project.
     pub name: &'a str,
@@ -63,8 +64,14 @@ pub enum LinkKind {
     /// A script which runs it by its real path. Scripts tend to look for files
     /// relative to `$0`, which would be wrong through a symbolic link.
     Wrapper,
+    /// A script which runs a program for Windows through Wine.
+    Wine,
     /// A desktop entry, rewritten to run the exposed program.
     Desktop,
+    /// A desktop entry which is generated for a program that has none.
+    Launcher,
+    /// The icon which is bundled with a program.
+    Icon,
 }
 
 macro_rules! text {
@@ -89,7 +96,7 @@ macro_rules! text {
 }
 
 text!(Area { Bin = "bin", Data = "data" });
-text!(LinkKind { Symlink = "symlink", Wrapper = "wrapper", Desktop = "desktop" });
+text!(LinkKind { Symlink = "symlink", Wrapper = "wrapper", Wine = "wine", Desktop = "desktop", Launcher = "launcher", Icon = "icon" });
 
 /// Something to expose.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +130,23 @@ impl Plan {
             source: source.to_owned(),
             kind,
         });
+    }
+
+    /// Add a program which is exposed to the menu of applications.
+    pub fn launch(&mut self, program: &Link) {
+        let name = &program.dest;
+
+        for (dest, kind) in [
+            (format!("applications/{name}.desktop"), LinkKind::Launcher),
+            (format!("stuva/icons/{name}.png"), LinkKind::Icon),
+        ] {
+            self.link(
+                Area::Data,
+                RelativePathBuf::from(dest),
+                &program.source,
+                kind,
+            );
+        }
     }
 
     /// The names of the programs which are exposed.
@@ -186,39 +210,82 @@ impl Context<'_> {
             return;
         };
 
-        let parsed = identify::parse(file_name);
+        let stem = without_exe(file_name);
+        let parsed = identify::parse(stem);
 
         let name = if parsed.platform.is_empty() {
-            file_name.to_owned()
+            stem.to_owned()
         } else {
             parsed.name.unwrap_or_else(|| self.name.to_owned())
         };
 
         let kind = match runnable {
             Runnable::Script => LinkKind::Wrapper,
+            _ if self.host.os == Os::Windows => LinkKind::Wine,
             _ => LinkKind::Symlink,
         };
 
         plan.link(Area::Bin, RelativePathBuf::from(name), path, kind);
     }
 
+    /// The programs out of those that are exposed which belong in the menu of
+    /// applications. Only those for Windows tell whether they do.
+    pub fn graphical(&self, plan: &Plan) -> Vec<Link> {
+        plan.links
+            .iter()
+            .filter(|link| link.kind == LinkKind::Wine && !is_chore(link.dest.as_str()))
+            .filter(|link| {
+                self.tree
+                    .file(&link.source)
+                    .is_some_and(|(_, node)| node.graphical)
+            })
+            .cloned()
+            .collect()
+    }
+
     /// Describe what the programs which can't be run here are for.
     fn foreign(&self) -> Option<String> {
         self.tree.iter().find_map(|(path, node)| match &node.kind {
             NodeKind::File(format @ Format::Program(os, arch)) if !format.runs_on(self.host) => {
-                Some(format!("{path} is for {arch}-{os}, not {}", self.host))
+                let hint = match os {
+                    Os::Windows => ", use --platform windows to run it through Wine",
+                    _ => "",
+                };
+
+                Some(format!(
+                    "{path} is for {arch}-{os}, not {}{hint}",
+                    self.host
+                ))
             }
             _ => None,
         })
     }
 }
 
+/// The name of a program without the extension that those for Windows have.
+fn without_exe(name: &str) -> &str {
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() && ext.eq_ignore_ascii_case("exe") => stem,
+        _ => name,
+    }
+}
+
 /// Programs which are only of use to the project they come with.
 fn is_helper(name: &str) -> bool {
     matches!(
-        name,
+        without_exe(name),
         "chrome-sandbox" | "chrome_crashpad_handler" | "crashpad_handler" | "crashpad-handler"
     )
+}
+
+/// Programs which install, remove or update the project, or deal with it having
+/// crashed, rather than being what it is about.
+fn is_chore(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+
+    ["crash", "install", "setup", "unins", "updater"]
+        .iter()
+        .any(|word| name.contains(word))
 }
 
 /// Remarks about an archive that none of the strategies recognize, which might

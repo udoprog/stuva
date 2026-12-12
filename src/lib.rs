@@ -101,6 +101,7 @@ mod cli;
 mod config;
 mod db;
 mod dirs;
+mod exe;
 mod expose;
 mod format;
 pub mod fs;

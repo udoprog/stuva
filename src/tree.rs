@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use relative_path::{RelativePath, RelativePathBuf};
 
 use crate::archive::{Archive, EntryKind};
-use crate::format::{Format, HEAD};
+use crate::format::{Format, HEAD, is_graphical};
 use crate::fs::Filesystem;
 
 /// Directories which mean something to a strategy, so an archive with nothing
@@ -38,6 +38,8 @@ pub struct Node {
     pub size: u64,
     /// Whether the archive says the file can be executed.
     pub executable: bool,
+    /// Whether it is a program for Windows which has a window.
+    pub graphical: bool,
 }
 
 /// The structure of an archive, without the directories that everything in it
@@ -85,6 +87,7 @@ impl Tree {
             }
 
             let size = entry.size();
+            let mut graphical = false;
 
             let kind = match entry.kind() {
                 EntryKind::Dir => NodeKind::Dir,
@@ -97,6 +100,7 @@ impl Tree {
                         .read_to_end(&mut head)
                         .with_context(|| format!("reading {name}"))?;
 
+                    graphical = is_graphical(&head);
                     NodeKind::File(Format::detect(path.file_name().unwrap_or_default(), &head))
                 }
                 EntryKind::Symlink(target) => {
@@ -133,6 +137,7 @@ impl Tree {
                 },
                 kind,
                 executable: entry.mode().is_some_and(|mode| mode & 0o111 != 0),
+                graphical,
             };
 
             progress(size);

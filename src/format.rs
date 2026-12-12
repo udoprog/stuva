@@ -33,7 +33,7 @@ impl Format {
             [0xca, 0xfe, 0xba, 0xbe, ..] => macho_universal(name, head).unwrap_or(Self::Other),
             [b'M', b'Z', ..] => match name.rsplit_once('.') {
                 Some((_, ext)) if ext.eq_ignore_ascii_case("exe") => {
-                    Self::Program(Os::Other("windows"), Arch::X86_64)
+                    Self::Program(Os::Windows, pe_arch(head).unwrap_or(Arch::Other("unknown")))
                 }
                 _ => Self::Library,
             },
@@ -48,6 +48,19 @@ impl Format {
     pub fn runs_on(&self, host: &Host) -> bool {
         matches!(self, Self::Program(os, arch) if *os == host.os && host.runs(*arch))
     }
+}
+
+/// Test if a program for Windows has a window, rather than being something to
+/// run in a terminal.
+pub fn is_graphical(head: &[u8]) -> bool {
+    const IMAGE_SUBSYSTEM_WINDOWS_GUI: u16 = 2;
+
+    let r = Reader { head, big: false };
+
+    head.starts_with(b"MZ")
+        && pe_header(&r)
+            .and_then(|at| r.u16(at.checked_add(24 + 68)?))
+            .is_some_and(|subsystem| subsystem == IMAGE_SUBSYSTEM_WINDOWS_GUI)
 }
 
 /// Test if a name is that of a shared library, like `libfoo.so.1.2`.
@@ -123,6 +136,26 @@ fn elf(name: &str, head: &[u8]) -> Option<Format> {
         Format::Program(os, arch)
     } else {
         Format::Library
+    })
+}
+
+/// Where the header of a program for Windows is, past the one for DOS.
+fn pe_header(r: &Reader<'_>) -> Option<usize> {
+    let at = usize::try_from(r.u32(0x3c)?).ok()?;
+    (r.array(at)? == *b"PE\0\0").then_some(at)
+}
+
+/// The architecture of a program for Windows.
+fn pe_arch(head: &[u8]) -> Option<Arch> {
+    let r = Reader { head, big: false };
+    let at = pe_header(&r)?;
+
+    Some(match r.u16(at.checked_add(4)?)? {
+        0x8664 => Arch::X86_64,
+        // Also what programs for .NET which run on anything have.
+        0x014c => Arch::X86,
+        0xaa64 => Arch::Aarch64,
+        _ => return None,
     })
 }
 
@@ -222,7 +255,7 @@ impl Reader<'_> {
 
 #[cfg(test)]
 pub mod tests {
-    use super::Format;
+    use super::{Format, is_graphical};
     use crate::platform::{Arch, Host, Os};
 
     /// A minimal ELF header of a static program.
@@ -231,6 +264,17 @@ pub mod tests {
         out[..8].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1, 0]);
         out[16] = 2;
         out[18..20].copy_from_slice(&machine.to_le_bytes());
+        out
+    }
+
+    /// A minimal header of a program for Windows.
+    pub fn pe_program(machine: u16, subsystem: u16) -> Vec<u8> {
+        let mut out = vec![0; 192];
+        out[..2].copy_from_slice(b"MZ");
+        out[0x3c] = 64;
+        out[64..68].copy_from_slice(b"PE\0\0");
+        out[68..70].copy_from_slice(&machine.to_le_bytes());
+        out[156..158].copy_from_slice(&subsystem.to_le_bytes());
         out
     }
 
@@ -269,6 +313,39 @@ pub mod tests {
 
         // Cut short.
         assert_eq!(Format::detect("a", &x86_64[..10]), Format::Other);
+    }
+
+    #[test]
+    fn windows() {
+        for (machine, arch) in [
+            (0x8664, Arch::X86_64),
+            (0x014c, Arch::X86),
+            (0xaa64, Arch::Aarch64),
+            (0x0200, Arch::Other("unknown")),
+        ] {
+            assert_eq!(
+                Format::detect("a.EXE", &pe_program(machine, 3)),
+                Format::Program(Os::Windows, arch)
+            );
+        }
+
+        assert_eq!(
+            Format::detect("a.dll", &pe_program(0x8664, 3)),
+            Format::Library
+        );
+
+        assert!(is_graphical(&pe_program(0x8664, 2)));
+        assert!(!is_graphical(&pe_program(0x8664, 3)));
+        assert!(!is_graphical(&pe_program(0x8664, 2)[..100]));
+        assert!(!is_graphical(&elf_program(62)));
+
+        // Cut short, and with a header which is nowhere to be found.
+        for head in [&b"MZ"[..], &[b"MZ".as_slice(), &[0xff; 64]].concat()] {
+            assert_eq!(
+                Format::detect("a.exe", head),
+                Format::Program(Os::Windows, Arch::Other("unknown"))
+            );
+        }
     }
 
     #[test]

@@ -13,7 +13,7 @@ mod render;
 mod term;
 
 use std::collections::VecDeque;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, BufRead, BufReader, IsTerminal, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -50,6 +50,9 @@ enum Event {
     Line(Line),
     Start(Arc<State>),
     End(u64),
+    /// Leave the terminal alone until told to resume, and tell when that is.
+    Pause(Sender<()>),
+    Resume,
     Close,
 }
 
@@ -101,8 +104,13 @@ impl Output {
     }
 }
 
+/// Where answers to questions come from.
+type Input = Box<dyn BufRead + Send>;
+
 struct Shared {
     output: Arc<Output>,
+    /// Set if there is someone to ask.
+    input: Option<Mutex<Input>>,
     tx: Sender<Event>,
     ids: AtomicU64,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -119,19 +127,34 @@ impl Ui {
             && io::stderr().is_terminal()
             && std::env::var_os("TERM").is_none_or(|term| term != "dumb");
 
-        Self::start(interactive, io::stdout(), io::stderr())
+        // Questions are written to standard error.
+        let asks = io::stdin().is_terminal() && io::stderr().is_terminal();
+        let input = asks.then(|| Box::new(BufReader::new(io::stdin())) as Input);
+
+        Self::start(interactive, io::stdout(), io::stderr(), input)
     }
 
     /// Construct a ui which is not interactive, and writes to what is given
     /// rather than to standard output and standard error.
     pub fn with_output(out: impl Write + Send + 'static, err: impl Write + Send + 'static) -> Self {
-        Self::start(false, out, err)
+        Self::start(false, out, err, None)
+    }
+
+    /// The same as [`Ui::with_output`], with the answers to anything that is
+    /// asked being read from `input`.
+    pub fn with_answers(
+        out: impl Write + Send + 'static,
+        err: impl Write + Send + 'static,
+        input: impl BufRead + Send + 'static,
+    ) -> Self {
+        Self::start(false, out, err, Some(Box::new(input)))
     }
 
     fn start(
         interactive: bool,
         out: impl Write + Send + 'static,
         err: impl Write + Send + 'static,
+        input: Option<Input>,
     ) -> Self {
         let output = Arc::new(Output {
             out: Mutex::new(Box::new(out)),
@@ -151,6 +174,7 @@ impl Ui {
         Self {
             shared: Arc::new(Shared {
                 output,
+                input: input.map(Mutex::new),
                 tx,
                 ids: AtomicU64::new(0),
                 thread: Mutex::new(thread),
@@ -170,6 +194,36 @@ impl Ui {
     pub(crate) fn print(&self, text: &str) {
         let mut out = lock(&self.shared.output.out);
         _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+    }
+
+    /// Ask a question, one at a time. `None` if there is no one to ask, and
+    /// anything other than a yes is a no. This blocks.
+    pub(crate) fn confirm(&self, question: &str) -> io::Result<Option<bool>> {
+        let Some(input) = &self.shared.input else {
+            return Ok(None);
+        };
+
+        let mut input = lock(input);
+        let (tx, rx) = mpsc::channel();
+
+        // Fails once nothing is being shown, which is just as well.
+        if self.shared.tx.send(Event::Pause(tx)).is_ok() {
+            _ = rx.recv();
+        }
+
+        let mut answer = String::new();
+
+        let result = {
+            let mut err = lock(&self.shared.output.err);
+            write!(err, "{} [y/N] ", sanitize(question)).and_then(|()| err.flush())
+        }
+        .and_then(|()| input.read_line(&mut answer));
+
+        _ = self.shared.tx.send(Event::Resume);
+        result?;
+
+        let answer = answer.trim().to_ascii_lowercase();
+        Ok(Some(matches!(answer.as_str(), "y" | "yes")))
     }
 
     /// Stop showing things and write an error, which can be several lines
@@ -316,6 +370,7 @@ fn run(rx: &Receiver<Event>, interactive: bool, output: &Output) {
     let mut term = None::<Term>;
     let started = Instant::now();
     let mut drawn = None::<Instant>;
+    let mut paused = false;
 
     loop {
         let event = if term.is_some() {
@@ -337,19 +392,32 @@ fn run(rx: &Receiver<Event>, interactive: bool, output: &Output) {
 
         match event {
             Some(Event::Line(line)) => lines.push_back(line),
-            Some(Event::Start(task)) => {
-                tasks.push(task);
-
-                if interactive && term.is_none() {
-                    // Not being able to is not worth failing over, or telling
-                    // anyone about.
-                    term = Term::open().ok();
-                    interactive = term.is_some();
-                }
-            }
+            Some(Event::Start(task)) => tasks.push(task),
             Some(Event::End(id)) => tasks.retain(|task| task.id != id),
+            Some(Event::Pause(ready)) => {
+                if let Some(mut term) = term.take() {
+                    _ = term.insert(&mut lines);
+                    _ = term.close();
+                }
+
+                output.lines(&mut lines);
+                paused = true;
+                _ = ready.send(());
+            }
+            Some(Event::Resume) => paused = false,
             Some(Event::Close) => break,
             None => {}
+        }
+
+        if paused {
+            continue;
+        }
+
+        if interactive && term.is_none() && !tasks.is_empty() {
+            // Not being able to is not worth failing over, or telling anyone
+            // about.
+            term = Term::open().ok();
+            interactive = term.is_some();
         }
 
         let Some(open) = &mut term else {
@@ -372,6 +440,11 @@ fn run(rx: &Receiver<Event>, interactive: bool, output: &Output) {
             interactive = false;
             output.lines(&mut lines);
         }
+    }
+
+    if paused {
+        // Interrupted in the middle of a question.
+        _ = writeln!(lock(&output.err));
     }
 
     if let Some(mut term) = term {

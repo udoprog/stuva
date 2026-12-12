@@ -10,6 +10,8 @@ use crate::blocking::run_blocking;
 use crate::config::Config;
 use crate::db::Package;
 use crate::dirs::Dirs;
+use crate::identify;
+use crate::platform::Platform;
 use crate::source::Source;
 use crate::system::System;
 use crate::ui::{self, Ui, sanitize};
@@ -153,6 +155,25 @@ struct IdentityArgs {
     /// several to choose from.
     #[arg(long, value_name = "TEXT")]
     asset: Option<String>,
+    /// Install what is for another platform than this one, such as `windows`
+    /// or `aarch64-linux`.
+    ///
+    /// Programs for Windows are run through Wine or Proton. This is remembered
+    /// for when the same thing is updated or installed again.
+    #[arg(long, value_name = "PLATFORM", value_parser = platform)]
+    platform: Option<Platform>,
+    /// Add the graphical programs for Windows in it to the menu of
+    /// applications, which is remembered as well.
+    #[arg(long, conflicts_with = "no_desktop")]
+    desktop: bool,
+    /// Do not add anything to the menu of applications, nor ask about it.
+    #[arg(long)]
+    no_desktop: bool,
+}
+
+fn platform(text: &str) -> Result<Platform, &'static str> {
+    identify::parse_platform(text)
+        .ok_or("expected an operating system, an architecture or both, like x86_64-windows")
 }
 
 impl IdentityArgs {
@@ -169,6 +190,8 @@ impl IdentityArgs {
             name,
             version,
             asset: self.asset.clone(),
+            platform: self.platform,
+            desktop: (self.desktop || self.no_desktop).then_some(self.desktop),
             force,
             ..Options::default()
         })
@@ -196,7 +219,10 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             identity,
             force,
         } => {
-            let options = identity.options(force)?;
+            let options = Options {
+                ask: true,
+                ..identity.options(force)?
+            };
 
             if options.name.is_some() && sources.len() > 1 {
                 bail!("--as can only be used with a single source");

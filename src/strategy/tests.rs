@@ -3,11 +3,11 @@ use std::path::Path;
 use flate2::Compression;
 use flate2::write::GzEncoder;
 
-use super::{Context, LinkKind, Outcome, decide, remarks};
+use super::{Area, Context, LinkKind, Outcome, decide, remarks};
 use crate::archive::Archive;
-use crate::format::tests::elf_program;
+use crate::format::tests::{elf_program, pe_program};
 use crate::fs::MemoryFs;
-use crate::platform::{Arch, Host, Libc, Os};
+use crate::platform::{Arch, Host, Libc, Os, Platform};
 use crate::tree::Tree;
 
 const HOST: Host = Host {
@@ -19,6 +19,8 @@ const HOST: Host = Host {
 enum Item {
     Elf(&'static str),
     Arm(&'static str),
+    Exe(&'static str),
+    Gui(&'static str),
     Script(&'static str),
     Text(&'static str),
     Man(&'static str),
@@ -38,6 +40,8 @@ fn tree(items: &[Item]) -> Tree {
         let (name, mode, data) = match *item {
             Elf(name) => (name, 0o755, elf_program(62)),
             Arm(name) => (name, 0o755, elf_program(183)),
+            Exe(name) => (name, 0o644, pe_program(0x8664, 3)),
+            Gui(name) => (name, 0o644, pe_program(0x8664, 2)),
             Script(name) => (name, 0o755, b"#!/bin/sh\n".to_vec()),
             Text(name) => (name, 0o644, b"text".to_vec()),
             Man(name) => (name, 0o644, b".TH A 1\n".to_vec()),
@@ -72,12 +76,17 @@ fn tree(items: &[Item]) -> Tree {
 
 #[track_caller]
 fn check(name: &str, items: &[Item], strategy: &str, expected: &[&str]) {
+    check_for(&HOST, name, items, strategy, expected);
+}
+
+#[track_caller]
+fn check_for(host: &Host, name: &str, items: &[Item], strategy: &str, expected: &[&str]) {
     let tree = tree(items);
     assert!(tree.rejected.is_empty(), "{:?}", tree.rejected);
 
     let cx = Context {
         tree: &tree,
-        host: &HOST,
+        host,
         name,
     };
 
@@ -90,7 +99,10 @@ fn check(name: &str, items: &[Item], strategy: &str, expected: &[&str]) {
                     let kind = match l.kind {
                         LinkKind::Symlink => "->",
                         LinkKind::Wrapper => "=>",
+                        LinkKind::Wine => "w>",
                         LinkKind::Desktop => "~>",
+                        LinkKind::Launcher => "l>",
+                        LinkKind::Icon => "i>",
                     };
                     format!("{}/{} {kind} {}", l.area.as_str(), l.dest, l.source)
                 })
@@ -219,6 +231,101 @@ fn script_named_after_the_project() {
 }
 
 #[test]
+fn windows() {
+    let windows = HOST.with(Platform::WINDOWS);
+
+    // What is in vodka-win64.zip.
+    check_for(
+        &windows,
+        "vodka",
+        &[
+            Exe("vodka.exe"),
+            Gui("vodka-launcher.exe"),
+            Text("README.md"),
+            Text("scripts/get-runtimes.ps1"),
+            Text("shader-replace/002e93a6cc2aa355.compute.dxil"),
+        ],
+        "flat",
+        &[
+            "bin/vodka w> vodka.exe",
+            "bin/vodka-launcher w> vodka-launcher.exe",
+        ],
+    );
+
+    check_for(
+        &windows,
+        "a",
+        &[
+            Exe("a/bin/a_windows_amd64.EXE"),
+            Exe("a/bin/b.dll"),
+            Elf("a/bin/c"),
+        ],
+        "prefix",
+        &["bin/a w> bin/a_windows_amd64.EXE"],
+    );
+
+    check_for(
+        &windows,
+        "a",
+        &[Exe("x/y/a.exe"), Exe("x/crashpad_handler.exe"), Text("b")],
+        "lone",
+        &["bin/a w> x/y/a.exe"],
+    );
+}
+
+#[test]
+fn graphical_programs() {
+    let tree = tree(&[
+        Exe("vodka.exe"),
+        Gui("vodka-launcher.exe"),
+        Gui("Setup.exe"),
+        Gui("unins000.exe"),
+        Gui("UnityCrashHandler64.exe"),
+        Gui("other/hidden.exe"),
+    ]);
+
+    let cx = Context {
+        tree: &tree,
+        host: &HOST.with(Platform::WINDOWS),
+        name: "vodka",
+    };
+
+    let Outcome::Planned(_, mut plan) = decide(&cx) else {
+        panic!("rejected");
+    };
+
+    let graphical = cx.graphical(&plan);
+    let names = graphical.iter().map(|l| l.dest.as_str());
+    assert_eq!(names.collect::<Vec<_>>(), ["vodka-launcher"]);
+
+    let before = plan.links.len();
+    plan.launch(&graphical[0]);
+
+    let added = plan.links[before..]
+        .iter()
+        .map(|l| (l.area, l.dest.as_str(), l.source.as_str(), l.kind))
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        added,
+        [
+            (
+                Area::Data,
+                "applications/vodka-launcher.desktop",
+                "vodka-launcher.exe",
+                LinkKind::Launcher
+            ),
+            (
+                Area::Data,
+                "stuva/icons/vodka-launcher.png",
+                "vodka-launcher.exe",
+                LinkKind::Icon
+            ),
+        ]
+    );
+}
+
+#[test]
 fn rejects() {
     for (items, remark) in [
         (
@@ -226,6 +333,7 @@ fn rejects() {
             Some("source code"),
         ),
         (&[Arm("a/a")][..], Some("a is for aarch64-linux")),
+        (&[Exe("a/a.exe")][..], Some("--platform windows")),
         (&[Script("a/install.sh"), Text("a/b")][..], None),
         (&[Elf("a/x/b"), Elf("a/y/c")][..], None),
     ] {

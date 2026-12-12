@@ -3,6 +3,7 @@
 
 mod fixtures;
 mod server;
+mod windows;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -15,6 +16,7 @@ use tracing::instrument::WithSubscriber;
 
 use crate::fixtures::{Item, program, tar_gz, tar_xz, tar_zst, target, zip};
 use crate::server::{Asset, Server};
+use crate::windows::windows_program;
 
 /// Where everything is.
 const ROOT: &str = "/root";
@@ -103,6 +105,15 @@ impl Env {
     }
 
     async fn run(&self, args: &[&str]) -> Output {
+        self.run_with(args, None).await
+    }
+
+    /// Run with someone there to answer questions.
+    async fn answer(&self, args: &[&str], answers: &'static str) -> Output {
+        self.run_with(args, Some(answers)).await
+    }
+
+    async fn run_with(&self, args: &[&str], answers: Option<&'static str>) -> Output {
         let mut env = stuva::Env::default();
         env.current_dir = Some(PathBuf::from(ROOT));
         env.set("PATH", self.path("bin"));
@@ -120,7 +131,12 @@ impl Env {
         let args = ["stuva"].iter().chain(args);
         let opts = Opts::try_parse_from(args).unwrap();
         let (stdout, stderr) = (Buffer::default(), Buffer::default());
-        let ui = Ui::with_output(stdout.clone(), stderr.clone());
+
+        let ui = match answers {
+            Some(answers) => Ui::with_answers(stdout.clone(), stderr.clone(), answers.as_bytes()),
+            None => Ui::with_output(stdout.clone(), stderr.clone()),
+        };
+
         let subscriber = stuva::subscriber(&opts, &system, &ui).unwrap();
 
         let ok = stuva::run(opts, &system, &ui)
@@ -1164,4 +1180,304 @@ async fn failing_to_remove_old_versions_does_not_fail_updates() {
 
     // Both the version and its archive.
     assert!(warned >= 2, "{warned}");
+}
+
+/// What is asked about a project which is only for Windows.
+const ASKS_WINDOWS: &str = "Install it to be run through Wine? [y/N]";
+const ASKS_DESKTOP: &str = "Add vodka-launcher to the menu of applications? [y/N]";
+
+/// The image in the icon of the launcher, and the icon itself.
+fn icon(color: u8) -> (Vec<u8>, Vec<u8>) {
+    let pixels = [color, 0, 0, 255].repeat(32 * 32);
+    let image = ico::IconImage::from_rgba_data(32, 32, pixels.clone());
+    let entry = ico::IconDirEntry::encode_as_png(&image).unwrap();
+    (pixels, entry.data().to_vec())
+}
+
+/// An archive which is structured like `vodka-win64.zip` of skuza-oss/vodka: a
+/// program to run in a terminal, and a graphical one which starts it.
+fn vodka_zip(color: u8) -> Vec<u8> {
+    let (_, image) = icon(color);
+    let program = windows_program(false, None, &[]);
+    let launcher = windows_program(true, Some("VODKA"), &[(32, &image)]);
+
+    zip(&[
+        Item::File("vodka.exe", &program),
+        Item::File("vodka-launcher.exe", &launcher),
+        Item::File("README.md", b"readme"),
+        Item::File("scripts/get-runtimes.ps1", b"param()"),
+        Item::File("shader-replace/002e93a6cc2aa355.compute.dxil", b"DXBC"),
+    ])
+}
+
+fn release_vodka(env: &Env, version: &str, color: u8) {
+    let assets = vec![
+        Asset::new("SHA256SUMS.txt", b"sums".to_vec()),
+        Asset::new("VODKA-Setup.exe", windows_program(true, None, &[])),
+        Asset::new("vodka-win64.zip", vodka_zip(color)),
+    ];
+    env.server
+        .release("owner/vodka", &format!("v{version}"), assets);
+}
+
+impl Env {
+    fn text(&self, path: &str) -> String {
+        String::from_utf8(self.read(self.path(path))).unwrap()
+    }
+
+    /// The names of what is exposed in `bin`.
+    fn commands(&self) -> Vec<String> {
+        self.bin().into_iter().map(|(name, _)| name).collect()
+    }
+}
+
+const DESKTOP: &str = "share/applications/vodka-launcher.desktop";
+const ICON: &str = "share/stuva/icons/vodka-launcher.png";
+
+#[tokio::test]
+async fn windows_is_asked_about_once() {
+    let env = Env::new().await;
+    release_vodka(&env, "0.6.1", 1);
+
+    // There is no one to ask.
+    let args = ["install", "owner/vodka"];
+    let output = env.fails(&args, "use --platform windows").await;
+    assert!(output.stderr.contains("vodka-win64.zip"), "{output:#?}");
+    assert!(!output.stderr.contains("[y/N]"), "{output:#?}");
+
+    for answer in ["n\n", "\n", "", "what\n"] {
+        let output = env.answer(&args, answer).await;
+        assert!(!output.ok, "{output:#?}");
+        assert!(output.stderr.contains(ASKS_WINDOWS), "{output:#?}");
+        assert!(output.stderr.contains("declined"), "{output:#?}");
+        assert!(env.bin().is_empty());
+        assert_eq!(env.server.downloads(), 0);
+    }
+
+    let output = env.answer(&args, "y\nY\n").await;
+    assert!(output.ok, "{output:#?}");
+    assert!(output.stderr.contains(ASKS_WINDOWS), "{output:#?}");
+    assert!(output.stderr.contains(ASKS_DESKTOP), "{output:#?}");
+    assert_eq!(env.commands(), ["vodka", "vodka-launcher"]);
+
+    let script = env.text("bin/vodka");
+    let exe = env.package("vodka/0.6.1/vodka.exe");
+    let program = format!("\nprogram='{}'\n", exe.display());
+    assert!(script.starts_with("#!/bin/sh\n"), "{script}");
+    assert!(script.contains(&program), "{script}");
+    assert!(script.contains("\ngraphical=no\n"), "{script}");
+    let launcher = env.text("bin/vodka-launcher");
+    assert!(launcher.contains("\ngraphical=yes\n"), "{launcher}");
+    let metadata = env.fs.metadata(&env.path("bin/vodka")).unwrap();
+    assert!(metadata.executable);
+
+    // Neither is asked about again, whatever is done with it.
+    for args in [&args[..], &["install", "owner/vodka", "--force"]] {
+        let output = env.answer(args, "").await;
+        assert!(output.ok, "{output:#?}");
+        assert!(!output.stderr.contains("[y/N]"), "{output:#?}");
+        assert!(env.exists(env.path(DESKTOP)));
+    }
+
+    release_vodka(&env, "0.7.0", 2);
+    assert_eq!(
+        env.ok(&["outdated"]).await.stdout,
+        "vodka  0.6.1  ->  0.7.0\n"
+    );
+    let output = env.answer(&["update"], "").await;
+    assert!(output.ok, "{output:#?}");
+    assert!(!output.stderr.contains("[y/N]"), "{output:#?}");
+    assert!(env.text("bin/vodka").contains("vodka/0.7.0/vodka.exe"));
+    assert!(env.text(DESKTOP).contains("vodka/0.7.0\n"));
+
+    // It is once the project is gone.
+    env.ok(&["remove", "vodka"]).await;
+    let output = env.answer(&args, "").await;
+    assert!(output.stderr.contains(ASKS_WINDOWS), "{output:#?}");
+}
+
+#[tokio::test]
+async fn windows_is_agreed_to_up_front() {
+    let env = Env::new().await;
+    release_vodka(&env, "0.6.1", 1);
+
+    let args = ["install", "owner/vodka", "--platform", "windows"];
+    let output = env.ok(&args).await;
+    assert!(output.stderr.contains("use --desktop"), "{output:#?}");
+    assert!(!env.exists(env.path(DESKTOP)));
+
+    release_vodka(&env, "0.7.0", 1);
+    env.ok(&["update"]).await;
+    assert!(env.text("bin/vodka").contains("vodka/0.7.0/vodka.exe"));
+
+    // Files for this platform are not switched to on their own.
+    let both = |version: &str| {
+        env.server.release(
+            "owner/vodka",
+            &format!("v{version}"),
+            vec![
+                Asset::new("vodka-win64.zip", vodka_zip(3)),
+                Asset::new(
+                    &format!("vodka-{}.tar.gz", target()),
+                    tar_gz(&[Item::Program("vodka", program("native"))]),
+                ),
+            ],
+        );
+    };
+
+    both("0.8.0");
+    env.ok(&["update"]).await;
+    assert!(env.text("bin/vodka").contains("vodka/0.8.0/vodka.exe"));
+
+    // Until that is asked for, which is remembered as well.
+    both("0.9.0");
+    let os = std::env::consts::OS;
+    env.ok(&["install", "owner/vodka", "--platform", os]).await;
+    assert_eq!(env.bin(), pairs(&[("vodka", "vodka/0.9.0/vodka")]));
+
+    both("0.10.0");
+    env.ok(&["update"]).await;
+    assert_eq!(env.bin(), pairs(&[("vodka", "vodka/0.10.0/vodka")]));
+
+    let args = ["stuva", "install", "a/b", "--platform", "vodka"];
+    assert!(Opts::try_parse_from(args).is_err());
+}
+
+#[tokio::test]
+async fn windows_from_a_file() {
+    let env = Env::new().await;
+
+    let path = env.path("vodka-0.6.1.zip");
+    env.put(&path, vodka_zip(1));
+    let path = path.to_str().unwrap();
+
+    env.fails(&["install", path], "use --platform windows")
+        .await;
+    let output = env.ok(&["inspect", path]).await;
+    assert!(output.stdout.contains("--platform windows"), "{output:#?}");
+
+    let output = env
+        .ok(&["inspect", path, "--platform", "windows", "--desktop"])
+        .await;
+    for expected in [
+        "bin/vodka uses Wine to run vodka.exe",
+        "vodka-launcher.desktop starts vodka-launcher.exe",
+        "vodka-launcher.png is the icon of vodka-launcher.exe",
+    ] {
+        assert!(output.stdout.contains(expected), "{expected}: {output:#?}");
+    }
+
+    let output = env.answer(&["install", path], "n\n").await;
+    assert!(!output.ok, "{output:#?}");
+    assert!(output.stderr.contains("declined"), "{output:#?}");
+
+    let output = env.answer(&["install", path], "yes\nno\n").await;
+    assert!(output.ok, "{output:#?}");
+    assert_eq!(env.commands(), ["vodka", "vodka-launcher"]);
+    assert!(!env.exists(env.path(DESKTOP)));
+
+    // Saying no is remembered as well.
+    let output = env.answer(&["install", path, "--force"], "").await;
+    assert!(output.ok, "{output:#?}");
+    assert!(!output.stderr.contains("[y/N]"), "{output:#?}");
+    assert!(!output.stderr.contains("--desktop"), "{output:#?}");
+    assert!(!env.exists(env.path(DESKTOP)));
+}
+
+#[tokio::test]
+async fn menu_entries_are_tracked() {
+    let env = Env::new().await;
+    release_vodka(&env, "0.6.1", 7);
+
+    let install = ["install", "owner/vodka", "--platform", "windows"];
+    env.ok(&[&install[..], &["--desktop"]].concat()).await;
+
+    let dir = env.package("vodka/0.6.1");
+    assert_eq!(
+        env.text(DESKTOP),
+        format!(
+            "# stuva-package: vodka\n[Desktop Entry]\nType=Application\nName=VODKA\nExec={}\nIcon={}\nPath={}\nStartupWMClass=vodka-launcher.exe\n",
+            env.path("bin/vodka-launcher").display(),
+            env.path(ICON).display(),
+            dir.display()
+        )
+    );
+
+    let png = env.read(env.path(ICON));
+    let image = ico::IconImage::read_png(io::Cursor::new(png)).unwrap();
+    assert_eq!(image.rgba_data(), icon(7).0);
+
+    // Only the graphical program has one.
+    assert_eq!(env.fs.list(env.path("share/applications")).len(), 1);
+    assert_eq!(env.ok(&["verify"]).await.stdout, "vodka 0.6.1: ok\n");
+
+    // Everything that was generated is checked, and restored.
+    for path in ["bin/vodka", DESKTOP, ICON] {
+        let path = env.path(path);
+        let before = env.read(&path);
+
+        let mut data = before.clone();
+        data.push(b'\n');
+        env.put(&path, data);
+
+        let output = env.run(&["verify"]).await;
+        assert!(!output.ok);
+        let expected = format!("vodka 0.6.1: changed\n  replaced {}\n", path.display());
+        assert_eq!(output.stdout, expected);
+
+        env.remove(&path);
+        assert!(!env.run(&["verify"]).await.ok);
+
+        env.ok(&["install", "owner/vodka", "--force"]).await;
+        assert_eq!(env.read(&path), before);
+        assert_eq!(env.ok(&["verify"]).await.stdout, "vodka 0.6.1: ok\n");
+    }
+
+    // It can be changed without unpacking anything again, so what programs
+    // have put next to themselves is left alone.
+    env.put(dir.join("settings.ini"), b"mine");
+    env.ok(&["install", "owner/vodka", "--no-desktop"]).await;
+    assert!(!env.exists(env.path(DESKTOP)));
+    assert!(!env.exists(env.path(ICON)));
+    assert_eq!(env.commands(), ["vodka", "vodka-launcher"]);
+
+    env.ok(&["install", "owner/vodka", "--desktop"]).await;
+    assert!(env.exists(env.path(DESKTOP)));
+    assert!(env.exists(env.path(ICON)));
+    assert_eq!(env.read(dir.join("settings.ini")), b"mine");
+
+    // Switching versions takes them along.
+    release_vodka(&env, "0.7.0", 8);
+    env.ok(&["update"]).await;
+    let newer = env.read(env.path(ICON));
+    env.ok(&["use", "vodka@0.6.1"]).await;
+    assert_ne!(env.read(env.path(ICON)), newer);
+    assert!(env.text(DESKTOP).contains("vodka/0.6.1\n"));
+
+    // Nothing is left behind, apart from what someone else has put there.
+    env.remove(env.path(ICON));
+    env.put(env.path(ICON), b"mine");
+    env.ok(&["remove", "vodka", "--force"]).await;
+    assert!(env.bin().is_empty());
+    assert!(!env.exists(env.path(DESKTOP)));
+    assert_eq!(env.read(env.path(ICON)), b"mine");
+}
+
+#[tokio::test]
+async fn menu_entries_do_not_replace_others() {
+    let env = Env::new().await;
+    release_vodka(&env, "0.6.1", 1);
+    env.put(env.path(DESKTOP), b"mine");
+
+    let args = [
+        "install",
+        "owner/vodka",
+        "--platform",
+        "windows",
+        "--desktop",
+    ];
+    env.fails(&args, "exists, use --force").await;
+    assert_eq!(env.text(DESKTOP), "mine");
+    assert!(env.bin().is_empty());
+    assert_eq!(env.ok(&["list"]).await.stdout, "");
 }

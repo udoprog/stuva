@@ -12,11 +12,14 @@ use sqll::{
 };
 
 use crate::blocking::run_blocking;
+use crate::identify;
+use crate::platform::Platform;
 use crate::strategy::{Area, Link, LinkKind};
 
 const MIGRATIONS: &[(&str, &str)] = &[
     ("0001_init", include_str!("db/0001_init.sql")),
     ("0002_activated", include_str!("db/0002_activated.sql")),
+    ("0003_policies", include_str!("db/0003_policies.sql")),
 ];
 
 /// How many reads can happen at the same time.
@@ -41,6 +44,21 @@ pub struct Package {
     pub repo: Option<String>,
     pub tag: Option<String>,
     pub asset: Option<String>,
+}
+
+/// What has been decided about how to install a project.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Policy {
+    /// The platform to install it for, unless it is the one stuva runs on.
+    pub platform: Option<Platform>,
+    /// Whether to add graphical programs to the menu of applications.
+    pub desktop: Option<bool>,
+}
+
+#[derive(Debug, Clone, Row)]
+struct PolicyRow {
+    platform: Option<String>,
+    desktop: Option<bool>,
 }
 
 /// Something unpacked from an archive.
@@ -100,6 +118,7 @@ pub struct NewPackage {
     pub repo: Option<String>,
     pub tag: Option<String>,
     pub asset: Option<String>,
+    pub policy: Policy,
     pub files: Vec<FileRow>,
     pub links: Vec<Link>,
 }
@@ -113,6 +132,8 @@ struct Read {
     files: TypedStatement<(i64,), FileRow>,
     #[sql = "SELECT area, dest, source, kind, path, checksum FROM links WHERE package_id = ? ORDER BY area, dest"]
     links: TypedStatement<(i64,), LinkRow>,
+    #[sql = "SELECT platform, desktop FROM policies WHERE name = ?"]
+    policy: TypedStatement<(String,), PolicyRow>,
     #[sql = "SELECT p.name, p.version FROM links AS l JOIN packages AS p ON p.id = l.package_id WHERE l.path = ?"]
     owner: TypedStatement<(String,), (String, String)>,
     #[sql = "SELECT url, file, name, final_url, size, sha256, etag, last_modified FROM archives WHERE url = ?"]
@@ -142,6 +163,10 @@ struct Write {
     >,
     #[sql = "DELETE FROM packages WHERE name = ? AND version = ?"]
     delete_package: TypedStatement<(String, String), ()>,
+    #[sql = "INSERT OR REPLACE INTO policies (name, platform, desktop) VALUES (?, ?, ?)"]
+    put_policy: TypedStatement<(String, Option<String>, Option<bool>), ()>,
+    #[sql = "DELETE FROM policies WHERE name NOT IN (SELECT name FROM packages)"]
+    delete_policies: TypedStatement<(), ()>,
     #[sql = "INSERT INTO files (package_id, path, size, executable, checksum, target) VALUES (?, ?, ?, ?, ?, ?)"]
     insert_file: TypedStatement<(i64, String, i64, bool, Option<Checksum>, Option<String>), ()>,
     #[sql = "INSERT INTO links (package_id, area, dest, source, kind) VALUES (?, ?, ?, ?, ?)"]
@@ -319,6 +344,33 @@ impl Db {
             .collect()
     }
 
+    /// What has been decided about a project.
+    pub(crate) async fn policy(&self, name: &str) -> Result<Policy> {
+        let key = name.to_owned();
+
+        let row = self
+            .read(move |r| r.policy.bind((key,))?.next().transpose())
+            .await?;
+
+        let Some(row) = row else {
+            return Ok(Policy::default());
+        };
+
+        let platform = match &row.platform {
+            Some(text) => Some(identify::parse_platform(text).with_context(|| {
+                format!(
+                    "the database has {name} for an unknown platform ({text}), was it written by a newer version of stuva?"
+                )
+            })?),
+            None => None,
+        };
+
+        Ok(Policy {
+            platform,
+            desktop: row.desktop,
+        })
+    }
+
     /// The name and version of the package which exposes something at `path`.
     pub(crate) async fn owner(&self, path: String) -> Result<Option<(String, String)>> {
         self.read(move |r| r.owner.bind((path,))?.next().transpose())
@@ -341,6 +393,10 @@ impl Db {
                 .next()
                 .transpose()?
                 .ok_or_else(|| Error::custom("no id for the inserted package"))?;
+
+            let platform = p.policy.platform.map(|platform| platform.to_string());
+            w.put_policy
+                .execute((&p.name, platform, p.policy.desktop))?;
 
             for file in &p.files {
                 w.insert_file.execute((
@@ -383,10 +439,15 @@ impl Db {
         self.write(move |w| w.activate(&name, id, &placed)).await
     }
 
-    /// Forget about a package.
+    /// Forget about a package, and what was decided about the project if it was
+    /// the only version of it.
     pub(crate) async fn delete_package(&self, name: String, version: String) -> Result<()> {
-        self.write(move |w| w.delete_package.execute((name, version)).map(|_| ()))
-            .await
+        self.write(move |w| {
+            w.delete_package.execute((name, version))?;
+            w.delete_policies.execute(())?;
+            Ok(())
+        })
+        .await
     }
 
     /// Look up an archive in the cache.
@@ -451,7 +512,8 @@ mod tests {
     use relative_path::RelativePathBuf;
     use sqll::{Connection, Migrations};
 
-    use super::{ArchiveRow, Db, FileRow, MIGRATIONS, NewPackage};
+    use super::{ArchiveRow, Db, FileRow, MIGRATIONS, NewPackage, Policy};
+    use crate::platform::Platform;
     use crate::strategy::{Area, Link, LinkKind};
 
     fn package(name: &str, version: &str) -> NewPackage {
@@ -464,6 +526,7 @@ mod tests {
             repo: None,
             tag: None,
             asset: None,
+            policy: Policy::default(),
             files: vec![
                 FileRow {
                     path: String::from("a"),
@@ -527,6 +590,36 @@ mod tests {
             .unwrap();
         assert!(db.files(again).await.unwrap().is_empty());
         assert!(db.links(again).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn policies() {
+        let db = Db::memory().await.unwrap();
+        assert_eq!(db.policy("a").await.unwrap(), Policy::default());
+
+        let policy = Policy {
+            platform: Some(Platform::WINDOWS),
+            desktop: Some(false),
+        };
+
+        for version in ["1", "2"] {
+            let package = NewPackage {
+                policy,
+                ..package("a", version)
+            };
+            db.install(package, vec![]).await.unwrap();
+        }
+
+        db.install(package("b", "1"), vec![]).await.unwrap();
+        assert_eq!(db.policy("a").await.unwrap(), policy);
+        assert_eq!(db.policy("b").await.unwrap(), Policy::default());
+
+        // Kept for as long as there is any version left.
+        let delete = |version: &str| db.delete_package(String::from("a"), version.to_owned());
+        delete("1").await.unwrap();
+        assert_eq!(db.policy("a").await.unwrap(), policy);
+        delete("2").await.unwrap();
+        assert_eq!(db.policy("a").await.unwrap(), Policy::default());
     }
 
     /// The versions of `a`, with the one that was used last first.

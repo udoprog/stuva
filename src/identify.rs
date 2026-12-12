@@ -142,6 +142,18 @@ pub fn parse(stem: &str) -> Parsed {
     parsed
 }
 
+/// Parse a platform, like `windows` or `x86_64-linux-musl`. `None` if there is
+/// anything else in it.
+pub fn parse_platform(text: &str) -> Option<Platform> {
+    let mut platform = Platform::default();
+
+    for token in tokenize(text) {
+        platform.add(Word::parse(token.text)?);
+    }
+
+    (!platform.is_empty()).then_some(platform)
+}
+
 /// Parse a segment of a URL which is nothing but a version, like the one in
 /// `https://example.com/v1.2.3/tool.tar.gz`.
 pub fn parse_version_only(segment: &str) -> Option<String> {
