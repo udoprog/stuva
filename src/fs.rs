@@ -49,6 +49,13 @@ pub struct Metadata {
     /// Unix epoch. This goes by the clock and not by what programs claim, so it
     /// can't be set to something else. Means nothing for anything but a file.
     pub changed: i64,
+    /// When the contents of a file were last changed, like `changed`. Giving it
+    /// another name or taking one away does not count, but programs can set it
+    /// to anything.
+    pub modified: i64,
+    /// The same for every name of a file, and different from that of any other
+    /// one: what it is on, and which one it is there.
+    pub id: (u64, u64),
 }
 
 /// Something in a directory.
@@ -93,6 +100,10 @@ pub trait Filesystem: Send + Sync + 'static {
 
     /// Create another name at `path` for the file at `original`.
     fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()>;
+
+    /// Copy the file at `from` to `to`, which fails if there is something at that
+    /// path. The data is shared between them if the filesystem can.
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<()>;
 
     /// Move something, replacing a file or a symbolic link at `to`.
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;

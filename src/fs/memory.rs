@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::io::{self, Cursor, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -29,6 +30,8 @@ struct State {
     /// How many more changes can be made before they start to fail, and how
     /// many are going to.
     failing: (usize, usize),
+    /// Whether hard links can't be made.
+    no_hard_links: bool,
 }
 
 #[derive(Clone)]
@@ -40,9 +43,32 @@ enum Node {
 }
 
 struct File {
+    id: u64,
     data: Vec<u8>,
     executable: bool,
     changed: i64,
+    modified: i64,
+}
+
+impl File {
+    fn new(data: Vec<u8>, executable: bool) -> Self {
+        static COUNT: AtomicU64 = AtomicU64::new(1);
+        let now = now();
+
+        Self {
+            id: COUNT.fetch_add(1, Ordering::Relaxed),
+            data,
+            executable,
+            changed: now,
+            modified: now,
+        }
+    }
+
+    /// Has to come after changing the data.
+    fn written(&mut self) {
+        self.modified = now();
+        self.changed = self.modified;
+    }
 }
 
 /// The time in nanoseconds since the Unix epoch.
@@ -60,6 +86,16 @@ fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn error<T>(kind: ErrorKind) -> io::Result<T> {
     Err(kind.into())
+}
+
+impl Node {
+    /// Has to come after a file has got or lost a name, since how many it has
+    /// also is something about it.
+    fn renamed(&self) {
+        if let Self::File(file) = self {
+            guard(file).changed = now();
+        }
+    }
 }
 
 impl State {
@@ -187,16 +223,11 @@ impl MemoryFs {
             Some(Node::File(file)) => {
                 let mut file = guard(file);
                 file.data = data.to_owned();
-                file.changed = now();
+                file.written();
             }
             Some(..) => return error(ErrorKind::IsADirectory),
             None => {
-                let file = File {
-                    data: data.to_owned(),
-                    executable: false,
-                    changed: now(),
-                };
-
+                let file = File::new(data.to_owned(), false);
                 let node = Node::File(Arc::new(Mutex::new(file)));
                 state.nodes.insert(path, node);
             }
@@ -228,6 +259,11 @@ impl MemoryFs {
             .filter(|(_, node)| !matches!(node, Node::Dir))
             .map(|(path, _)| path.clone())
             .collect()
+    }
+
+    /// Whether making hard links fails, like on a filesystem without them.
+    pub fn no_hard_links(&self, yes: bool) {
+        guard(&self.state).no_hard_links = yes;
     }
 
     /// Make `times` changes to the filesystem fail as if it was full, once
@@ -269,12 +305,16 @@ impl Filesystem for MemoryFs {
                 size: 0,
                 executable: true,
                 changed: 0,
+                modified: 0,
+                id: (0, 0),
             },
             Node::Symlink(target) => Metadata {
                 kind: Kind::Symlink,
                 size: target.as_os_str().len() as u64,
                 executable: true,
                 changed: 0,
+                modified: 0,
+                id: (0, 0),
             },
             Node::File(file) => {
                 let file = guard(file);
@@ -284,6 +324,8 @@ impl Filesystem for MemoryFs {
                     size: file.data.len() as u64,
                     executable: file.executable,
                     changed: file.changed,
+                    modified: file.modified,
+                    id: (0, file.id),
                 }
             }
         })
@@ -365,12 +407,7 @@ impl Filesystem for MemoryFs {
         let mut state = guard(&self.state);
         let path = state.vacant(path)?;
 
-        let file = Arc::new(Mutex::new(File {
-            data: Vec::new(),
-            executable,
-            changed: now(),
-        }));
-
+        let file = Arc::new(Mutex::new(File::new(Vec::new(), executable)));
         state.nodes.insert(path, Node::File(file.clone()));
         Ok(Box::new(Writer {
             fs: self.clone(),
@@ -389,6 +426,11 @@ impl Filesystem for MemoryFs {
     fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
+
+        if state.no_hard_links {
+            return error(ErrorKind::Unsupported);
+        }
+
         let node = state.find(&state.resolve(original, false)?)?.clone();
 
         if matches!(node, Node::Dir) {
@@ -397,12 +439,33 @@ impl Filesystem for MemoryFs {
 
         let path = state.vacant(path)?;
 
-        // The number of names that it has also is something about a file.
-        if let Node::File(file) = &node {
-            guard(file).changed = now();
+        node.renamed();
+        state.nodes.insert(path, node);
+        Ok(())
+    }
+
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.change()?;
+        let mut state = guard(&self.state);
+
+        // In the same order as it is looked at by the other one.
+        let to = state.resolve(to, false)?;
+
+        if state.get(&to).is_some() {
+            return error(ErrorKind::AlreadyExists);
         }
 
-        state.nodes.insert(path, node);
+        let file = match state.find(&state.resolve(from, true)?)? {
+            Node::File(file) => {
+                let file = guard(file);
+                File::new(file.data.clone(), file.executable)
+            }
+            _ => return error(ErrorKind::IsADirectory),
+        };
+
+        state
+            .nodes
+            .insert(to, Node::File(Arc::new(Mutex::new(file))));
         Ok(())
     }
 
@@ -434,6 +497,10 @@ impl Filesystem for MemoryFs {
             _ => {}
         }
 
+        for node in [state.get(&from), state.get(&to)].into_iter().flatten() {
+            node.renamed();
+        }
+
         let mut moved = vec![(from.clone(), to.clone())];
 
         for (path, _) in state.inside(&from) {
@@ -456,8 +523,9 @@ impl Filesystem for MemoryFs {
         let mut state = guard(&self.state);
         let path = state.resolve(path, false)?;
 
-        if matches!(state.find(&path)?, Node::Dir) {
-            return error(ErrorKind::IsADirectory);
+        match state.find(&path)? {
+            Node::Dir => return error(ErrorKind::IsADirectory),
+            node => node.renamed(),
         }
 
         state.nodes.remove(&path);
@@ -492,7 +560,15 @@ impl Filesystem for MemoryFs {
             Node::Dir | Node::Symlink(..) => {}
         }
 
-        state.nodes.retain(|other, _| !other.starts_with(&path));
+        state.nodes.retain(|other, node| {
+            let inside = other.starts_with(&path);
+
+            if inside {
+                node.renamed();
+            }
+
+            !inside
+        });
         Ok(())
     }
 
@@ -536,7 +612,7 @@ impl Write for Writer {
         self.fs.change()?;
         let mut file = guard(&self.file);
         file.data.extend_from_slice(buf);
-        file.changed = now();
+        file.written();
         Ok(buf.len())
     }
 

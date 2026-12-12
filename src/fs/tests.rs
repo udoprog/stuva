@@ -98,6 +98,8 @@ macro_rules! tests {
 tests!(
     files,
     changes,
+    identity,
+    copying,
     directories,
     links,
     renaming,
@@ -177,6 +179,106 @@ fn changes(env: Env) {
         .unwrap();
     assert!(changed("c") > written);
     assert_eq!(changed("c"), changed("other/b"));
+}
+
+/// What tells if a file only got or lost a name, or if somebody wrote to it.
+fn identity(env: Env) {
+    let look = |path: &str| env.fs.metadata(&env.path(path)).unwrap();
+    let wait = || std::thread::sleep(std::time::Duration::from_millis(50));
+
+    let mut file = env.fs.create(&env.path("a"), false).unwrap();
+    file.write_all(b"one").unwrap();
+    file.flush().unwrap();
+    env.write("other", "one");
+    let first = look("a");
+    assert_eq!(first.changed, first.modified);
+    assert_ne!(first.id, look("other").id);
+    wait();
+
+    env.fs.hard_link(&env.path("a"), &env.path("b")).unwrap();
+    let linked = look("a");
+    assert_eq!(linked, look("b"));
+    assert_eq!((linked.id, linked.modified), (first.id, first.modified));
+    assert!(linked.changed > linked.modified);
+    wait();
+
+    // Writing to it by either name is writing to both.
+    file.write_all(b"two").unwrap();
+    file.flush().unwrap();
+    assert_eq!(env.read("b").as_deref(), Ok("onetwo"));
+    let written = look("b");
+    assert_eq!((written.id, written.size), (first.id, 6));
+    assert_eq!(written.changed, written.modified);
+    assert!(written.modified > linked.changed);
+    wait();
+
+    // Replacing one of them leaves the other as it was, other than that it has
+    // one name less.
+    env.rename("other", "a").unwrap();
+    assert_ne!(look("a").id, first.id);
+    let left = look("b");
+    assert_eq!((left.id, left.modified), (first.id, written.modified));
+    assert!(left.changed > written.changed);
+    assert_eq!(env.read("b").as_deref(), Ok("onetwo"));
+    wait();
+
+    // So does removing it, and it is the same file wherever it is.
+    env.fs.hard_link(&env.path("b"), &env.path("c")).unwrap();
+    let before = look("b");
+    wait();
+    env.fs.remove_file(&env.path("b")).unwrap();
+    env.mkdir("dir").unwrap();
+    env.rename("c", "dir/c").unwrap();
+    let after = look("dir/c");
+    assert_eq!((after.id, after.modified), (first.id, written.modified));
+    assert!(after.changed > before.changed);
+
+    // Along with everything else, as well.
+    env.fs
+        .hard_link(&env.path("dir/c"), &env.path("d"))
+        .unwrap();
+    let before = look("d");
+    wait();
+    env.fs.remove_dir_all(&env.path("dir")).unwrap();
+    let after = look("d");
+    assert_eq!((after.id, after.modified), (first.id, written.modified));
+    assert!(after.changed > before.changed);
+}
+
+fn copying(env: Env) {
+    let copy = |from: &str, to: &str| {
+        let result = env.fs.copy(&env.path(from), &env.path(to));
+        result.map_err(|e| e.kind())
+    };
+
+    env.mkdir("dir").unwrap();
+    env.write("a", "one");
+    env.fs.write_new(&env.path("run"), b"", true).unwrap();
+    env.symlink("a", "link");
+    env.symlink("missing", "dangling");
+
+    copy("a", "dir/a").unwrap();
+    copy("run", "dir/run").unwrap();
+    copy("link", "dir/link").unwrap();
+    assert_eq!(env.read("dir/a").as_deref(), Ok("one"));
+    assert_eq!(env.kind("dir/link"), Ok(Kind::File));
+    let look = |path: &str| env.fs.metadata(&env.path(path)).unwrap();
+    assert!(look("dir/run").executable && !look("dir/a").executable);
+    assert_ne!(look("a").id, look("dir/a").id);
+
+    // They have nothing to do with each other.
+    env.fs.remove_file(&env.path("a")).unwrap();
+    env.write("a", "two");
+    assert_eq!(env.read("dir/a").as_deref(), Ok("one"));
+
+    for to in ["dir", "dir/a", "link", "dangling"] {
+        assert_eq!(copy("a", to), Err(AlreadyExists), "{to}");
+    }
+
+    assert_eq!(copy("dir", "new"), Err(IsADirectory));
+    assert_eq!(copy("nope", "new"), Err(NotFound));
+    assert_eq!(copy("a", "nope/new"), Err(NotFound));
+    assert_eq!(env.kind("new"), Err(NotFound));
 }
 
 fn directories(env: Env) {
@@ -367,6 +469,18 @@ fn waits_for_lock() {
         assert!(!other.is_finished());
         drop(lock);
     });
+}
+
+#[test]
+fn without_hard_links() {
+    let fs = MemoryFs::new();
+    fs.put("/a", b"a").unwrap();
+    fs.no_hard_links(true);
+
+    let error = fs.hard_link(Path::new("/a"), Path::new("/b")).unwrap_err();
+    assert_eq!(error.kind(), Unsupported);
+    fs.copy(Path::new("/a"), Path::new("/b")).unwrap();
+    assert_eq!(fs.list("/"), [Path::new("/a"), Path::new("/b")]);
 }
 
 #[test]

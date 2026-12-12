@@ -33,14 +33,16 @@ impl Filesystem for RealFs {
     fn metadata(&self, path: &Path) -> io::Result<Metadata> {
         let metadata = fs::symlink_metadata(path)?;
 
+        let nanos =
+            |seconds: i64, nanos: i64| seconds.saturating_mul(1_000_000_000).saturating_add(nanos);
+
         Ok(Metadata {
             kind: kind(metadata.file_type()),
             size: metadata.len(),
             executable: metadata.permissions().mode() & 0o100 != 0,
-            changed: metadata
-                .ctime()
-                .saturating_mul(1_000_000_000)
-                .saturating_add(metadata.ctime_nsec()),
+            changed: nanos(metadata.ctime(), metadata.ctime_nsec()),
+            modified: nanos(metadata.mtime(), metadata.mtime_nsec()),
+            id: (metadata.dev(), metadata.ino()),
         })
     }
 
@@ -96,6 +98,27 @@ impl Filesystem for RealFs {
 
     fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()> {
         fs::hard_link(original, path)
+    }
+
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<()> {
+        // What this uses replaces files, and writes through links.
+        match fs::symlink_metadata(to) {
+            Ok(..) => return Err(io::ErrorKind::AlreadyExists.into()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+
+        if fs::metadata(from)?.is_dir() {
+            return Err(io::ErrorKind::IsADirectory.into());
+        }
+
+        if let Err(e) = fs::copy(from, to) {
+            // There is no use for only a part of it.
+            _ = fs::remove_file(to);
+            return Err(e);
+        }
+
+        Ok(())
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
