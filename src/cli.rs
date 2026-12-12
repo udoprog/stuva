@@ -1,6 +1,7 @@
 //! The command line.
 
-use std::path::PathBuf;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
@@ -24,6 +25,7 @@ use crate::recipe::Choice;
 use crate::source::Source;
 use crate::system::System;
 use crate::ui::{self, Ui, sanitize};
+use crate::uri::Uri;
 use crate::wine::{Origin, VARIABLE, Wines};
 
 /// Install prebuilt release archives into your home directory, and keep track
@@ -220,6 +222,16 @@ enum Command {
         #[command(subcommand)]
         command: CacheCommand,
     },
+    /// Write the path that a `stuva://` URI stands for, for use in scripts.
+    ///
+    /// These are the same for everyone, wherever their directories are. `stuva
+    /// paths` lists what there is. The path does not have to exist.
+    Path {
+        /// The URI, such as `stuva://package/<name>/current/<path>`.
+        uri: String,
+    },
+    /// List what `stuva://` URIs stand for.
+    Paths,
     /// Update stuva itself to the latest release.
     SelfUpdate {
         /// Install the latest release even if it is not newer.
@@ -569,6 +581,31 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
         let ui = ui.clone();
         run_blocking(move || crate::self_update::run(&ui, &dirs, force)).await?;
         return Ok(true);
+    }
+
+    match &opts.command {
+        Command::Path { uri } => {
+            let mut path = resolve(&dirs, uri)?.into_os_string();
+            path.push("\n");
+            ui.close();
+            ui.print_bytes(path.as_bytes());
+            return Ok(true);
+        }
+        Command::Paths => {
+            let rows = dirs.uris().map(|(uri, path)| {
+                let path = match path {
+                    Some(path) => path.display().to_string(),
+                    None => String::from("could not be determined, is HOME set?"),
+                };
+
+                [uri.to_string(), path]
+            });
+
+            ui.close();
+            ui.print(&table(rows.collect()));
+            return Ok(true);
+        }
+        _ => {}
     }
 
     let app = Arc::new(App::new(config, dirs, ui.clone(), system).await?);
@@ -992,9 +1029,26 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                 Ok(true)
             }
         },
-        // Dealt with above, since it needs none of the rest.
-        Command::SelfUpdate { .. } => Ok(true),
+        // Dealt with above, since they need none of the rest.
+        Command::Path { .. } | Command::Paths | Command::SelfUpdate { .. } => Ok(true),
     }
+}
+
+/// The path of a URI that the user has given, which is not one already.
+fn resolve(dirs: &Dirs, text: &str) -> Result<PathBuf> {
+    let uri = Uri::new(text);
+
+    if !uri.is_absolute() {
+        return dirs.resolve(&uri);
+    }
+
+    let uri = dirs.uri(Path::new(text))?;
+
+    if uri.is_absolute() {
+        bail!("{text} is a path and not a URI, use `stuva paths` to see what there is");
+    }
+
+    bail!("{text} is a path and not a URI, which would be {uri}");
 }
 
 /// Tell what decides which Wine or Proton is used, and how to use another one.

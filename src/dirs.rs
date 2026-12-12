@@ -33,10 +33,17 @@ const FLATPAK_STEAM: &str = ".var/app/com.valvesoftware.Steam/.local/share/Steam
 /// The directories in use.
 #[derive(Debug, Clone)]
 pub struct Dirs {
+    /// The home directory, which is only needed for what there is no variable
+    /// for.
+    pub home: Option<PathBuf>,
     /// `~/.local/bin`, where programs are exposed.
     pub bin: PathBuf,
     /// `~/.local/share`, where everything else is exposed.
     pub data: PathBuf,
+    /// `~/.cache`, where the caches of every program are.
+    pub cache: PathBuf,
+    /// `~/.config`, where the configuration of every program is.
+    pub config: PathBuf,
     /// `~/.local/share/stuva`, which has nothing but what belongs to stuva.
     pub own: PathBuf,
     /// `~/.local/share/stuva/packages`, where archives are unpacked.
@@ -153,11 +160,11 @@ impl Env {
 
     /// The path of the configuration file.
     pub fn config_file(&self) -> Result<PathBuf> {
-        Ok(self.config_dir()?.join("config.toml"))
+        Ok(self.config_dir()?.join("stuva/config.toml"))
     }
 
     fn config_dir(&self) -> Result<PathBuf> {
-        Ok(self.base_or("XDG_CONFIG_HOME", ".config")?.join("stuva"))
+        self.base_or("XDG_CONFIG_HOME", ".config")
     }
 }
 
@@ -165,6 +172,7 @@ impl Dirs {
     pub fn new(env: &Env, config: &Config) -> Result<Self> {
         let data = env.base_or("XDG_DATA_HOME", ".local/share")?;
         let cache = env.base_or("XDG_CACHE_HOME", ".cache")?;
+        let config_dir = env.config_dir()?;
         let own = data.join("stuva");
         let home = env.home().ok();
 
@@ -187,7 +195,7 @@ impl Dirs {
             database: own.join("stuva.db"),
             lock: own.join("lock"),
             archives: cache.join("stuva/archives"),
-            recipes: env.config_dir()?.join("recipes"),
+            recipes: config_dir.join("stuva/recipes"),
             steam: [
                 home.map(|home| home.join(".steam/root")),
                 Some(data.join("Steam")),
@@ -197,7 +205,10 @@ impl Dirs {
             .flatten()
             .collect(),
             system_steam: PathBuf::from("/usr/share/steam"),
+            home: home.map(Path::to_owned),
             data,
+            cache,
+            config: config_dir,
             own,
         })
     }

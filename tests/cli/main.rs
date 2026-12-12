@@ -13,6 +13,7 @@ mod info;
 mod inspect;
 mod naming;
 mod packages;
+mod paths;
 mod prefixes;
 mod recipes;
 mod server;

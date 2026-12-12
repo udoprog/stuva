@@ -218,8 +218,13 @@ impl Ui {
     /// Write the result of a command, where there might not be anyone left to
     /// read it. The ui has to be closed.
     pub(crate) fn print(&self, text: &str) {
+        self.print_bytes(text.as_bytes());
+    }
+
+    /// The same for what does not have to be text, such as paths.
+    pub(crate) fn print_bytes(&self, data: &[u8]) {
         let mut out = lock(&self.shared.output.out);
-        _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+        _ = out.write_all(data).and_then(|()| out.flush());
     }
 
     /// Ask a question, one at a time. `None` if there is no one to ask, and

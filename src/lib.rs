@@ -151,6 +151,7 @@ mod system;
 mod tree;
 mod ui;
 mod unpack;
+mod uri;
 mod version;
 mod wine;
 

@@ -41,6 +41,39 @@ of these that is set:
 
 Changing any of these does not move what is already installed.
 
+## Paths that work for everyone
+
+A path like `/home/you/.local/share` is only right for you, and only for as long
+as you don't move anything. `stuva://` URIs are a way to write paths that does
+not depend on either. `stuva paths` lists what they can start with, and what
+that is for you:
+
+```text
+> stuva paths
+stuva://home                      /home/you
+stuva://bin                       /home/you/.local/bin
+stuva://data                      /home/you/.local/share
+stuva://cache                     /home/you/.cache
+stuva://config                    /home/you/.config
+stuva://package/<name>/<version>  /home/you/.local/share/stuva/packages/<name>/<version>
+stuva://prefix/<name>             /home/you/.local/share/stuva/prefixes/<name>
+stuva://asset/<name>              /home/you/.local/share/stuva/assets/<name>
+```
+
+`prefix` is for the [Wine prefixes](windows.md#where-they-keep-their-files) of a
+package, and `asset` for the [icons](entrypoints.md#icons) that you have chosen.
+With `current` as the version, `package` is the directory that the package is
+[run from](strategies.md#the-version-in-use).
+
+`stuva path` writes the path of one and nothing else, for use in scripts:
+
+```sh
+ls "$(stuva path stuva://package/ripgrep/current/doc)"
+```
+
+The path does not have to exist. What comes after the start is used as it is, so
+a space is written as a space. `.`, `..` and empty components are not allowed.
+
 ## The cache
 
 Archives are kept in the cache by their URL, and are only downloaded again if
