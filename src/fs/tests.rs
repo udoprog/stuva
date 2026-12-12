@@ -303,7 +303,14 @@ fn locking(env: Env) {
     let lock = env.fs.lock(&path).unwrap();
     assert!(env.fs.try_lock(&path).unwrap().is_none());
     drop(lock);
-    assert!(env.fs.try_lock(&path).unwrap().is_some());
+
+    // Tests that start a process have every file open in it for a moment, which
+    // includes this one if they do so while it is locked.
+    let unlocked = (0..500).any(|_| {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        env.fs.try_lock(&path).unwrap().is_some()
+    });
+    assert!(unlocked);
 }
 
 #[test]
