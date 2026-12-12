@@ -15,7 +15,7 @@ use serde::Deserialize;
 
 use crate::archive::Archive;
 use crate::fs::{Filesystem, Kind, optional};
-use crate::github::Release;
+use crate::github::{Asset, Release};
 use crate::identify;
 use crate::platform::{Host, Platform};
 use crate::tree::{NodeKind, Tree, confine};
@@ -300,10 +300,17 @@ impl Recipe {
         let mut release = release.clone();
 
         release.assets.retain(|asset| {
-            matches(&rules.asset, &asset.name)
-                && Archive::split_name(&asset.name)
-                    .is_some_and(|(_, archive)| !archive.is_package())
+            matches(&rules.asset, &asset.name) && Archive::split_name(&asset.name).is_some()
         });
+
+        let is_archive = |asset: &Asset| {
+            Archive::split_name(&asset.name).is_some_and(|(_, archive)| !archive.is_package())
+        };
+
+        // Packages are only for when there is nothing else.
+        if release.assets.iter().any(is_archive) {
+            release.assets.retain(is_archive);
+        }
 
         Some(release)
     }

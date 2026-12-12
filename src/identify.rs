@@ -20,6 +20,37 @@ pub struct Parsed {
     pub extra: Vec<String>,
 }
 
+/// Parse the name of a file, or `None` if it is not one that can be installed.
+pub fn parse_file(name: &str) -> Option<(Parsed, Archive)> {
+    let (stem, archive) = Archive::split_name(name)?;
+    let mut parsed = parse(stem);
+
+    if let Some(os) = archive.package_os() {
+        parsed.platform.os = parsed.platform.os.or(Some(os));
+        parsed.extra.pop_if(|word| is_any_arch(word));
+    }
+
+    // The release of the package, with the distribution after it: `1.fc43`.
+    if archive == Archive::Rpm
+        && let Some(first) = parsed.extra.first_mut()
+    {
+        *first = first
+            .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.')
+            .to_owned();
+
+        parsed.extra.retain(|word| !word.is_empty());
+    }
+
+    Some((parsed, archive))
+}
+
+/// Test if a word is what packages for any architecture have in place of one.
+fn is_any_arch(word: &str) -> bool {
+    ["all", "noarch", "neutral"]
+        .iter()
+        .any(|any| word.eq_ignore_ascii_case(any))
+}
+
 /// The tag of a release.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tag<'a> {
@@ -63,10 +94,18 @@ impl<'a> Tag<'a> {
 /// Parse the stem of a file name, which is the name without the extension of
 /// the archive.
 pub fn parse(stem: &str) -> Parsed {
-    // Such as archives of source code, which might only be named after a tag.
-    let tokens = tokenize(stem);
+    let tokens = match split_arch(stem) {
+        Some((rest, arch)) => {
+            let mut tokens = tokenize(rest);
+            tokens.push(arch);
+            tokens
+        }
+        None => tokenize(stem),
+    };
+
     let platform_at = |i: usize| tokens.get(i).and_then(|t| platform_word(t.text));
 
+    // Such as archives of source code, which might only be named after a tag.
     if let Some(version) = parse_version_only(stem) {
         let mut platform = Platform::default();
         (0..tokens.len())
@@ -402,6 +441,22 @@ fn tokenize(s: &str) -> Vec<Token<'_>> {
     out
 }
 
+/// Split off the architecture which comes after the version and a dot in the
+/// name of an rpm, like `tool-1.0-1.x86_64`.
+fn split_arch(stem: &str) -> Option<(&str, Token<'_>)> {
+    let (rest, text) = stem.rsplit_once('.')?;
+    let (_, version) = rest.rsplit_once(['-', '_'])?;
+
+    if !version.starts_with(|c: char| c.is_ascii_digit())
+        || !(is_any_arch(text) || matches!(Word::parse(text), Some(Word::Arch(..))))
+    {
+        return None;
+    }
+
+    let start = rest.len() + 1;
+    Some((rest, Token { start, text }))
+}
+
 fn is_arch(word: Word) -> bool {
     matches!(
         word,
@@ -543,7 +598,7 @@ fn number_prefix(text: &str) -> Option<&str> {
 
     // `7zip` and `3proxy` are names, while `1.1.1w` and `1.0rc1` are versions.
     let valid = suffix.is_empty()
-        || suffix.starts_with('+')
+        || suffix.starts_with(['+', '~'])
         || is_prerelease_word(suffix)
         || (version.get(..digits)?.contains('.')
             && suffix
@@ -573,7 +628,7 @@ fn split_glued(text: &str) -> Option<(&str, &str, Option<Word>)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Evidence, Identity, Tag, clean, parse, parse_version_only};
+    use super::{Evidence, Identity, Tag, clean, parse, parse_file, parse_version_only};
     use crate::archive::{Archive, Metadata};
 
     #[test]
@@ -928,6 +983,75 @@ mod tests {
             assert_eq!(p.platform.to_string(), platform, "platform of {stem}");
             assert_eq!(p.extra.join(" "), extra, "extra of {stem}");
         }
+    }
+
+    #[test]
+    fn files() {
+        for (file, name, version, platform, extra) in [
+            (
+                "ripgrep_14.1.0-1_amd64.deb",
+                "ripgrep",
+                "14.1.0-1",
+                "x86_64-linux",
+                "",
+            ),
+            (
+                "fd-musl_10.2.0_amd64.deb",
+                "fd",
+                "10.2.0",
+                "x86_64-linux-musl",
+                "",
+            ),
+            (
+                "tool_1.2.3~rc1-1_all.deb",
+                "tool",
+                "1.2.3~rc1-1",
+                "linux",
+                "",
+            ),
+            (
+                "bat-0.24.0-1.aarch64.rpm",
+                "bat",
+                "0.24.0-1",
+                "aarch64-linux",
+                "",
+            ),
+            ("bat-0.24.0.x86_64.rpm", "bat", "0.24.0", "x86_64-linux", ""),
+            (
+                "bat-0.24.0-1.fc43.x86_64.rpm",
+                "bat",
+                "0.24.0",
+                "x86_64-linux",
+                "fc43",
+            ),
+            ("bat-0.24.0-1.noarch.rpm", "bat", "0.24.0-1", "linux", ""),
+            (
+                "kubectl-1.31.0-150500.1.1.x86_64.rpm",
+                "kubectl",
+                "1.31.0",
+                "x86_64-linux",
+                "",
+            ),
+            ("a-1.0-1.src.rpm", "a", "1.0", "linux", "src"),
+            (
+                "PowerShell-7.4.6-win-x64.msi",
+                "PowerShell",
+                "7.4.6",
+                "x86_64-windows",
+                "",
+            ),
+            ("a_1.2.3.0_neutral.msix", "a", "1.2.3.0", "windows", ""),
+            ("a-1.0.tar.gz", "a", "1.0", "unknown", ""),
+            ("a-1.0-all.zip", "a", "1.0", "unknown", "all"),
+        ] {
+            let (p, _) = parse_file(file).unwrap();
+            assert_eq!(p.name.as_deref(), Some(name), "name of {file}");
+            assert_eq!(p.version.as_deref(), Some(version), "version of {file}");
+            assert_eq!(p.platform.to_string(), platform, "platform of {file}");
+            assert_eq!(p.extra.join(" "), extra, "extra of {file}");
+        }
+
+        assert_eq!(parse_file("a-1.0.txt"), None);
     }
 
     #[test]

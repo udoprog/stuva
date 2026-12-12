@@ -91,6 +91,17 @@ pub struct Options {
     pub previous: Option<Install>,
 }
 
+impl Options {
+    fn pick(&self) -> Pick<'_> {
+        let previous = self.previous.as_ref();
+
+        Pick {
+            filter: self.asset.as_deref(),
+            previous: previous.and_then(|i| Some((i.asset.as_deref()?, i.version.as_str()))),
+        }
+    }
+}
+
 /// Where to get an archive.
 struct Resolved {
     location: Location,
@@ -1341,14 +1352,7 @@ impl App {
         options: &Options,
         platform: Option<Platform>,
     ) -> Result<&'a github::Asset> {
-        let previous = options.previous.as_ref();
-
-        let pick = Pick {
-            filter: options.asset.as_deref(),
-            previous: previous.and_then(|i| Some((i.asset.as_deref()?, i.version.as_str()))),
-        };
-
-        github::pick(release, &self.target(platform), pick)
+        github::pick(release, &self.target(platform), options.pick())
     }
 
     /// Pick the file that a recipe is about, unless the user wants another one.
@@ -1362,6 +1366,10 @@ impl App {
         let files = recipe.files(release).map(|mut files| {
             if let Some(filter) = &options.asset {
                 files.assets.retain(|asset| asset.name.contains(filter));
+            }
+
+            if options.pick().only_archives() {
+                files.assets.retain(|asset| !asset.is_package());
             }
 
             files
@@ -3948,7 +3956,23 @@ impl App {
             let what = format!("{} of {repo}", release.tag_name);
             let (fits, chosen) = self.fits(release, &target, policy.recipe.as_ref()).await?;
 
-            if !fits.iter().any(|(_, fit)| fit.is_match()) {
+            let mut matched = fits.iter().filter(|(_, fit)| fit.is_match()).peekable();
+
+            if matched.peek().is_some() {
+                // A recipe can match by a package alone, which is not used to
+                // update an archive.
+                let only_packages = options.pick().only_archives()
+                    && matched.all(|(recipe, _)| {
+                        let files = recipe.files(release);
+                        files
+                            .is_some_and(|files| files.assets.iter().all(github::Asset::is_package))
+                    });
+
+                if only_packages && let Err(e) = self.pick(release, &options, policy.platform) {
+                    tracing::debug!("skipping {what}: {e:#}");
+                    continue;
+                }
+            } else {
                 if chosen && let Some((recipe, fit)) = fits.first() {
                     unfit.get_or_insert_with(|| mismatch(recipe, &what, fit));
                     continue;

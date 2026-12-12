@@ -131,6 +131,24 @@ fn matches_releases() {
     assert!(recipe.in_release(&full, &HOST).is_none());
 }
 
+#[test]
+fn packages_are_only_used_without_an_archive() {
+    let text = "description = 'a'\n[release]\ndetect = ['*']\nasset = 'a-*'";
+    let recipe = Recipe::parse("a", text).unwrap();
+
+    for (files, expected) in [
+        (&["a-1.zip", "a-1.deb", "b-1.zip"][..], &["a-1.zip"][..]),
+        (
+            &["a-1.msi", "a-1.deb", "a-1.txt", "b-1.zip"],
+            &["a-1.msi", "a-1.deb"],
+        ),
+    ] {
+        let found = recipe.files(&release("v1", files)).unwrap();
+        let found = found.assets.iter().map(|asset| asset.name.as_str());
+        assert_eq!(found.collect::<Vec<_>>(), expected);
+    }
+}
+
 /// Ordinary projects, with the files of a release and some of those inside of
 /// what is installed from it.
 const ORDINARY: &[(&[&str], &[Item])] = &[

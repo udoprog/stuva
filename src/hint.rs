@@ -9,8 +9,9 @@ use crate::archive::Archive;
 use crate::db::Install;
 use crate::entry::Choices;
 use crate::expose::argument;
+use crate::github;
 use crate::identify::{self, Evidence, Identity};
-use crate::platform::Host;
+use crate::platform::{Host, Platform};
 use crate::source;
 use crate::strategy::LinkKind;
 use crate::ui::sanitize;
@@ -114,9 +115,13 @@ pub fn install(install: &Install, host: &Host, same_file: bool) -> String {
 
     let package = Archive::split_name(file).is_some_and(|(_, archive)| archive.is_package());
 
+    // Only going by its name, it can be for something else than it says in it.
+    let picked = [*host, host.with(Platform::WINDOWS)]
+        .iter()
+        .any(|host| github::is_for(file, host));
+
     let source = match (&install.repo, &install.tag) {
-        // Packages are not picked from a release, so it has to be named.
-        _ if package && same_file => install.url.clone(),
+        _ if package && same_file && !picked => install.url.clone(),
         (Some(repo), Some(tag)) => format!("{repo}@{tag}"),
         _ => install.url.clone(),
     };
@@ -149,8 +154,8 @@ pub fn install(install: &Install, host: &Host, same_file: bool) -> String {
         !parsed.extra.is_empty() || parsed.platform.libc.is_some_and(|libc| libc != host.libc);
 
     if same_file
-        && variant
-        && !package
+        && (variant || package)
+        && (picked || !package)
         && let Some(asset) = &install.asset
     {
         out.push_str(&format!(" --asset {}", argument(asset)));

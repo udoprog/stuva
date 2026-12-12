@@ -24,9 +24,9 @@ stuva install ./tool-1.0.zip
 ```
 
 Archives can be `.tar.gz`, `.zip`, `.tar.xz` or `.tar.zst`. What they are is
-determined from what is in them rather than what they are called. The URL or
-path of a `.deb`, `.rpm`, `.msi` or `.msix` works as well, see [Packages for
-other systems](#packages-for-other-systems).
+determined from what is in them rather than what they are called. A `.deb`,
+`.rpm`, `.msi` or `.msix` works as well, see [Packages for other
+systems](#packages-for-other-systems).
 
 For releases, stuva picks the file that is for your platform. If there are
 several which could be, it lists them and lets you tell which one with
@@ -37,7 +37,8 @@ stuva install owner/repo --asset static
 ```
 
 If the same file is there in several formats, the first of `.tar.gz`, `.zip`,
-`.tar.xz` and `.tar.zst` is used.
+`.tar.xz` and `.tar.zst` is used. A package, such as a `.deb`, is only used if
+there is no archive for your platform.
 
 If there is only something for Windows, stuva asks if you want that instead. See
 [Programs for Windows](windows.md).
@@ -104,8 +105,19 @@ something outside of the package are left out, and you are told which ones.
 
 An `.msi` with its files next to it, such as in a `.cab`, can't be installed.
 
-stuva does not pick these out of a release on its own. To install one, use the
-URL of the file.
+If a release has an archive for your platform, that is what stuva picks. Without
+one, or if it does not say what it is for and so could be the source code, it
+picks the package that is for your platform. If there are several kinds of the
+same package, a `.deb` is used over an `.rpm`, and an `.msi` over an `.msix`. To
+get a package even if there is an archive, ask for it:
+
+```sh
+stuva install owner/repo --asset .deb
+```
+
+Updates then stay with the same kind of package for as long as there is one. What
+was installed from an archive is never updated to a package. If that is all a new
+release has for your platform, it is skipped until the archive is there as well.
 
 ### Conflicts
 

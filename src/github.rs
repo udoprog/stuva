@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::archive::Archive;
 use crate::db::Sha256;
-use crate::identify::{self, Tag};
+use crate::identify::{self, Parsed, Tag};
 use crate::platform::{Host, Libc, Platform};
 use crate::system::Env;
 use crate::version;
@@ -42,6 +42,11 @@ impl Asset {
     pub fn sha256(&self) -> Option<Sha256> {
         let hex = self.digest.as_deref()?.strip_prefix("sha256:")?;
         crate::hex::decode(hex)
+    }
+
+    /// Whether it is called something that only a package is.
+    pub fn is_package(&self) -> bool {
+        Archive::split_name(&self.name).is_some_and(|(_, archive)| archive.is_package())
     }
 }
 
@@ -170,6 +175,20 @@ pub struct Pick<'a> {
     pub previous: Option<(&'a str, &'a str)>,
 }
 
+impl Pick<'_> {
+    /// Whether packages are left out, since what is updated is an archive.
+    ///
+    /// The files of a release are often uploaded one at a time, so the archive
+    /// might only be missing for now, and a package is laid out differently.
+    pub fn only_archives(&self) -> bool {
+        self.filter.is_none()
+            && self
+                .previous
+                .and_then(|(name, _)| Archive::split_name(name))
+                .is_some_and(|(_, archive)| !archive.is_package())
+    }
+}
+
 /// Pick the asset to install from a release.
 pub fn pick<'a>(release: &'a Release, host: &Host, pick: Pick<'_>) -> Result<&'a Asset> {
     let version = Tag::parse(&release.tag_name).version;
@@ -182,37 +201,82 @@ pub fn pick<'a>(release: &'a Release, host: &Host, pick: Pick<'_>) -> Result<&'a
         return Ok(asset);
     }
 
-    let (common, other): (Vec<_>, Vec<_>) = release
-        .assets
-        .iter()
-        .filter(|asset| pick.filter.is_none_or(|filter| asset.name.contains(filter)))
-        .filter_map(|asset| Some((score(&asset.name, host)?, asset)))
-        .partition(|(score, _)| score.common);
+    // Another one might be called something which has all of this in it.
+    if let Some(filter) = pick.filter
+        && let Some(asset) = release.asset(filter)
+        && is_for(filter, host)
+    {
+        return Ok(asset);
+    }
+
+    let mut common = Vec::new();
+    let mut other = Vec::new();
+    let mut packages = Vec::new();
+
+    for asset in &release.assets {
+        if pick
+            .filter
+            .is_some_and(|filter| !asset.name.contains(filter))
+        {
+            continue;
+        }
+
+        if let Some(score) = score(&asset.name, host) {
+            match score.archive {
+                Archive::TarGz | Archive::Zip => common.push((score, asset)),
+                Archive::TarXz | Archive::TarZst => other.push((score, asset)),
+                Archive::Deb | Archive::Rpm | Archive::Msi | Archive::Msix => {
+                    packages.push((score, asset));
+                }
+            }
+        }
+    }
+
+    let left_out = if pick.only_archives() {
+        let packages = core::mem::take(&mut packages);
+        packages.into_iter().min_by_key(|(score, _)| score.distance)
+    } else {
+        None
+    };
 
     let named = |candidates: &[(Score, &Asset)]| {
         let best = candidates.iter().min_by_key(|(score, _)| score.distance);
         best.map(|(score, _)| score.named)
     };
 
-    // A .tar.gz or .zip is used over the other formats even if one of those is
-    // a closer match. The exception is one that does not say what it is for,
-    // since that tends to be the source code.
-    let mut candidates = match (named(&common), named(&other)) {
-        (None, _) | (Some(false), Some(true)) => other,
-        _ => common,
+    // The first of these is used over the next one even if that has a closer
+    // match. The exception is one that does not say what it is for, since that
+    // tends to be the source code.
+    let first = |a: Vec<_>, b: Vec<_>| match (named(&a), named(&b)) {
+        (None, _) | (Some(false), Some(true)) => b,
+        _ => a,
+    };
+
+    let previous = pick.previous.filter(|_| pick.filter.is_none());
+
+    let mut candidates = match previous.and_then(|(name, _)| like(&mut packages, name)) {
+        Some(packages) => packages,
+        None => first(first(common, other), packages),
     };
 
     candidates.sort_by_key(|(score, _)| score.distance);
 
     match candidates.as_slice() {
         [] => bail!(
-            "none of the files in {} are a .tar.gz, .zip, .tar.xz or .tar.zst for {host}{}{}{}",
+            "none of the files in {} are a .tar.gz, .zip, .tar.xz, .tar.zst, .deb, .rpm, .msi or .msix for {host}{}{}{}{}",
             release.tag_name,
             match pick.filter {
                 Some(filter) => format!(" with {filter:?} in its name"),
                 None => String::new(),
             },
             list(release.assets.iter().map(|asset| asset.name.as_str())),
+            match left_out {
+                Some((_, asset)) => format!(
+                    "\nan archive is not updated to a package, install it with --asset {} to use that instead",
+                    asset.name
+                ),
+                None => String::new(),
+            },
             if only_for_windows(release, host, pick) {
                 "\nuse --platform windows to install what is for Windows, and run it through Wine"
             } else {
@@ -232,6 +296,43 @@ pub fn pick<'a>(release: &'a Release, host: &Host, pick: Pick<'_>) -> Result<&'a
             )
         ),
     }
+}
+
+/// The packages of the same kind as the one called `previous`, and out of those
+/// the same variant of it if there is one. `None` if there aren't any, or if it
+/// was not a package.
+///
+/// Only the version of the project is known, while the names of packages also
+/// have a revision of their own.
+fn like<'a>(
+    packages: &mut Vec<(Score, &'a Asset)>,
+    previous: &str,
+) -> Option<Vec<(Score, &'a Asset)>> {
+    let (parsed, archive) = identify::parse_file(previous)?;
+
+    if !packages.iter().any(|(score, _)| score.archive == archive) {
+        return None;
+    }
+
+    let mut same = core::mem::take(packages);
+    same.retain(|(score, _)| score.archive == archive);
+
+    let is_variant = |(score, _): &(Score, &Asset)| {
+        let other = &score.parsed;
+        (&other.name, other.platform, &other.extra)
+            == (&parsed.name, parsed.platform, &parsed.extra)
+    };
+
+    if same.iter().any(is_variant) {
+        same.retain(is_variant);
+    }
+
+    Some(same)
+}
+
+/// Test if a file could be picked for `host`, going by its name.
+pub fn is_for(name: &str, host: &Host) -> bool {
+    score(name, host).is_some()
 }
 
 /// Test if there is something to install for Windows, but nothing for `host`.
@@ -263,14 +364,13 @@ struct Score {
     distance: (usize, u8, u8),
     /// Whether the name says which operating system it is for.
     named: bool,
-    /// Whether it is in one of the formats that nearly every project uses.
-    common: bool,
+    archive: Archive,
+    parsed: Parsed,
 }
 
 /// Score an asset by its name, or `None` if it can't be used at all.
 fn score(name: &str, host: &Host) -> Option<Score> {
-    let (stem, archive) = Archive::split_name(name)?;
-    let parsed = identify::parse(stem);
+    let (parsed, archive) = identify::parse_file(name)?;
     let platform = parsed.platform;
 
     if platform.os.is_some_and(|os| os != host.os) {
@@ -278,6 +378,12 @@ fn score(name: &str, host: &Host) -> Option<Score> {
     }
 
     if platform.arch.is_some_and(|arch| !host.runs(arch)) {
+        return None;
+    }
+
+    let is_source = |word: &String| matches!(word.as_str(), "src" | "nosrc");
+
+    if archive == Archive::Rpm && parsed.extra.iter().any(is_source) {
         return None;
     }
 
@@ -298,18 +404,20 @@ fn score(name: &str, host: &Host) -> Option<Score> {
         (Some(Libc::Gnu), _) => 3,
     };
 
-    let (common, format) = match archive {
-        Archive::TarGz => (true, 0),
-        Archive::Zip => (true, 1),
-        Archive::TarXz => (false, 2),
-        Archive::TarZst => (false, 3),
-        Archive::Deb | Archive::Rpm | Archive::Msi | Archive::Msix => return None,
+    let format = match archive {
+        Archive::TarGz => 0,
+        Archive::Zip => 1,
+        Archive::TarXz => 2,
+        Archive::TarZst => 3,
+        Archive::Deb | Archive::Msi => 4,
+        Archive::Rpm | Archive::Msix => 5,
     };
 
     Some(Score {
         distance: (unknown, libc, format),
         named: platform.os.is_some(),
-        common,
+        archive,
+        parsed,
     })
 }
 
@@ -562,6 +670,197 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn picks_packages() {
+        const GH: &[&str] = &[
+            "gh_2.63.2_checksums.txt",
+            "gh_2.63.2_linux_386.deb",
+            "gh_2.63.2_linux_386.rpm",
+            "gh_2.63.2_linux_amd64.deb",
+            "gh_2.63.2_linux_amd64.rpm",
+            "gh_2.63.2_linux_amd64.tar.gz",
+            "gh_2.63.2_linux_arm64.deb",
+            "gh_2.63.2_macOS_arm64.zip",
+            "gh_2.63.2_windows_amd64.msi",
+            "gh_2.63.2_windows_amd64.zip",
+        ];
+        const NVIM: &[&str] = &["nvim-linux-x86_64.appimage", "nvim-win64.msi"];
+
+        let without = |assets: &[&'static str], ext: &str| {
+            let left = assets.iter().copied().filter(|name| !name.ends_with(ext));
+            left.collect::<Vec<_>>()
+        };
+
+        for (platform, assets, expected) in [
+            // Archives go first, even those which are further from ideal.
+            ("linux", GH.to_vec(), "gh_2.63.2_linux_amd64.tar.gz"),
+            ("windows", GH.to_vec(), "gh_2.63.2_windows_amd64.zip"),
+            (
+                "linux",
+                vec!["a_1.0_amd64.deb", "a-1.0-linux-musl-debug.tar.zst"],
+                "a-1.0-linux-musl-debug.tar.zst",
+            ),
+            ("linux", without(GH, ".tar.gz"), "gh_2.63.2_linux_amd64.deb"),
+            (
+                "windows",
+                without(GH, ".zip"),
+                "gh_2.63.2_windows_amd64.msi",
+            ),
+            ("windows", NVIM.to_vec(), "nvim-win64.msi"),
+            // Likely the source code.
+            (
+                "linux",
+                vec!["a-1.0.tar.gz", "a_1.0-1_amd64.deb"],
+                "a_1.0-1_amd64.deb",
+            ),
+            (
+                "linux",
+                vec!["a-1.0.tar.gz", "a-1.0-x64.msi", "a_1.0-1_arm64.deb"],
+                "a-1.0.tar.gz",
+            ),
+            (
+                "linux",
+                vec![
+                    "fd-musl_10.2.0_amd64.deb",
+                    "fd_10.2.0_amd64.deb",
+                    "fd_10.2.0_i686.deb",
+                ],
+                "fd_10.2.0_amd64.deb",
+            ),
+            (
+                "linux",
+                vec![
+                    "code-server-4.96.2-amd64.rpm",
+                    "code-server_4.96.2_amd64.deb",
+                ],
+                "code-server_4.96.2_amd64.deb",
+            ),
+            (
+                "linux",
+                vec!["a-1.0-1.x86_64.rpm", "a_1.0-1_amd64.deb"],
+                "a_1.0-1_amd64.deb",
+            ),
+            (
+                "linux",
+                vec![
+                    "a-1.0-1.fc43.src.rpm",
+                    "a-1.0-1.fc43.aarch64.rpm",
+                    "a-1.0-1.fc43.x86_64.rpm",
+                ],
+                "a-1.0-1.fc43.x86_64.rpm",
+            ),
+            (
+                "linux",
+                vec!["a_1.0_all.deb", "a_1.0_armel.deb"],
+                "a_1.0_all.deb",
+            ),
+            ("windows", vec!["a-x64.msix", "a-x64.msi"], "a-x64.msi"),
+            ("windows", vec!["a-arm64.msix", "a-x64.msix"], "a-x64.msix"),
+        ] {
+            let target = HOST.with(parse_platform(platform).unwrap());
+            assert_eq!(
+                picked(&target, "v1.0", &assets, Pick::default()).as_deref(),
+                Ok(expected)
+            );
+        }
+
+        for assets in [
+            &["a-1.0-1.src.rpm"][..],
+            &["a_1.0_armel.deb", "a-1.0-1.armv7hl.rpm"],
+            &["a_1.0_android_amd64.deb"],
+        ] {
+            assert!(picked(&HOST, "v1.0", assets, Pick::default()).is_err());
+        }
+
+        let error = picked(&MAC, "v1.0", &["a_1.0_arm64.deb"], Pick::default()).unwrap_err();
+        assert!(!error.contains("--platform"), "{error}");
+        let error = picked(&HOST, "v1.0", NVIM, Pick::default()).unwrap_err();
+        assert!(error.contains("--platform windows"), "{error}");
+
+        // Asked for, also by a name which is a part of another one.
+        for (filter, assets, expected) in [
+            (".deb", GH, "gh_2.63.2_linux_amd64.deb"),
+            (".rpm", GH, "gh_2.63.2_linux_amd64.rpm"),
+            ("a.deb", &["a.deb", "aa.deb"], "a.deb"),
+        ] {
+            let pick = Pick {
+                filter: Some(filter),
+                ..Pick::default()
+            };
+            assert_eq!(
+                picked(&HOST, "v2.63.2", assets, pick).as_deref(),
+                Ok(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn stays_with_the_same_kind_of_package() {
+        const ASSETS: &[&str] = &[
+            "a-1.1-2.fc43.x86_64.rpm",
+            "a-1.1-2.el9.x86_64.rpm",
+            "a-1.1-linux-x64.tar.gz",
+            "a-musl_1.1-2_amd64.deb",
+            "a_1.1-2_amd64.deb",
+            "a_1.1-2_arm64.deb",
+        ];
+
+        for (previous, assets, expected) in [
+            ("a_1.0-1_amd64.deb", ASSETS, "a_1.1-2_amd64.deb"),
+            ("a-musl_1.0-1_amd64.deb", ASSETS, "a-musl_1.1-2_amd64.deb"),
+            ("a-1.0-1.el9.x86_64.rpm", ASSETS, "a-1.1-2.el9.x86_64.rpm"),
+            // Called something else.
+            ("other_1.0_amd64.deb", ASSETS, "a_1.1-2_amd64.deb"),
+            ("a-1.0-linux-x64.tar.gz", ASSETS, "a-1.1-linux-x64.tar.gz"),
+            // There are none of the same kind.
+            ("a-1.0-x64.msi", ASSETS, "a-1.1-linux-x64.tar.gz"),
+            (
+                "a-1.0-1.x86_64.rpm",
+                &["a_1.1-1_amd64.deb"],
+                "a_1.1-1_amd64.deb",
+            ),
+        ] {
+            let pick = Pick {
+                previous: Some((previous, "1.0")),
+                ..Pick::default()
+            };
+            assert_eq!(
+                picked(&HOST, "v1.1", assets, pick).as_deref(),
+                Ok(expected),
+                "{previous}"
+            );
+        }
+    }
+
+    #[test]
+    fn archives_are_not_updated_to_packages() {
+        let previous = Pick {
+            previous: Some(("a-1.0-linux-x64.tar.gz", "1.0")),
+            ..Pick::default()
+        };
+
+        let assets = ["a-1.1-2.x86_64.rpm", "a_1.1-2_amd64.deb"];
+        let error = picked(&HOST, "v1.1", &assets, previous).unwrap_err();
+        assert!(error.contains("none of the files"), "{error}");
+        assert!(error.contains("--asset a_1.1-2_amd64.deb"), "{error}");
+
+        // Any other archive is fine.
+        let assets = ["a_1.1-2_amd64.deb", "a-1.1-linux-x64.tar.xz"];
+        assert_eq!(
+            picked(&HOST, "v1.1", &assets, previous).as_deref(),
+            Ok("a-1.1-linux-x64.tar.xz")
+        );
+
+        let asked_for = Pick {
+            filter: Some(".deb"),
+            ..previous
+        };
+        assert_eq!(
+            picked(&HOST, "v1.1", &assets, asked_for).as_deref(),
+            Ok("a_1.1-2_amd64.deb")
+        );
+    }
+
+    #[test]
     fn picks_what_is_asked_for() {
         let filter = Pick {
             filter: Some("linux-musl"),
@@ -602,10 +901,21 @@ pub(crate) mod tests {
         assert!(error.contains("a-windows.zip"), "{error}");
         assert!(error.contains("--platform windows"), "{error}");
 
-        for assets in [&["a-macos.zip"][..], &["a-windows.msi"]] {
-            let error = picked(&HOST, "v1", assets, Pick::default()).unwrap_err();
-            assert!(!error.contains("--platform"), "{error}");
-        }
+        let error = picked(&HOST, "v1", &["a-macos.zip"], Pick::default()).unwrap_err();
+        assert!(!error.contains("--platform"), "{error}");
+        assert!(
+            error.contains(".zip, .tar.xz, .tar.zst, .deb, .rpm, .msi or .msix"),
+            "{error}"
+        );
+
+        let assets = ["a-1.0-x64.msi", "a-1.0-arm64.msi"];
+        let error = picked(&HOST, "v1", &assets, Pick::default()).unwrap_err();
+        assert!(error.contains("--platform windows"), "{error}");
+
+        // Built for different distributions.
+        let assets = ["a-1.0-1.el9.x86_64.rpm", "a-1.0-1.fc43.x86_64.rpm"];
+        let error = picked(&HOST, "v1", &assets, Pick::default()).unwrap_err();
+        assert!(error.contains("--asset"), "{error}");
     }
 
     #[test]

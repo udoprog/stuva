@@ -151,8 +151,8 @@ impl Word {
             "aarch64" | "arm64" => Self::Arch(Arch::Aarch64),
             "universal" | "universal2" => Self::Arch(Arch::Universal),
             "arm" | "armhf" | "armv5" | "armv5te" | "armv6" | "armv6l" | "armv6hf" | "armv7"
-            | "armv7a" | "armv7l" | "armv7hf" | "gnueabi" | "gnueabihf" | "musleabi"
-            | "musleabihf" => Self::Arch(Arch::Other("arm")),
+            | "armv7a" | "armv7l" | "armv7hf" | "armv7hl" | "armv6hl" | "armel" | "gnueabi"
+            | "gnueabihf" | "musleabi" | "musleabihf" => Self::Arch(Arch::Other("arm")),
             "riscv64" | "riscv64gc" => Self::Arch(Arch::Other("riscv64")),
             "ppc64" | "powerpc64" => Self::Arch(Arch::Other("powerpc64")),
             "ppc64le" | "powerpc64le" | "ppc64el" => Self::Arch(Arch::Other("powerpc64le")),

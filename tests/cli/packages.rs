@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use kolli::{deb, msi, msix, rpm};
 use stuva::fs::Filesystem;
 
-use crate::fixtures::{Item, tar, zip};
+use crate::fixtures::{Item, program, tar, tar_gz, target, zip};
+use crate::server::Asset;
 use crate::windows::windows_program;
 use crate::{Env, Output, pairs};
 
@@ -616,6 +617,200 @@ async fn lookalikes_are_not_supported() {
     ] {
         env.rejects_package("a.deb", data, expected).await;
     }
+}
+
+const LINUX: [&str; 2] = ["--platform", "x86_64-linux"];
+
+#[tokio::test]
+async fn picked_from_a_release() {
+    let env = Env::new().await;
+    let assets = vec![
+        Asset::new("tool-1.0.0-x64.msi", tool_msi("1.0.0")),
+        Asset::new("tool_1.0.0-2_amd64.deb", tool_deb("1.0.0")),
+        Asset::new("tool_1.0.0-2_arm64.deb", b"for something else".to_vec()),
+    ];
+    env.server.release("owner/tool", "v1.0.0", assets);
+
+    let output = env
+        .ok(&[&["install", "owner/tool"], &LINUX[..]].concat())
+        .await;
+    assert!(
+        output.stderr.contains("Installed tool 1.0.0 (tool)"),
+        "{output:#?}"
+    );
+    assert_eq!(env.cached(), ["tool_1.0.0-2_amd64.deb"]);
+    assert_eq!(env.bin(), pairs(&[("tool", "tool/1.0.0/usr/bin/tool")]));
+}
+
+#[tokio::test]
+async fn archives_go_before_packages() {
+    let env = Env::new().await;
+    let archive = format!("tool-1.0.0-{}.tar.gz", target());
+    let assets = vec![
+        Asset::new("tool_1.0.0-2_amd64.deb", tool_deb("1.0.0")),
+        Asset::new(&archive, tar_gz(&[Item::Program("tool", program("1"))])),
+    ];
+    env.server.release("owner/tool", "v1.0.0", assets);
+
+    env.ok(&["install", "owner/tool"]).await;
+    assert_eq!(env.bin(), pairs(&[("tool", "tool/1.0.0/tool")]));
+    env.ok(&["remove", "tool"]).await;
+
+    let args = [&["install", "owner/tool", "--asset", ".deb"], &LINUX[..]].concat();
+    env.ok(&args).await;
+    assert_eq!(env.bin(), pairs(&[("tool", "tool/1.0.0/usr/bin/tool")]));
+}
+
+#[tokio::test]
+async fn windows_packages_in_a_release_are_asked_about() {
+    let env = Env::new().await;
+    let release = |version: &str| {
+        let name = format!("tool-{version}-x64.msi");
+        let assets = vec![Asset::new(&name, tool_msi(version))];
+        env.server
+            .release("owner/tool", &format!("v{version}"), assets);
+    };
+    release("1.0.0");
+
+    let args = ["install", "owner/tool"];
+    env.fails(&args, "use --platform windows").await;
+
+    let output = env.answer(&args, "n\n").await;
+    assert!(!output.ok, "{output:#?}");
+    assert!(output.stderr.contains("declined"), "{output:#?}");
+    assert_eq!(env.server.downloads(), 0);
+
+    let output = env.answer(&args, "y\n").await;
+    assert!(output.ok, "{output:#?}");
+    assert!(env.text("bin/tool").contains("tool/1.0.0/bin/tool.exe"));
+
+    release("1.1.0");
+    env.ok(&["update"]).await;
+    assert!(env.text("bin/tool").contains("tool/1.1.0/bin/tool.exe"));
+
+    env.ok(&["remove", "tool"]).await;
+    env.ok(&[&args[..], &["--platform", "windows"]].concat())
+        .await;
+}
+
+#[tokio::test]
+async fn updates_stay_with_packages() {
+    let env = Env::new().await;
+    let release = |version: &str, revision: u32| {
+        let archive = tar_gz(&[Item::Program("tool", linux_program(version))]);
+        let assets = vec![
+            Asset::new(&format!("tool-{version}-x86_64-linux.tar.gz"), archive),
+            Asset::new(
+                &format!("tool-{version}-{revision}.x86_64.rpm"),
+                tool_rpm(version),
+            ),
+            Asset::new(
+                &format!("tool_{version}-{revision}_amd64.deb"),
+                tool_deb(version),
+            ),
+        ];
+        env.server
+            .release("owner/tool", &format!("v{version}"), assets);
+    };
+
+    release("1.0.0", 1);
+    let args = [&["install", "owner/tool", "--asset", ".deb"], &LINUX[..]].concat();
+    env.ok(&args).await;
+
+    release("1.1.0", 3);
+    let output = env.ok(&["update"]).await;
+    assert!(
+        output.stderr.contains("Downloaded tool_1.1.0-3_amd64.deb"),
+        "{output:#?}"
+    );
+    assert_eq!(env.bin(), pairs(&[("tool", "tool/1.1.0/usr/bin/tool")]));
+    env.ok(&["verify"]).await;
+}
+
+#[tokio::test]
+async fn archives_are_not_updated_to_packages() {
+    // This one matches by the package alone.
+    const RECIPE: &str = r#"
+        description = "Tools"
+        [release]
+        detect = ["tool*"]
+        asset = "tool*"
+        [programs]
+        tool = "tool"
+    "#;
+
+    for recipe in [None, Some(RECIPE)] {
+        let env = Env::new().await;
+
+        if let Some(recipe) = recipe {
+            env.put(env.path("config/stuva/recipes/tools.toml"), recipe);
+        }
+
+        let archive = |version: &str| {
+            let name = format!("tool-{version}-x86_64-linux.tar.gz");
+            let program = Item::Program("tool", linux_program(version));
+            Asset::new(&name, tar_gz(&[program]))
+        };
+        let package = || Asset::new("tool_1.1.0-1_amd64.deb", tool_deb("1.1.0"));
+
+        env.server
+            .release("owner/tool", "v1.0.0", vec![archive("1.0.0")]);
+        env.ok(&[&["install", "owner/tool"], &LINUX[..]].concat())
+            .await;
+        let installed = pairs(&[("tool", "tool/1.0.0/tool")]);
+        assert_eq!(env.bin(), installed);
+
+        // The archive has not been uploaded yet.
+        env.server.release("owner/tool", "v1.1.0", vec![package()]);
+        let downloads = env.server.downloads();
+        assert_eq!(env.ok(&["outdated"]).await.stdout, "");
+        env.ok(&["update"]).await;
+        assert_eq!(env.bin(), installed);
+        assert_eq!(env.server.downloads(), downloads);
+
+        env.server
+            .release("owner/tool", "v1.1.0", vec![package(), archive("1.1.0")]);
+        env.ok(&["update"]).await;
+        assert_eq!(env.bin(), pairs(&[("tool", "tool/1.1.0/tool")]));
+    }
+}
+
+/// They name the file, since an archive in the same release goes first.
+#[tokio::test]
+async fn hints_pick_the_same_package() {
+    let env = Env::new().await;
+    let archive = tar_gz(&[Item::Program("tool", linux_program("1"))]);
+    let assets = vec![
+        Asset::new("tool-1.0-x86_64-linux.tar.gz", archive),
+        Asset::new("tool_1.0-2_amd64.deb", tool_deb("1.0")),
+        Asset::new("tool_1.0-2_armel.deb", tool_deb("1.0")),
+    ];
+    env.server.release("owner/tool", "v1.0", assets);
+    let url = env.server.url("files/owner/tool/v1.0/tool_1.0-2_armel.deb");
+
+    let args = [&["install", "owner/tool", "--asset", ".deb"], &LINUX[..]].concat();
+    env.ok(&args).await;
+
+    let output = env.ok(&["info", "tool"]).await;
+    let expected =
+        "stuva install owner/tool@v1.0 --as tool@1.0 --asset tool_1.0-2_amd64.deb --current";
+    assert!(output.stdout.contains(expected), "{output:#?}");
+
+    let command = expected.strip_prefix("stuva ").unwrap();
+    let mut args = command.split(' ').collect::<Vec<_>>();
+    args.push("copy");
+    env.ok(&args).await;
+    let output = env.ok(&["info", "tool"]).await;
+    assert!(output.stdout.contains("current (copy)"), "{output:#?}");
+    assert_eq!(env.bin(), pairs(&[("tool", "tool/1.0/usr/bin/tool")]));
+    env.ok(&["remove", "tool"]).await;
+
+    // The name of this one is for something else than what is in it.
+    env.ok(&[&["install", url.as_str()], &LINUX[..]].concat())
+        .await;
+    let output = env.ok(&["info", "tool"]).await;
+    let expected = format!("stuva install {url} --as tool@1.0 --current");
+    assert!(output.stdout.contains(&expected), "{output:#?}");
 }
 
 #[tokio::test]
