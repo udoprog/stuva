@@ -323,7 +323,37 @@ pub fn newer<'a>(
     installed: &str,
     prereleases: bool,
 ) -> Vec<&'a Release> {
-    let prefix = Tag::parse(tag).prefix.to_owned();
+    beside(releases, tag, installed, Ordering::Greater, prereleases)
+}
+
+/// Find releases of the same project as `release` which are older than it, with
+/// the newest one first.
+pub fn earlier<'a>(releases: &'a [Release], release: &Release) -> Vec<&'a Release> {
+    let tag = Tag::parse(&release.tag_name);
+
+    if !tag.versioned {
+        return Vec::new();
+    }
+
+    beside(
+        releases,
+        &release.tag_name,
+        &tag.version,
+        Ordering::Less,
+        false,
+    )
+}
+
+/// Find releases of the same project as `tag`, the versions of which compare to
+/// `version` in the given way.
+fn beside<'a>(
+    releases: &'a [Release],
+    tag: &str,
+    version: &str,
+    ordering: Ordering,
+    prereleases: bool,
+) -> Vec<&'a Release> {
+    let prefix = Tag::parse(tag).prefix;
 
     let mut found = releases
         .iter()
@@ -339,8 +369,7 @@ pub fn newer<'a>(
                 return None;
             }
 
-            (version::compare(&tag.version, installed)? == Ordering::Greater)
-                .then_some((tag.version, release))
+            (version::compare(&tag.version, version)? == ordering).then_some((tag.version, release))
         })
         .collect::<Vec<_>>();
 
@@ -349,8 +378,8 @@ pub fn newer<'a>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{Asset, Pick, Release, newer, pick};
+pub(crate) mod tests {
+    use super::{Asset, Pick, Release, earlier, newer, pick};
     use crate::identify::parse_platform;
     use crate::platform::{Arch, Host, Libc, Os};
 
@@ -366,7 +395,7 @@ mod tests {
         libc: Libc::Gnu,
     };
 
-    fn release(tag: &str, assets: &[&str]) -> Release {
+    pub(crate) fn release(tag: &str, assets: &[&str]) -> Release {
         Release {
             tag_name: tag.to_owned(),
             draft: false,
@@ -610,5 +639,18 @@ mod tests {
         assert_eq!(tags("other-v1", "1", false), ["other-v9.0.0"]);
         assert!(tags("v1.10.0", "1.10.0", false).is_empty());
         assert!(tags("nightly", "nightly", true).is_empty());
+
+        let before = |i: usize| {
+            earlier(&releases, &releases[i])
+                .iter()
+                .map(|r| r.tag_name.as_str())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(before(3), ["v1.10.0", "v1.2.0", "v1.0.0"]);
+        assert_eq!(before(1), ["v1.0.0"]);
+        assert!(before(0).is_empty());
+        assert!(before(4).is_empty());
+        assert!(before(5).is_empty());
     }
 }

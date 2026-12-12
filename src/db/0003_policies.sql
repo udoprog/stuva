@@ -6,5 +6,8 @@ CREATE TABLE policies (
     platform TEXT,
     -- Whether to add graphical programs to the menu, or null if it has not
     -- been decided.
-    desktop INTEGER CHECK (desktop IN (0, 1))
+    desktop INTEGER CHECK (desktop IN (0, 1)),
+    -- The name of the recipe to use, `none` to not use any, or null if the
+    -- user has not been asked to choose.
+    recipe TEXT
 ) STRICT, WITHOUT ROWID;

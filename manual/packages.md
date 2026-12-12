@@ -113,8 +113,9 @@ ripgrep
       /home/you/.local/share/zsh/site-functions/_rg links to complete/_rg
 ```
 
-The platform and whether it is in the menu of applications are about the package
-as a whole, while the rest is told for each version. `<name>@<version>` limits it
+The platform, whether it is in the menu of applications and any
+[recipe](recipes.md) that you have chosen are about the package as a whole, while
+the rest is told for each version. `<name>@<version>` limits it
 to one of them. Something which was not installed from GitHub is shown with the
 URL that it came from, and programs for Windows with [where they keep their
 files](windows.md#where-they-keep-their-files).
@@ -225,7 +226,8 @@ standard output, and everything else to standard error. The exit status is zero
 only if everything went well.
 
 Questions are only asked in a terminal. What to do about them otherwise is in
-[Programs for Windows](windows.md#deciding-up-front).
+[Programs for Windows](windows.md#deciding-up-front) and
+[Recipes](recipes.md#when-several-match).
 
 Use `-v` to see more of what is going on. It can be repeated up to three times,
 and includes what is logged by the libraries which stuva uses.

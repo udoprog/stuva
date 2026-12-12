@@ -8,11 +8,15 @@
 //! Strategies are tried in the order of [`STRATEGIES`], and the first one to
 //! recognize the structure of an archive is used. To support another type of
 //! project, implement [`Strategy`] and add it to the list.
+//!
+//! What can't be recognized goes in a [`Recipe`] instead. If it tells which
+//! programs to expose, none of the strategies in the list are tried.
 
 mod extras;
 mod flat;
 mod lone;
 mod prefix;
+mod recipe;
 
 use std::collections::BTreeSet;
 
@@ -21,6 +25,7 @@ use relative_path::{RelativePath, RelativePathBuf};
 use crate::format::Format;
 use crate::identify;
 use crate::platform::{Host, Os};
+use crate::recipe::Recipe;
 use crate::tree::{NodeKind, Tree};
 
 /// The strategies in the order they are tried.
@@ -45,6 +50,8 @@ pub struct Context<'a> {
     pub host: &'a Host,
     /// The name of the project.
     pub name: &'a str,
+    /// The recipe to use, which goes before the strategies.
+    pub recipe: Option<&'a Recipe>,
 }
 
 /// A directory which things are exposed in.
@@ -170,9 +177,18 @@ pub enum Outcome {
 pub fn decide(cx: &Context<'_>) -> Outcome {
     let mut rejections = Vec::new();
 
-    for strategy in STRATEGIES {
+    let strategies = match cx.recipe {
+        Some(recipe) if recipe.has_programs() => &[&recipe::ByRecipe as &dyn Strategy],
+        _ => STRATEGIES,
+    };
+
+    for strategy in strategies {
         match strategy.plan(cx) {
-            Ok(plan) => return Outcome::Planned(strategy.name(), plan),
+            Ok(mut plan) => {
+                let notes = cx.recipe.iter().flat_map(|recipe| recipe.notes(cx.name));
+                plan.notes.extend(notes);
+                return Outcome::Planned(strategy.name(), plan);
+            }
             Err(reason) => rejections.push((strategy.name(), reason)),
         }
     }
@@ -219,13 +235,23 @@ impl Context<'_> {
             parsed.name.unwrap_or_else(|| self.name.to_owned())
         };
 
+        self.expose_as(plan, RelativePathBuf::from(name), path, runnable);
+    }
+
+    fn expose_as(
+        &self,
+        plan: &mut Plan,
+        name: RelativePathBuf,
+        path: &RelativePath,
+        runnable: Runnable,
+    ) {
         let kind = match runnable {
             Runnable::Script => LinkKind::Wrapper,
             _ if self.host.os == Os::Windows => LinkKind::Wine,
             _ => LinkKind::Symlink,
         };
 
-        plan.link(Area::Bin, RelativePathBuf::from(name), path, kind);
+        plan.link(Area::Bin, name, path, kind);
     }
 
     /// The programs out of those that are exposed which belong in the menu of
@@ -342,4 +368,4 @@ pub fn remarks(cx: &Context<'_>) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

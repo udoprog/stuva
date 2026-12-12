@@ -4,6 +4,7 @@
 mod fixtures;
 mod info;
 mod prefixes;
+mod recipes;
 mod server;
 mod windows;
 

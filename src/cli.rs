@@ -13,6 +13,7 @@ use crate::dirs::Dirs;
 use crate::identify;
 use crate::info;
 use crate::platform::Platform;
+use crate::recipe::Choice;
 use crate::source::Source;
 use crate::system::System;
 use crate::ui::{self, Ui, sanitize};
@@ -179,6 +180,10 @@ struct IdentityArgs {
     /// Do not add anything to the menu of applications, nor ask about it.
     #[arg(long)]
     no_desktop: bool,
+    /// The recipe to install it by, if several of them match or the wrong one
+    /// does, or `none` to not use any. This is remembered as well.
+    #[arg(long, value_name = "NAME")]
+    recipe: Option<Choice>,
 }
 
 fn platform(text: &str) -> Result<Platform, &'static str> {
@@ -202,6 +207,7 @@ impl IdentityArgs {
             asset: self.asset.clone(),
             platform: self.platform,
             desktop: (self.desktop || self.no_desktop).then_some(self.desktop),
+            recipe: self.recipe.clone(),
             force,
             ..Options::default()
         })

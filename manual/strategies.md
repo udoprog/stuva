@@ -49,8 +49,8 @@ fpath=(~/.local/share/zsh/site-functions $fpath)
 ## Strategies
 
 What to expose is decided by the first of these strategies to recognize the
-structure of the archive. Directories that everything in the archive is wrapped
-in are ignored.
+structure of the archive, unless there is a [recipe](recipes.md) for it.
+Directories that everything in the archive is wrapped in are ignored.
 
 1. **prefix** is for archives laid out like `/usr/local`, with programs in a
    `bin` directory at the root, in `usr` or in `usr/local`.
@@ -98,7 +98,7 @@ strategies which were tried:
 ```
 
 This one is right to be rejected, since it is the source code. If you come
-across one that should work, [open an
+across one that should work, [write a recipe](recipes.md) for it, or [open an
 issue](https://github.com/udoprog/stuva/issues) with what `stuva inspect` says
 about it.
 

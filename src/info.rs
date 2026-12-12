@@ -67,6 +67,15 @@ pub async fn describe(app: &App, packages: &[Package]) -> Result<String> {
         field(&mut out, "  ", "platform", &platform)?;
         field(&mut out, "  ", "menu", menu)?;
 
+        if let Some(recipe) = &policy.recipe {
+            field(
+                &mut out,
+                "  ",
+                "recipe",
+                &format!("{}, as chosen", recipe.as_str()),
+            )?;
+        }
+
         let (prefix, [wine, proton]) = app.prefix(name).await?;
 
         // These stay for as long as anything is installed, even if it has

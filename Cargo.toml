@@ -17,6 +17,7 @@ exclude = ["/site", "/.github"]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "unicode", "wrap_help"] }
 flate2 = "1.1.11"
+glob = "0.3.4"
 ico = "0.6.0"
 lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz"] }
 object = { version = "0.41.1", default-features = false, features = ["read_core", "pe", "unaligned"] }

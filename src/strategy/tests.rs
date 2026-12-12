@@ -10,13 +10,13 @@ use crate::fs::MemoryFs;
 use crate::platform::{Arch, Host, Libc, Os, Platform};
 use crate::tree::Tree;
 
-const HOST: Host = Host {
+pub(crate) const HOST: Host = Host {
     os: Os::Linux,
     arch: Arch::X86_64,
     libc: Libc::Gnu,
 };
 
-enum Item {
+pub(crate) enum Item {
     Elf(&'static str),
     Arm(&'static str),
     Exe(&'static str),
@@ -30,7 +30,7 @@ enum Item {
 
 use Item::*;
 
-fn tree(items: &[Item]) -> Tree {
+pub(crate) fn tree(items: &[Item]) -> Tree {
     let encoder = GzEncoder::new(Vec::new(), Compression::fast());
     let mut builder = tar::Builder::new(encoder);
 
@@ -88,6 +88,7 @@ fn check_for(host: &Host, name: &str, items: &[Item], strategy: &str, expected: 
         tree: &tree,
         host,
         name,
+        recipe: None,
     };
 
     match decide(&cx) {
@@ -288,6 +289,7 @@ fn graphical_programs() {
         tree: &tree,
         host: &HOST.with(Platform::WINDOWS),
         name: "vodka",
+        recipe: None,
     };
 
     let Outcome::Planned(_, mut plan) = decide(&cx) else {
@@ -343,6 +345,7 @@ fn rejects() {
             tree: &tree,
             host: &HOST,
             name: "a",
+            recipe: None,
         };
 
         assert!(matches!(decide(&cx), Outcome::Rejected(reasons) if reasons.len() == 3));

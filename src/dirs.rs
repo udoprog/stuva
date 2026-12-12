@@ -8,7 +8,7 @@
 //! |-|-|-|
 //! | `XDG_DATA_HOME` | `~/.local/share` | Packages, Wine prefixes, the database and what is exposed other than programs |
 //! | `XDG_CACHE_HOME` | `~/.cache` | Archives |
-//! | `XDG_CONFIG_HOME` | `~/.config` | The configuration |
+//! | `XDG_CONFIG_HOME` | `~/.config` | The configuration and recipes |
 //!
 //! There is no variable for programs in it. stuva uses `XDG_BIN_HOME`, then
 //! `bin_dir` in the configuration, then `$XDG_DATA_HOME/../bin` and at last
@@ -43,6 +43,8 @@ pub struct Dirs {
     pub lock: PathBuf,
     /// `~/.cache/stuva/archives`, where archives are downloaded to.
     pub archives: PathBuf,
+    /// `~/.config/stuva/recipes`, where the user keeps recipes.
+    pub recipes: PathBuf,
 }
 
 /// Where the programs for Windows of a project keep their files.
@@ -102,8 +104,11 @@ impl Env {
 
     /// The path of the configuration file.
     pub fn config_file(&self) -> Result<PathBuf> {
-        let config = self.base_or("XDG_CONFIG_HOME", ".config")?;
-        Ok(config.join("stuva/config.toml"))
+        Ok(self.config_dir()?.join("config.toml"))
+    }
+
+    fn config_dir(&self) -> Result<PathBuf> {
+        Ok(self.base_or("XDG_CONFIG_HOME", ".config")?.join("stuva"))
     }
 }
 
@@ -131,6 +136,7 @@ impl Dirs {
             database: own.join("stuva.db"),
             lock: own.join("lock"),
             archives: cache.join("stuva/archives"),
+            recipes: env.config_dir()?.join("recipes"),
             data,
         })
     }

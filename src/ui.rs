@@ -199,6 +199,55 @@ impl Ui {
     /// Ask a question, one at a time. `None` if there is no one to ask, and
     /// anything other than a yes is a no. This blocks.
     pub(crate) fn confirm(&self, question: &str) -> io::Result<Option<bool>> {
+        self.prompt(|ask| {
+            let answer = ask(&format!("{} [y/N] ", sanitize(question)))?.unwrap_or_default();
+            let answer = answer.to_ascii_lowercase();
+            Ok(matches!(answer.as_str(), "y" | "yes"))
+        })
+    }
+
+    /// Ask which one out of several it is, which is asked again until it is
+    /// answered with one of them. `None` if there is no one to ask, or no
+    /// answer. This blocks.
+    pub(crate) fn choose(&self, question: &str, items: &[String]) -> io::Result<Option<usize>> {
+        let list = (1..)
+            .zip(items)
+            .map(|(n, item)| format!("  {n}) {}\n", sanitize(item)))
+            .collect::<String>();
+
+        let mut text = format!(
+            "{}\n{list}Which one is it? [1-{}] ",
+            sanitize(question),
+            items.len()
+        );
+
+        let answer = self.prompt(|ask| {
+            while let Some(answer) = ask(&text)? {
+                if answer.is_empty() {
+                    break;
+                }
+
+                let n = answer.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+
+                if let Some(n) = n.filter(|n| *n < items.len()) {
+                    return Ok(Some(n));
+                }
+
+                text = format!("Which one is it? [1-{}] ", items.len());
+            }
+
+            Ok(None)
+        })?;
+
+        Ok(answer.flatten())
+    }
+
+    /// Leave the terminal to `f`, which is given what writes something to it
+    /// and reads a line. That is `None` once there is nothing more to read.
+    fn prompt<T>(
+        &self,
+        f: impl FnOnce(&mut dyn FnMut(&str) -> io::Result<Option<String>>) -> io::Result<T>,
+    ) -> io::Result<Option<T>> {
         let Some(input) = &self.shared.input else {
             return Ok(None);
         };
@@ -211,19 +260,19 @@ impl Ui {
             _ = rx.recv();
         }
 
-        let mut answer = String::new();
+        let result = f(&mut |text| {
+            {
+                let mut err = lock(&self.shared.output.err);
+                write!(err, "{text}").and_then(|()| err.flush())?;
+            }
 
-        let result = {
-            let mut err = lock(&self.shared.output.err);
-            write!(err, "{} [y/N] ", sanitize(question)).and_then(|()| err.flush())
-        }
-        .and_then(|()| input.read_line(&mut answer));
+            let mut answer = String::new();
+            let read = input.read_line(&mut answer)?;
+            Ok((read > 0).then(|| answer.trim().to_owned()))
+        });
 
         _ = self.shared.tx.send(Event::Resume);
-        result?;
-
-        let answer = answer.trim().to_ascii_lowercase();
-        Ok(Some(matches!(answer.as_str(), "y" | "yes")))
+        result.map(Some)
     }
 
     /// Stop showing things and write an error, which can be several lines

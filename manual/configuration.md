@@ -30,7 +30,7 @@ specification](https://specifications.freedesktop.org/basedir-spec/latest/):
 |-|-|-|
 | `XDG_DATA_HOME` | `~/.local/share` | Packages, [Wine prefixes](windows.md#where-they-keep-their-files) and the database in `stuva`, and what is exposed other than programs |
 | `XDG_CACHE_HOME` | `~/.cache` | Downloaded archives in `stuva` |
-| `XDG_CONFIG_HOME` | `~/.config` | The configuration in `stuva` |
+| `XDG_CONFIG_HOME` | `~/.config` | The configuration and [recipes](recipes.md) in `stuva` |
 
 The specification does not have a variable for programs. stuva uses the first
 of these that is set:

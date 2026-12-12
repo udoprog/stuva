@@ -14,6 +14,7 @@ use sqll::{
 use crate::blocking::run_blocking;
 use crate::identify;
 use crate::platform::Platform;
+use crate::recipe::Choice;
 use crate::strategy::{Area, Link, LinkKind};
 
 const MIGRATIONS: &[(&str, &str)] = &[
@@ -47,18 +48,21 @@ pub struct Package {
 }
 
 /// What has been decided about how to install a project.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Policy {
     /// The platform to install it for, unless it is the one stuva runs on.
     pub platform: Option<Platform>,
     /// Whether to add graphical programs to the menu of applications.
     pub desktop: Option<bool>,
+    /// The recipe to use.
+    pub recipe: Option<Choice>,
 }
 
 #[derive(Debug, Clone, Row)]
 struct PolicyRow {
     platform: Option<String>,
     desktop: Option<bool>,
+    recipe: Option<String>,
 }
 
 /// Something unpacked from an archive.
@@ -132,7 +136,7 @@ struct Read {
     files: TypedStatement<(i64,), FileRow>,
     #[sql = "SELECT area, dest, source, kind, path, checksum FROM links WHERE package_id = ? ORDER BY area, dest"]
     links: TypedStatement<(i64,), LinkRow>,
-    #[sql = "SELECT platform, desktop FROM policies WHERE name = ?"]
+    #[sql = "SELECT platform, desktop, recipe FROM policies WHERE name = ?"]
     policy: TypedStatement<(String,), PolicyRow>,
     #[sql = "SELECT p.name, p.version FROM links AS l JOIN packages AS p ON p.id = l.package_id WHERE l.path = ?"]
     owner: TypedStatement<(String,), (String, String)>,
@@ -163,8 +167,8 @@ struct Write {
     >,
     #[sql = "DELETE FROM packages WHERE name = ? AND version = ?"]
     delete_package: TypedStatement<(String, String), ()>,
-    #[sql = "INSERT OR REPLACE INTO policies (name, platform, desktop) VALUES (?, ?, ?)"]
-    put_policy: TypedStatement<(String, Option<String>, Option<bool>), ()>,
+    #[sql = "INSERT OR REPLACE INTO policies (name, platform, desktop, recipe) VALUES (?, ?, ?, ?)"]
+    put_policy: TypedStatement<(String, Option<String>, Option<bool>, Option<String>), ()>,
     #[sql = "DELETE FROM policies WHERE name NOT IN (SELECT name FROM packages)"]
     delete_policies: TypedStatement<(), ()>,
     #[sql = "INSERT INTO files (package_id, path, size, executable, checksum, target) VALUES (?, ?, ?, ?, ?, ?)"]
@@ -368,6 +372,7 @@ impl Db {
         Ok(Policy {
             platform,
             desktop: row.desktop,
+            recipe: row.recipe.as_deref().map(Choice::from),
         })
     }
 
@@ -395,8 +400,9 @@ impl Db {
                 .ok_or_else(|| Error::custom("no id for the inserted package"))?;
 
             let platform = p.policy.platform.map(|platform| platform.to_string());
+            let recipe = p.policy.recipe.as_ref().map(Choice::as_str);
             w.put_policy
-                .execute((&p.name, platform, p.policy.desktop))?;
+                .execute((&p.name, platform, p.policy.desktop, recipe))?;
 
             for file in &p.files {
                 w.insert_file.execute((
@@ -514,6 +520,7 @@ mod tests {
 
     use super::{ArchiveRow, Db, FileRow, MIGRATIONS, NewPackage, Policy};
     use crate::platform::Platform;
+    use crate::recipe::Choice;
     use crate::strategy::{Area, Link, LinkKind};
 
     fn package(name: &str, version: &str) -> NewPackage {
@@ -600,11 +607,12 @@ mod tests {
         let policy = Policy {
             platform: Some(Platform::WINDOWS),
             desktop: Some(false),
+            recipe: Some(Choice::Named(String::from("c"))),
         };
 
         for version in ["1", "2"] {
             let package = NewPackage {
-                policy,
+                policy: policy.clone(),
                 ..package("a", version)
             };
             db.install(package, vec![]).await.unwrap();
