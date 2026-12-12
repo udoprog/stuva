@@ -245,6 +245,10 @@ then forgotten, so if what they ran has moved you have to add them again:
 `stuva use` and `stuva install` do the same when they switch to a version that
 lacks something, including when that is an older one.
 
+A file that you have added yourself is not in the new version either, unless you
+[keep it](files.md#telling-what-to-keep). It then follows along, and so does what
+you have named in it.
+
 Automatic entrypoints come and go with what is in each version. Those that you
 have modified are treated like your own, since your changes would be lost:
 

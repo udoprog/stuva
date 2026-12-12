@@ -31,7 +31,10 @@ use crate::fs::{Filesystem, Kind, Lock, optional};
 use crate::github::{self, Github, Pick};
 use crate::icon::{Icon, Image};
 use crate::identify::{self, Evidence, Found, Identity, Tag};
-use crate::kept::{self, Carried, Conflict, Decision, Difference, Group, Place as Dir, Rules};
+use crate::kept::{
+    self, Carried, Coming, Conflict, Decision, Difference, Found as Where, Group, Place as Dir,
+    Rules,
+};
 use crate::platform::{Host, Platform};
 use crate::recipe::{Choice, Fit, Recipe, Recipes, Subject};
 use crate::report::{self, Inspection};
@@ -124,6 +127,8 @@ struct Inspected {
     wine_prefix: bool,
     /// What the recipe keeps of what is added or changed.
     keep: Vec<String>,
+    /// What is carried over to it from what is installed.
+    coming: Coming,
 }
 
 /// What something to run is looked for in, which is or is about to be an
@@ -153,8 +158,9 @@ struct Before {
 /// Where the files of an install are.
 enum Contents<'a> {
     Installed(&'a Install),
-    /// In an archive, for what is being installed.
-    Archive(&'a Tree),
+    /// In an archive, for what is being installed, along with what is carried
+    /// over to it.
+    Archive(&'a Tree, &'a Coming),
 }
 
 /// What something that the user wants to name turned out to be.
@@ -443,6 +449,7 @@ impl App {
             policies: (before, policy),
             wine_prefix,
             keep,
+            coming,
         } = inspected;
 
         if !inspection.is_installable() {
@@ -530,7 +537,7 @@ impl App {
             name: &name,
             version: &version,
             policy: &policy,
-            contents: Contents::Archive(&tree),
+            contents: Contents::Archive(&tree, &coming),
         };
 
         let added = self
@@ -547,7 +554,12 @@ impl App {
         if let Some(same) = same {
             // This is not where to find out that somebody has removed it.
             for Entrypoint { path, .. } in &added {
-                if self.file(same, path).await?.is_none() {
+                let there = match coming.find(path) {
+                    Where::Carried(file) => file.is_some(),
+                    Where::At(path) => self.file(same, &path).await?.is_some(),
+                };
+
+                if !there {
                     bail!("{path} is missing from {name} {version}, install it again with --force");
                 }
             }
@@ -646,17 +658,18 @@ impl App {
             ..
         } = exposure;
 
+        // This only gives them another name, so there is nothing to undo. It
+        // comes first, since what is exposed can be in there.
+        let carried = self
+            .carry_to_new(&name, &version, &staging, &files, &keep)
+            .await?;
+
         let ready = self.prepare(&name, &staging, &dir, links, names).await?;
 
         // Find out about conflicts before anything is changed.
         self.check(&name, &ready, options.force).await?;
 
         let exposed_before = self.placed(&name).await?;
-
-        // This only gives them another name, so there is nothing to undo.
-        let carried = self
-            .carry_to_new(&name, &version, &staging, &files, &keep)
-            .await?;
 
         // Kept until it is certain that this does not have to be undone.
         let aside = self
@@ -809,7 +822,7 @@ impl App {
         exposure: &mut Exposure,
         task: &Task,
     ) -> Result<Vec<Entrypoint>> {
-        let Contents::Archive(tree) = place.contents else {
+        let Contents::Archive(tree, coming) = place.contents else {
             return Ok(Vec::new());
         };
 
@@ -881,7 +894,7 @@ impl App {
                 planned,
                 wine_prefix,
             },
-            &|path| Ok(File::in_tree(tree, path)),
+            &|path| coming.look(path, |path| Ok(File::in_tree(tree, path))),
         )?;
 
         let missing = std::mem::replace(exposure, with_added).missing;
@@ -1587,6 +1600,27 @@ impl App {
         let wine_prefix = recipe.is_some_and(|recipe| recipe.wine_prefix);
         let keep = recipe.map(|recipe| recipe.keep.clone()).unwrap_or_default();
 
+        let coming = match &identity.name {
+            Some(name) => {
+                let version = identity.version.as_ref().map(|v| v.value.as_str());
+
+                let wanted = options
+                    .entries
+                    .iter()
+                    .filter_map(|wanted| confine(RelativePath::new(""), &wanted.path));
+
+                let paths = entrypoints
+                    .paths(planned)
+                    .map(RelativePath::to_owned)
+                    .chain(wanted)
+                    .collect();
+
+                self.coming_to_new(&name.value, version, &keep, paths)
+                    .await?
+            }
+            None => Coming::default(),
+        };
+
         let exposure = entrypoints.expose(
             &entry::Target {
                 host: &self.host,
@@ -1594,7 +1628,7 @@ impl App {
                 planned,
                 wine_prefix,
             },
-            &|path| Ok(File::in_tree(&tree, path)),
+            &|path| coming.look(path, |path| Ok(File::in_tree(&tree, path))),
         )?;
 
         let inspection = Inspection {
@@ -1616,6 +1650,7 @@ impl App {
             policies: (before, policy),
             wine_prefix,
             keep,
+            coming,
         })
     }
 
@@ -1786,6 +1821,117 @@ impl App {
         self.carry(leaving, &dir, &files, Conflict::Replace)
             .await
             .map(Some)
+    }
+
+    /// What [`Self::carry_to_new`] is going to carry over out of `paths`. The
+    /// version is not known for everything that is looked at.
+    async fn coming_to_new(
+        &self,
+        name: &str,
+        version: Option<&str>,
+        keep: &[String],
+        paths: Vec<RelativePathBuf>,
+    ) -> Result<Coming> {
+        let mut coming = Coming::default();
+        let paths = self.kept_paths(name, keep, paths).await?;
+
+        if paths.is_empty() {
+            return Ok(coming);
+        }
+
+        let mut installs = self.db.installs_of(name).await?;
+        installs.retain(|i| i.active || Some(i.version.as_str()) == version);
+        installs.sort_by_key(|i| Reverse(i.active));
+
+        for install in installs {
+            let leaving = self.leaving(install, keep).await?;
+            coming = self.coming(coming, leaving, &paths, None).await?;
+        }
+
+        Ok(coming)
+    }
+
+    /// What [`Self::carry_to_installed`] is going to carry over out of `paths`.
+    async fn coming_to_installed(
+        &self,
+        install: &Install,
+        paths: Vec<RelativePathBuf>,
+    ) -> Result<Coming> {
+        let coming = Coming::default();
+
+        if install.active {
+            return Ok(coming);
+        }
+
+        let paths = self.kept_paths(&install.name, &[], paths).await?;
+
+        if paths.is_empty() {
+            return Ok(coming);
+        }
+
+        let installs = self.db.installs_of(&install.name).await?;
+
+        let Some(active) = installs.into_iter().find(|i| i.active) else {
+            return Ok(coming);
+        };
+
+        let leaving = self.leaving(active, &[]).await?;
+        self.coming(coming, leaving, &paths, Some(install)).await
+    }
+
+    /// Those of `paths` that are kept if they are added or changed.
+    async fn kept_paths(
+        &self,
+        name: &str,
+        keep: &[String],
+        mut paths: Vec<RelativePathBuf>,
+    ) -> Result<Vec<RelativePathBuf>> {
+        let mut rules = self.db.rules(name).await?;
+        rules.recipe.extend_from_slice(keep);
+        paths.retain(|path| rules.decide(path.as_str()) == Some(Decision::Keep));
+        Ok(paths)
+    }
+
+    async fn coming(
+        &self,
+        mut coming: Coming,
+        leaving: Leaving,
+        paths: &[RelativePathBuf],
+        to: Option<&Install>,
+    ) -> Result<Coming> {
+        let dir = |install: &Install| self.dirs.install(&install.name, &install.version);
+        let from = dir(&leaving.install);
+
+        let to = match to {
+            Some(to) => Some((dir(to), self.db.files(to.id).await?)),
+            None => None,
+        };
+
+        let (fs, paths) = (self.fs.clone(), paths.to_vec());
+
+        run_blocking(move || {
+            let kept = leaving
+                .differences
+                .iter()
+                .filter(|difference| difference.is_kept())
+                .map(|difference| difference.path.as_str())
+                .collect();
+
+            coming.carried(&*fs, &from, &kept, &paths)?;
+
+            if let Some((dir, files)) = &to {
+                let from = Dir {
+                    dir: &from,
+                    rows: &leaving.files,
+                };
+
+                let to = Dir { dir, rows: files };
+                coming.filled(&*fs, &leaving.rules, from, to, &paths)?;
+            }
+
+            Ok(coming)
+        })
+        .await
     }
 
     /// Undo having carried something over, since what that was for failed.
@@ -2042,6 +2188,24 @@ impl App {
         .await
     }
 
+    /// Prepare to expose something that is in place already, without changing
+    /// anything. Returns what is exposed until then as well.
+    async fn prepare_installed(
+        &self,
+        name: &str,
+        dir: &Path,
+        links: &[Link],
+        names: &Names,
+        force: bool,
+    ) -> Result<(Arc<[Ready]>, Before)> {
+        let ready = self
+            .prepare(name, dir, dir, links.to_vec(), names.clone())
+            .await?;
+
+        self.check(name, &ready, force).await?;
+        Ok((ready, self.placed(name).await?))
+    }
+
     /// Make sure that nothing is in the way.
     async fn check(&self, name: &str, ready: &[Ready], force: bool) -> Result<()> {
         let occupants = {
@@ -2190,15 +2354,22 @@ impl App {
 
         let Exposure { links, names, .. } = exposure;
 
-        let ready = self
-            .prepare(&name, &dir, &dir, links.clone(), names.clone())
-            .await?;
-        self.check(&name, &ready, false).await?;
-
-        let exposed_before = self.placed(&name).await?;
+        // It comes first, since what is exposed can be in there.
         let carried = self
             .carry_to_installed(&name, &version, &install.keep)
             .await?;
+
+        let prepared = self
+            .prepare_installed(&name, &dir, links, names, false)
+            .await;
+
+        let (ready, exposed_before) = match prepared {
+            Ok(prepared) => prepared,
+            Err(e) => {
+                self.uncarry(carried).await;
+                return Err(e);
+            }
+        };
 
         let result = async {
             let placed = self
@@ -2298,6 +2469,13 @@ impl App {
         let (fs, host) = (self.fs.clone(), self.host);
         let wine_prefix = install.wine_prefix;
 
+        let paths = entrypoints
+            .paths(&planned)
+            .map(RelativePath::to_owned)
+            .collect();
+
+        let coming = self.coming_to_installed(install, paths).await?;
+
         run_blocking(move || {
             let target = entry::Target {
                 host: &host,
@@ -2306,7 +2484,9 @@ impl App {
                 wine_prefix,
             };
 
-            entrypoints.expose(&target, &|path| File::on_disk(&*fs, &dir, path))
+            entrypoints.expose(&target, &|path| {
+                coming.look(path, |path| File::on_disk(&*fs, &dir, path))
+            })
         })
         .await
     }
@@ -2347,15 +2527,22 @@ impl App {
 
         let Exposure { links, names, .. } = exposure;
 
-        let ready = self
-            .prepare(&install.name, &dir, &dir, links.clone(), names.clone())
-            .await?;
-        self.check(&install.name, &ready, force).await?;
-
-        let before = self.placed(&install.name).await?;
+        // It comes first, since what is exposed can be in there.
         let carried = self
             .carry_to_installed(&install.name, &install.version, &[])
             .await?;
+
+        let prepared = self
+            .prepare_installed(&install.name, &dir, links, names, force)
+            .await;
+
+        let (ready, before) = match prepared {
+            Ok(prepared) => prepared,
+            Err(e) => {
+                self.uncarry(carried).await;
+                return Err(e);
+            }
+        };
 
         let result = async {
             let placed = self
@@ -2441,7 +2628,9 @@ impl App {
 
         let file = match place.contents {
             Contents::Installed(install) => self.file(install, &path).await?,
-            Contents::Archive(tree) => File::in_tree(tree, &path),
+            Contents::Archive(tree, coming) => {
+                coming.look(&path, |path| Ok(File::in_tree(tree, path)))?
+            }
         };
 
         match file {
@@ -2882,7 +3071,7 @@ impl App {
         let (host, platform) = (self.host, place.policy.platform);
 
         let found = match place.contents {
-            Contents::Archive(tree) => tree
+            Contents::Archive(tree, _) => tree
                 .iter()
                 .filter(|(path, node)| {
                     matches!(node.kind, NodeKind::File(..) | NodeKind::Hardlink(..))

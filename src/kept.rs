@@ -21,11 +21,13 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use glob::{MatchOptions, Pattern};
-use relative_path::RelativePath;
+use relative_path::{RelativePath, RelativePathBuf};
 
 use crate::db::FileRow;
+use crate::entry::File;
 use crate::expose::quote_shell;
 use crate::fs::{Filesystem, Kind, optional};
+use crate::tree::confine;
 use crate::unpack::{self, Change};
 
 /// Added to the name of what came with an install, while there is something
@@ -542,6 +544,127 @@ fn carry_one(
     Ok(())
 }
 
+/// Where to find out what is at a path once everything has been carried over.
+#[derive(Debug, Clone)]
+pub enum Found {
+    /// It is carried over, unless it is not a file that can be.
+    Carried(Option<File>),
+    /// It is whatever is at this path in what it is carried over to.
+    At(RelativePathBuf),
+}
+
+/// What is going to be carried over, out of the paths that it matters for.
+#[derive(Debug, Default)]
+pub struct Coming {
+    found: HashMap<RelativePathBuf, Found>,
+}
+
+impl Coming {
+    pub fn find(&self, path: &RelativePath) -> Found {
+        match self.found.get(path) {
+            Some(found) => found.clone(),
+            None => Found::At(path.to_owned()),
+        }
+    }
+
+    /// The file that there is going to be at `path`, where `look` is for what
+    /// is not carried over.
+    pub fn look(
+        &self,
+        path: &RelativePath,
+        look: impl FnOnce(&RelativePath) -> Result<Option<File>>,
+    ) -> Result<Option<File>> {
+        match self.find(path) {
+            Found::Carried(file) => Ok(file),
+            Found::At(path) => look(&path),
+        }
+    }
+
+    /// Add those of `paths` that [`carry`] does, where `kept` is everything
+    /// that it is told to. What has been added before goes first.
+    pub fn carried(
+        &mut self,
+        fs: &dyn Filesystem,
+        dir: &Path,
+        kept: &HashSet<&str>,
+        paths: &[RelativePathBuf],
+    ) -> Result<()> {
+        for path in paths.iter().filter(|path| kept.contains(path.as_str())) {
+            if !self.found.contains_key(path) {
+                self.found
+                    .insert(path.clone(), follow(fs, dir, kept, path)?);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Add those of `paths` that [`fill`] does.
+    pub fn filled(
+        &mut self,
+        fs: &dyn Filesystem,
+        rules: &Rules,
+        from: Place<'_>,
+        to: Place<'_>,
+        paths: &[RelativePathBuf],
+    ) -> Result<()> {
+        for row in to.rows {
+            let path = RelativePath::new(&row.path);
+
+            if paths.iter().any(|other| other == path)
+                && !self.found.contains_key(path)
+                && is_filled(fs, rules, from, to, row)?
+            {
+                let file = File::on_disk(fs, from.dir, path)?;
+                self.found.insert(path.to_owned(), Found::Carried(file));
+            }
+        }
+
+        Ok(())
+    }
+}
+
+/// Follow links for as long as they are carried over as well, since anything
+/// else that they lead to can be different in what they are carried over to.
+fn follow(
+    fs: &dyn Filesystem,
+    dir: &Path,
+    kept: &HashSet<&str>,
+    path: &RelativePath,
+) -> Result<Found> {
+    const MAX_FOLLOW: usize = 16;
+
+    let mut path = path.to_owned();
+
+    for _ in 0..MAX_FOLLOW {
+        if !kept.contains(path.as_str()) {
+            return Ok(Found::At(path));
+        }
+
+        let full = path.to_path(dir);
+
+        if find(fs, &full)? != Some(Kind::Symlink) {
+            return Ok(Found::Carried(File::on_disk(fs, dir, &path)?));
+        }
+
+        let target = fs
+            .read_link(&full)
+            .with_context(|| format!("reading {}", full.display()))?;
+
+        let target = path
+            .parent()
+            .zip(target.to_str())
+            .and_then(|(parent, target)| confine(parent, target));
+
+        match target {
+            Some(target) => path = target,
+            None => break,
+        }
+    }
+
+    Ok(Found::Carried(None))
+}
+
 /// Copy what came with one install to another, where the one that did has been
 /// moved along and is gone since. Nothing is to be changed about the original,
 /// so these do not share anything.
@@ -552,16 +675,9 @@ pub fn fill(
     to: Place<'_>,
     carried: &mut Carried,
 ) -> Result<()> {
-    for row in to.rows.iter().filter(|row| row.checksum.is_some()) {
-        if rules.decide(&row.path) != Some(Decision::Keep)
-            || !from.rows.iter().any(|other| other.path == row.path)
-        {
-            continue;
-        }
-
-        let (source, dest) = (at(from.dir, &row.path), at(to.dir, &row.path));
-
-        if find(fs, &dest)?.is_none() && find(fs, &source)? == Some(Kind::File) {
+    for row in to.rows {
+        if is_filled(fs, rules, from, to, row)? {
+            let (source, dest) = (at(from.dir, &row.path), at(to.dir, &row.path));
             create_parent(fs, to.dir, &row.path)?;
             copy(fs, &source, &dest)?;
             carried.steps.push(Step::Created(dest));
@@ -569,6 +685,20 @@ pub fn fill(
     }
 
     Ok(())
+}
+
+fn is_filled(
+    fs: &dyn Filesystem,
+    rules: &Rules,
+    from: Place<'_>,
+    to: Place<'_>,
+    row: &FileRow,
+) -> Result<bool> {
+    Ok(row.checksum.is_some()
+        && rules.decide(&row.path) == Some(Decision::Keep)
+        && from.rows.iter().any(|other| other.path == row.path)
+        && find(fs, &at(to.dir, &row.path))?.is_none()
+        && find(fs, &at(from.dir, &row.path))? == Some(Kind::File))
 }
 
 fn at(dir: &Path, path: &str) -> PathBuf {

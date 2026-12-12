@@ -674,3 +674,229 @@ async fn interrupted_replacements_are_put_back() {
     );
     assert!(env.fs.list(env.package(".staging")).is_empty());
 }
+
+impl Env {
+    /// Save a script like something would that the user has added.
+    fn save_script(&self, path: &str) {
+        self.save(path, "#!/bin/sh\n");
+        let path = self.package("app").join(path);
+        self.fs.set_executable(path, true).unwrap();
+    }
+
+    /// Whether the script `run` is run from `extra/run` in a version, which is
+    /// the only one that has it.
+    async fn runs_in(&self, version: &str) {
+        let script = self.text("bin/run");
+        let path = format!("app/{version}/extra/run");
+        assert!(script.contains(&path), "{script}");
+
+        for other in ["1.0", "2.0"] {
+            let there = self.exists(self.package("app").join(other).join("extra/run"));
+            assert_eq!(there, other == version, "{other}");
+        }
+
+        self.verifies().await;
+    }
+}
+
+#[tokio::test]
+async fn entrypoints_on_what_is_kept() {
+    let env = Env::new().await;
+    env.install_app().await;
+    env.save_script("1.0/extra/run");
+    env.ok(&["entry", "add", "app", "extra/run"]).await;
+
+    // It is not going to be there unless it is kept.
+    let missing = "run: there is no file at extra/run";
+    env.fails(&["update"], missing).await;
+    env.ok(&["files", "keep", "app", "extra"]).await;
+
+    let output = env.ok(&["inspect", "owner/app"]).await;
+    assert!(!output.stdout.contains("disappear"), "{output:#?}");
+
+    env.ok(&["update"]).await;
+    env.runs_in("2.0").await;
+
+    for (args, version) in [
+        (&["use", "app@1.0"][..], "1.0"),
+        (&["install", "owner/app@2.0"], "2.0"),
+        (&["install", "owner/app@1.0", "--entry", "a=app"], "1.0"),
+        (&["install", "owner/app@1.0", "--entry", "b=app"], "1.0"),
+        (
+            &["install", "owner/app@2.0", "--entry", "c=extra/run"],
+            "2.0",
+        ),
+        (&["install", "owner/app@2.0", "--force"], "2.0"),
+        (&["install", "owner/app@1.0", "--force"], "1.0"),
+    ] {
+        env.ok(args).await;
+        env.runs_in(version).await;
+    }
+
+    assert_eq!(env.commands(), ["a", "app", "b", "c", "run"]);
+
+    // What is gone is not carried over either.
+    env.remove(env.package("app/1.0/extra/run"));
+    env.fails(&["use", "app@2.0"], missing).await;
+}
+
+#[tokio::test]
+async fn entrypoints_on_links_that_are_kept() {
+    let env = Env::new().await;
+    env.install_app().await;
+    env.save_script("1.0/extra/run");
+
+    for (target, path) in [("run", "extra/same"), ("../data/tool", "extra/other")] {
+        let path = env.package("app/1.0").join(path);
+        env.fs.symlink(Path::new(target), &path).unwrap();
+    }
+
+    env.save_script("1.0/data/tool");
+    env.ok(&["entry", "add", "app", "extra/same"]).await;
+    env.ok(&["entry", "add", "app", "extra/other"]).await;
+    env.ok(&["files", "keep", "app", "extra"]).await;
+
+    // What one of them leads to is not.
+    let output = env
+        .fails(&["update"], "other: there is no file at extra/other")
+        .await;
+    assert!(!output.stderr.contains("extra/same"), "{output:#?}");
+
+    env.ok(&["files", "keep", "app", "data/tool"]).await;
+    env.ok(&["update"]).await;
+    assert_eq!(env.commands(), ["app", "other", "same"]);
+    env.verifies().await;
+}
+
+#[tokio::test]
+async fn entrypoints_that_are_read_once_they_are_carried_over() {
+    let env = Env::new().await;
+    env.install_app().await;
+
+    // The script that runs it depends on what it is.
+    let mut exe = vec![0; 0x100];
+    exe[..2].copy_from_slice(b"MZ");
+    exe[0x3c] = 0x80;
+    exe[0x80..0x86].copy_from_slice(b"PE\0\0\x64\x86");
+    env.put(env.package("app/1.0/mods/tool.exe"), exe);
+
+    env.ok(&["entry", "add", "app", "mods/tool.exe"]).await;
+    env.ok(&["files", "keep", "app", "mods"]).await;
+
+    for (args, version) in [(&["update"][..], "2.0"), (&["use", "app@1.0"], "1.0")] {
+        env.ok(args).await;
+        let path = format!("app/{version}/mods/tool.exe");
+        assert!(env.text("bin/tool").contains(&path));
+        env.verifies().await;
+    }
+}
+
+#[tokio::test]
+async fn entrypoints_on_what_is_the_same_again() {
+    let env = Env::new().await;
+
+    for version in ["1.0", "2.0"] {
+        let name = format!("kit-{version}-{}.tar.gz", target());
+        let items = [
+            Item::Program("kit", program(version)),
+            Item::Script("run", b"#!/bin/sh\n"),
+        ];
+        let asset = Asset::new(&name, tar_gz(&items));
+        env.server.release("owner/kit", version, vec![asset]);
+        env.ok(&["install", &format!("owner/kit@{version}")]).await;
+    }
+
+    env.ok(&["use", "kit@1.0"]).await;
+    env.ok(&["entry", "add", "kit", "run", "--as", "go"]).await;
+    env.ok(&["files", "keep", "kit", "run"]).await;
+
+    // Changed in one version and changed back in the other, so that there is
+    // nothing to keep, but also none left in the first one.
+    let save = |version: &str, text: &str| {
+        let path = env.package("kit").join(version).join("run");
+        env.put(&path, text);
+        env.fs.set_executable(&path, true).unwrap();
+    };
+
+    save("1.0", "#!/bin/sh\nmine\n");
+    env.ok(&["use", "kit@2.0"]).await;
+    save("2.0", "#!/bin/sh\n");
+    assert!(!env.exists(env.package("kit/1.0/run")));
+
+    env.ok(&["use", "kit@1.0"]).await;
+    assert!(env.text("bin/go").contains("kit/1.0/run"));
+    env.verifies().await;
+}
+
+#[tokio::test]
+async fn failing_to_carry_over_an_entrypoint() {
+    for installed in [false, true] {
+        let mut failed = 0;
+
+        for after in 0..60 {
+            let env = Env::new().await;
+            env.install_app().await;
+
+            if installed {
+                env.ok(&["update"]).await;
+                env.ok(&["use", "app@1.0"]).await;
+            }
+
+            env.save_script("1.0/extra/run");
+            env.ok(&["entry", "add", "app", "extra/run"]).await;
+            env.ok(&["files", "keep", "app", "extra"]).await;
+
+            let args: &[&str] = if installed {
+                &["use", "app@2.0"]
+            } else {
+                &["update"]
+            };
+
+            env.fs.fail(after, 1);
+            let output = env.run(args).await;
+            env.fs.fail(0, 0);
+
+            let in_use = env.bin().contains(&pairs(&[("app", "app/1.0/app")])[0]);
+            let version = if in_use { "1.0" } else { "2.0" };
+            assert!(output.ok || in_use, "{after}: {output:#?}");
+            assert!(env.text("bin/run").contains(&format!("app/{version}/")));
+
+            let path = format!("{version}/extra/run");
+            assert!(env.content(&path).is_some(), "{after}: {output:#?}");
+            failed += usize::from(!output.ok);
+
+            // Nothing is in the way of doing it again.
+            env.ok(args).await;
+            assert!(env.text("bin/run").contains("app/2.0/extra/run"));
+            assert!(env.content("2.0/extra/run").is_some());
+            env.verifies().await;
+        }
+
+        assert!(failed > 4, "{failed}");
+    }
+}
+
+#[tokio::test]
+async fn conflicts_do_not_move_what_is_kept() {
+    let env = Env::new().await;
+    env.install_app().await;
+    env.ok(&["update"]).await;
+    env.ok(&["use", "app@1.0"]).await;
+    env.save_script("1.0/extra/run");
+    env.save("1.0/app.ini", "mine");
+    env.ok(&["entry", "add", "app", "extra/run"]).await;
+    env.ok(&["files", "keep", "app", "extra", "app.ini"]).await;
+
+    env.remove(env.path("bin/run"));
+    env.put(env.path("bin/run"), "other");
+    env.fails(&["use", "app@2.0"], "exists, use --force").await;
+
+    assert!(env.content("1.0/extra/run").is_some());
+    assert_eq!(env.content("2.0/extra/run"), None);
+    assert_eq!(env.content("1.0/app.ini").as_deref(), Some("mine"));
+    assert_eq!(env.content("2.0/app.ini").as_deref(), Some("default"));
+    assert_eq!(env.content("2.0/app.ini.stuva-default"), None);
+
+    env.ok(&["use", "app@2.0", "--force"]).await;
+    env.runs_in("2.0").await;
+}

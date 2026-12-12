@@ -512,6 +512,23 @@ impl Entrypoints {
         Some((path, &entry.choices))
     }
 
+    /// The files that it matters for what is exposed what they are, if
+    /// `planned` is what a recipe or a strategy came up with.
+    pub fn paths<'a>(&'a self, planned: &'a [Link]) -> impl Iterator<Item = &'a RelativePath> {
+        let explicit = self.explicit.iter().map(|entry| &entry.path);
+        let modified = self.modified.iter().filter_map(|entry| entry.path.as_ref());
+
+        let desktop = planned
+            .iter()
+            .filter(|link| link.kind == LinkKind::Desktop)
+            .map(|link| &link.source);
+
+        explicit
+            .chain(modified)
+            .chain(desktop)
+            .map(|path| path.as_relative_path())
+    }
+
     /// Determine what programs are called in desktop entries, out of those that
     /// are exposed by `links`.
     fn names(&self, planned: &[Link], links: &[Link]) -> Names {
