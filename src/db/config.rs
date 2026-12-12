@@ -30,34 +30,34 @@ const fn key<T>(text: &'static str) -> ConfigKey<T> {
     }
 }
 
-/// The platform to install a project for, unless it is the one stuva runs on.
+/// The platform to install a package for, unless it is the one stuva runs on.
 pub const PLATFORM: ConfigKey<Platform> = key("platform");
-/// Whether to add something to the menu of applications. For a project this is
+/// Whether to add something to the menu of applications. For a package this is
 /// about its graphical programs, and for an entrypoint it goes before that.
 pub const DESKTOP: ConfigKey<bool> = key("desktop");
-/// The recipe to use for a project.
+/// The recipe to use for a package.
 pub const RECIPE: ConfigKey<Choice> = key("recipe");
-/// What the recipe that was used last for a project had to say.
+/// What the recipe that was used last for a package had to say.
 pub const ADVICE: ConfigKey<String> = key("advice");
-/// Whether a project is only unpacked.
+/// Whether a package is only unpacked.
 pub const STOW: ConfigKey<bool> = key("stow");
 
-/// What the user keeps of what was added or changed in a project.
+/// What the user keeps of what was added or changed in a package.
 pub const KEEP: ConfigKey<Vec<String>> = key("keep");
 /// What the user does not care about out of that.
 pub const IGNORE: ConfigKey<Vec<String>> = key("ignore");
-/// What the recipe that was used last for a project keeps.
+/// What the recipe that was used last for a package keeps.
 pub const RECIPE_KEEP: ConfigKey<Vec<String>> = key("recipe_keep");
 
-/// The strategy that a version was installed with.
+/// The strategy that was used for an install.
 pub const STRATEGY: ConfigKey<String> = key("strategy");
-/// The repository on GitHub that a version is from.
+/// The repository on GitHub that an install is from.
 pub const REPO: ConfigKey<String> = key("repo");
 /// The release that it is from.
 pub const TAG: ConfigKey<String> = key("tag");
 /// The file in that release.
 pub const ASSET: ConfigKey<String> = key("asset");
-/// Whether its scripts are to use the Wine prefix of the project.
+/// Whether its scripts are to use the Wine prefix of the package.
 pub const WINE_PREFIX: ConfigKey<bool> = key("wine_prefix");
 /// When the last of its files was unpacked, in nanoseconds since the Unix epoch.
 pub const UNPACKED_AT: ConfigKey<i64> = key("unpacked_at");
@@ -67,7 +67,7 @@ pub const KIND: ConfigKey<Kind> = key("kind");
 /// What an entrypoint is called in the menu.
 pub const TITLE: ConfigKey<String> = key("title");
 /// The icon of an entrypoint in the menu, as the name of a file among the
-/// assets of the project.
+/// assets of the package.
 pub const ICON: ConfigKey<Icon> = key("icon");
 /// What an automatic entrypoint is run by instead of its name.
 pub const RENAME: ConfigKey<String> = key("rename");

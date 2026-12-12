@@ -2,9 +2,10 @@
 //! it.
 //!
 //! Entrypoints that a recipe or a strategy comes up with are automatic, and
-//! those that the user has named are explicit. Both belong to a project rather
-//! than to a version of it. What the user changes about an automatic one is kept
-//! apart from it, so that the rest of it still is what each version comes with.
+//! those that the user has named are explicit. Both belong to a package rather
+//! than to an install of it. What the user changes about an automatic one is
+//! kept apart from it, so that the rest of it still is what each install comes
+//! with.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read};
@@ -23,7 +24,7 @@ use crate::platform::{Host, Os, Platform};
 use crate::strategy::{Area, Link, LinkKind, Plan};
 use crate::tree::Tree;
 
-/// How something in a package is run.
+/// How something in an install is run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum Kind {
     /// Through a symbolic link, which is for programs.
@@ -100,7 +101,7 @@ impl Choices {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entrypoint {
     pub name: String,
-    /// What it runs, relative to the root of the package.
+    /// What it runs, relative to the root of the install.
     pub path: RelativePathBuf,
     pub choices: Choices,
 }
@@ -110,7 +111,7 @@ pub struct Entrypoint {
 pub struct Wanted {
     /// What to run it by, rather than the name of the file.
     pub name: Option<String>,
-    /// What to run, relative to the root of the package.
+    /// What to run, relative to the root of the install.
     pub path: String,
     pub choices: Choices,
 }
@@ -182,7 +183,7 @@ impl Origin {
     }
 }
 
-/// What the user has decided about the entrypoints of a project. No two of them
+/// What the user has decided about the entrypoints of a package. No two of them
 /// are run by the same name.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Entrypoints {
@@ -202,18 +203,18 @@ pub struct Missing {
     pub reason: String,
 }
 
-/// A version of a project, as far as it matters for what it exposes.
+/// An install, as far as it matters for what it exposes.
 pub struct Target<'a> {
     /// The platform that stuva runs on.
     pub host: &'a Host,
     pub policy: &'a Policy,
     /// What a recipe or a strategy came up with.
     pub planned: &'a [Link],
-    /// Whether its scripts are to use the Wine prefix of the project.
+    /// Whether its scripts are to use the Wine prefix of the package.
     pub wine_prefix: bool,
 }
 
-/// What a version of a project exposes.
+/// What an install exposes.
 #[derive(Debug, Default)]
 pub struct Exposure {
     pub links: Vec<Link>,
@@ -283,7 +284,7 @@ struct Program {
     launch: bool,
 }
 
-/// A file in a package, as far as it matters for running it.
+/// A file in an install, as far as it matters for running it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct File {
     pub format: Format,
@@ -294,7 +295,7 @@ pub struct File {
     pub runs: Vec<String>,
 }
 
-/// Looks up files by their path in a package, following links.
+/// Looks up files by their path in an install, following links.
 pub type Look<'a> = &'a dyn Fn(&RelativePath) -> Result<Option<File>>;
 
 impl File {
@@ -310,7 +311,7 @@ impl File {
         })
     }
 
-    /// Look for a file in the directory of a package.
+    /// Look for a file in the directory of an install.
     pub fn on_disk(fs: &dyn Filesystem, dir: &Path, path: &RelativePath) -> Result<Option<Self>> {
         let full = path.to_path(dir);
         let context = || format!("reading {}", full.display());
@@ -350,8 +351,8 @@ impl File {
         }))
     }
 
-    /// Work out how to run it from what it is, or else why it can't be run.
-    /// The project is installed for `platform`, if that has been decided.
+    /// Work out how to run it from what it is, or else why it can't be run. The
+    /// package is installed for `platform`, if that has been decided.
     pub fn kind(&self, host: &Host, platform: Option<Platform>) -> Result<Kind, String> {
         let hosts = [
             *host,
@@ -475,9 +476,9 @@ impl Entrypoints {
         })
     }
 
-    /// Whether what was decided about the project tells if an automatic
+    /// Whether what was decided about the package tells if an automatic
     /// entrypoint is in the menu, rather than anything about the entrypoint.
-    pub fn follows_project(&self, link: &Link) -> bool {
+    pub fn follows_package(&self, link: &Link) -> bool {
         let only_named = link.program().is_some_and(|name| {
             self.modified.iter().any(|entry| {
                 entry.automatic == name
@@ -491,7 +492,7 @@ impl Entrypoints {
     }
 
     /// What has been decided about what is run by `name`, with the path that it
-    /// runs unless that is up to a version which does not have it.
+    /// runs unless that is up to an install which does not have it.
     pub fn get<'a>(
         &'a self,
         name: &str,
@@ -573,9 +574,9 @@ impl Entrypoints {
         names
     }
 
-    /// Decide what a version exposes. What the user has named goes first,
-    /// then what they have changed or removed or that it is only stowed, and
-    /// then what was planned by a recipe or else a strategy.
+    /// Decide what an install exposes. What the user has named goes first, then
+    /// what they have changed or removed or that it is only stowed, and then
+    /// what was planned by a recipe or else a strategy.
     pub fn expose(&self, target: &Target<'_>, look: Look<'_>) -> Result<Exposure> {
         let mut out = Exposure::default();
         let mut programs = Vec::new();

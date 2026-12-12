@@ -20,7 +20,7 @@ use crate::assets;
 use crate::blocking::run_blocking;
 use crate::cache::{Cache, Cached};
 use crate::config::Config;
-use crate::db::{Changes, Db, FileRow, NewPackage, Package, Placed, Policy, Sha256};
+use crate::db::{Changes, Db, FileRow, Install, NewInstall, Placed, Policy, Sha256};
 use crate::dirs::{Dirs, Prefix};
 use crate::entry::{
     self, Choices, Entrypoint, Entrypoints, Exposure, File, Missing, Modified, Names, Origin,
@@ -47,8 +47,8 @@ use crate::version;
 /// place. Names of packages can't start with a dot.
 const STAGING: &str = ".staging";
 
-/// What a version that is being replaced is in, inside of [`STAGING`]. Below it
-/// is the name of the package and then the version.
+/// What an install that is being replaced is in, inside of [`STAGING`]. Below
+/// it is the name of the package and then the version.
 const REPLACED: &str = "replaced-";
 
 /// How to install something.
@@ -76,8 +76,8 @@ pub struct Options {
     pub force: bool,
     /// Ask about what has not been decided yet.
     pub ask: bool,
-    /// The package that is being updated.
-    pub previous: Option<Package>,
+    /// The install that is being updated.
+    pub previous: Option<Install>,
 }
 
 /// Where to get an archive.
@@ -103,7 +103,7 @@ struct Opened {
     archive: Archive,
     tree: Tree,
     identity: Identity,
-    /// What has been decided about the project before.
+    /// What has been decided about the package before.
     before: Policy,
 }
 
@@ -120,13 +120,14 @@ struct Inspected {
     inspection: Inspection,
     /// What has been decided before, and what has now.
     policies: (Policy, Policy),
-    /// Whether its scripts are to use the Wine prefix of the project.
+    /// Whether its scripts are to use the Wine prefix of the package.
     wine_prefix: bool,
     /// What the recipe keeps of what is added or changed.
     keep: Vec<String>,
 }
 
-/// A version of a project that something to run is looked for in.
+/// What something to run is looked for in, which is or is about to be an
+/// install.
 struct Place<'a> {
     name: &'a str,
     version: &'a str,
@@ -134,24 +135,24 @@ struct Place<'a> {
     contents: Contents<'a>,
 }
 
-/// A version which another one is switched to from, or that is replaced.
+/// An install which another one is switched to from, or that is replaced.
 struct Leaving {
-    package: Package,
+    install: Install,
     files: Vec<FileRow>,
     rules: Rules,
     differences: Vec<Difference>,
 }
 
-/// What a project exposed before it was changed.
+/// What a package exposed before it was changed.
 struct Before {
     paths: Vec<PathBuf>,
     /// The same, without what is no longer there.
     ready: Arc<[Ready]>,
 }
 
-/// Where the files of a package are.
+/// Where the files of an install are.
 enum Contents<'a> {
-    Installed(&'a Package),
+    Installed(&'a Install),
     /// In an archive, for what is being installed.
     Archive(&'a Tree),
 }
@@ -195,7 +196,7 @@ pub struct EditOptions {
     pub force: bool,
 }
 
-/// Something that a project is run by.
+/// Something that a package is run by.
 pub struct Listed {
     pub package: String,
     pub name: String,
@@ -208,14 +209,14 @@ pub struct Listed {
 
 /// A newer version of something that is installed.
 pub struct Update {
-    pub package: Package,
+    pub install: Install,
     pub release: github::Release,
     pub version: String,
 }
 
-/// The state of a package.
+/// The state of an install.
 pub struct Verified {
-    pub package: Package,
+    pub install: Install,
     /// What has changed without anybody having said that it is fine.
     pub changes: Vec<(String, Change)>,
     pub kept: Vec<Group>,
@@ -233,11 +234,11 @@ pub struct Differing {
     pub difference: Difference,
 }
 
-/// What came out of removing old versions.
+/// What came out of removing old installs.
 #[derive(Default)]
 pub struct Pruned {
-    /// The number of versions that were removed.
-    pub versions: usize,
+    /// The number of installs that were removed.
+    pub installs: usize,
     /// How large those were.
     pub unpacked: u64,
     /// How large the archives that were removed from the cache were.
@@ -488,7 +489,7 @@ impl App {
 
         task.subject(format!("{name} {version}"));
 
-        let installed = self.db.versions(&name).await?;
+        let installed = self.db.installs_of(&name).await?;
 
         let advice = plan.advice.join("\n");
         let told = self.db.advice(&name).await? == advice;
@@ -499,7 +500,7 @@ impl App {
             }
         };
 
-        if let Some(other) = installed.iter().find(|p| p.repo != resolved.repo)
+        if let Some(other) = installed.iter().find(|i| i.repo != resolved.repo)
             && options.previous.is_none()
             && !options.force
         {
@@ -517,7 +518,7 @@ impl App {
 
         let same = installed
             .iter()
-            .find(|p| p.version == version && !options.force);
+            .find(|i| i.version == version && !options.force);
 
         if same.is_some_and(|same| same.sha256 != cached.row.sha256) {
             bail!(
@@ -575,7 +576,7 @@ impl App {
                     )
                 };
 
-                let package = NewPackage {
+                let install = NewInstall {
                     name: name.clone(),
                     version: version.clone(),
                     strategy,
@@ -595,7 +596,7 @@ impl App {
                 };
 
                 let _guard = self.commit.lock().await;
-                self.expose_again(package, &exposure).await?;
+                self.expose_again(install, &exposure).await?;
                 forgotten(&name, &exposure.missing);
                 advise();
                 task.done(done);
@@ -620,7 +621,7 @@ impl App {
 
         let n = self.staged.fetch_add(1, Ordering::Relaxed);
         let staging = self.dirs.packages.join(STAGING).join(n.to_string());
-        let package = self.dirs.package(&name, &version);
+        let dir = self.dirs.install(&name, &version);
 
         task.bytes("Unpacking", tree.size());
 
@@ -645,9 +646,7 @@ impl App {
             ..
         } = exposure;
 
-        let ready = self
-            .prepare(&name, &staging, &package, links, names)
-            .await?;
+        let ready = self.prepare(&name, &staging, &dir, links, names).await?;
 
         // Find out about conflicts before anything is changed.
         self.check(&name, &ready, options.force).await?;
@@ -670,8 +669,8 @@ impl App {
 
         let replaced = {
             let fs = self.fs.clone();
-            let (staging, package, aside) = (staging.clone(), package.clone(), aside.clone());
-            run_blocking(move || swap(&*fs, &staging, &package, &aside)).await?
+            let (staging, dir, aside) = (staging.clone(), dir.clone(), aside.clone());
+            run_blocking(move || swap(&*fs, &staging, &dir, &aside)).await?
         };
 
         // Nothing is recorded until everything is in place, so if this is
@@ -681,7 +680,7 @@ impl App {
                 .expose(&name, &ready, exposed_before.paths.clone())
                 .await?;
 
-            let package = NewPackage {
+            let install = NewInstall {
                 name: name.clone(),
                 version: version.clone(),
                 strategy,
@@ -700,7 +699,7 @@ impl App {
                 changes,
             };
 
-            self.db.install(package, placed).await
+            self.db.install(install, placed).await
         }
         .await;
 
@@ -712,8 +711,8 @@ impl App {
                         let fs = self.fs.clone();
 
                         run_blocking(move || {
-                            fs.rename(&package, &staging)?;
-                            fs.rename(&aside, &package)?;
+                            fs.rename(&dir, &staging)?;
+                            fs.rename(&aside, &dir)?;
                             Ok(())
                         })
                         .await?;
@@ -725,7 +724,7 @@ impl App {
                         self.restore(&name, &exposed_before, &ready).await?;
 
                         let fs = self.fs.clone();
-                        run_blocking(move || remove_package(&*fs, &package)).await
+                        run_blocking(move || remove_unpacked(&*fs, &dir)).await
                     }
                 };
 
@@ -766,7 +765,7 @@ impl App {
         let from = options
             .previous
             .as_ref()
-            .map(|p| format!(", up from {}", p.version))
+            .map(|i| format!(", up from {}", i.version))
             .unwrap_or_default();
 
         let commands = self
@@ -962,23 +961,23 @@ impl App {
         }
     }
 
-    /// What has been decided about the project that a release is of, as opposed
+    /// What has been decided about the package that a release is of, as opposed
     /// to others in the same repository.
     async fn decided(&self, repo: &str, tag: &str) -> Result<Policy> {
         let prefix = Tag::parse(tag).prefix;
-        let packages = self.db.packages().await?;
+        let installs = self.db.installs().await?;
 
-        let package = packages.iter().find(|p| {
-            p.repo
+        let install = installs.iter().find(|i| {
+            i.repo
                 .as_ref()
                 .is_some_and(|r| r.eq_ignore_ascii_case(repo))
-                && p.tag
+                && i.tag
                     .as_ref()
                     .is_some_and(|t| Tag::parse(t).prefix == prefix)
         });
 
-        match package {
-            Some(package) => self.db.policy(&package.name).await,
+        match install {
+            Some(install) => self.db.policy(&install.name).await,
             None => Ok(Policy::default()),
         }
     }
@@ -1245,7 +1244,7 @@ impl App {
 
         let pick = Pick {
             filter: options.asset.as_deref(),
-            previous: previous.and_then(|p| Some((p.asset.as_deref()?, p.version.as_str()))),
+            previous: previous.and_then(|i| Some((i.asset.as_deref()?, i.version.as_str()))),
         };
 
         github::pick(release, &self.target(platform), pick)
@@ -1319,7 +1318,7 @@ impl App {
         let given = options
             .previous
             .as_ref()
-            .map(|p| p.name.as_str())
+            .map(|i| i.name.as_str())
             .or(options.name.as_deref());
 
         let identity = Identity::determine(&Evidence {
@@ -1337,10 +1336,10 @@ impl App {
             Some(name)
                 if self
                     .db
-                    .versions(&name.value)
+                    .installs_of(&name.value)
                     .await?
                     .iter()
-                    .any(|p| p.repo == resolved.repo) =>
+                    .any(|i| i.repo == resolved.repo) =>
             {
                 self.db.policy(&name.value).await?
             }
@@ -1547,7 +1546,7 @@ impl App {
 
             let names = graphical
                 .iter()
-                .filter(|link| entrypoints.follows_project(link))
+                .filter(|link| entrypoints.follows_package(link))
                 .map(|link| link.dest.to_string())
                 .collect::<Vec<_>>();
 
@@ -1620,19 +1619,19 @@ impl App {
         })
     }
 
-    /// What is different in a version, and what has been decided about it. Not
+    /// What is different in an install, and what has been decided about it. Not
     /// everything is read if it does not have to be `thorough`.
     async fn differences(
         &self,
-        package: &Package,
+        install: &Install,
         rules: Rules,
         thorough: bool,
         task: Option<&Task>,
     ) -> Result<(Vec<FileRow>, Vec<Difference>)> {
-        let files = self.db.files(package.id).await?;
-        let dir = self.dirs.package(&package.name, &package.version);
-        let unpacked_at = package.unpacked_at.filter(|_| !thorough);
-        let (fs, active) = (self.fs.clone(), package.active);
+        let files = self.db.files(install.id).await?;
+        let dir = self.dirs.install(&install.name, &install.version);
+        let unpacked_at = install.unpacked_at.filter(|_| !thorough);
+        let (fs, active) = (self.fs.clone(), install.active);
 
         let find = move |progress: &dyn Fn(u64)| {
             let found =
@@ -1646,22 +1645,21 @@ impl App {
         }
     }
 
-    /// Look at what is in the version of a project that is in use, before
-    /// switching away from it. `keep` is what the recipe of the version that is
-    /// switched to keeps.
-    async fn leaving(&self, package: Package, keep: &[String]) -> Result<Leaving> {
-        let mut rules = self.db.rules(&package.name).await?;
+    /// Look at what is in the install that is in use, before switching away
+    /// from it. `keep` is what the recipe of the one that is switched to keeps.
+    async fn leaving(&self, install: Install, keep: &[String]) -> Result<Leaving> {
+        let mut rules = self.db.rules(&install.name).await?;
         rules.recipe.extend_from_slice(keep);
 
         let context = || {
             format!(
                 "looking for changes to {} {}",
-                package.name, package.version
+                install.name, install.version
             )
         };
 
         let (files, differences) = match self
-            .differences(&package, rules.clone(), false, None)
+            .differences(&install, rules.clone(), false, None)
             .await
             .with_context(context)
         {
@@ -1675,14 +1673,14 @@ impl App {
         };
 
         Ok(Leaving {
-            package,
+            install,
             files,
             rules,
             differences,
         })
     }
 
-    /// Carry over what is kept in a version to where another one is.
+    /// Carry over what is kept in an install to where another one is.
     async fn carry(
         &self,
         leaving: Leaving,
@@ -1692,7 +1690,7 @@ impl App {
     ) -> Result<(Leaving, Carried)> {
         let from = self
             .dirs
-            .package(&leaving.package.name, &leaving.package.version);
+            .install(&leaving.install.name, &leaving.install.version);
 
         let (fs, dir, files) = (self.fs.clone(), dir.to_owned(), files.to_vec());
 
@@ -1728,7 +1726,7 @@ impl App {
         .await
     }
 
-    /// Carry over what is kept to a version that has been unpacked to `dir`,
+    /// Carry over what is kept to an install that has been unpacked to `dir`,
     /// but which is not in place yet.
     async fn carry_to_new(
         &self,
@@ -1739,26 +1737,26 @@ impl App {
         keep: &[String],
     ) -> Result<Vec<(Leaving, Carried)>> {
         let mut out = Vec::new();
-        let mut versions = self.db.versions(name).await?;
-        versions.retain(|p| p.active || p.version == version);
+        let mut installs = self.db.installs_of(name).await?;
+        installs.retain(|i| i.active || i.version == version);
         // What is in use comes first, since that is what stays in place.
-        versions.sort_by_key(|p| Reverse(p.active));
+        installs.sort_by_key(|i| Reverse(i.active));
 
-        for package in versions {
-            let conflict = if package.active {
+        for install in installs {
+            let conflict = if install.active {
                 Conflict::Replace
             } else {
                 Conflict::Beside
             };
 
-            let leaving = self.leaving(package, keep).await?;
+            let leaving = self.leaving(install, keep).await?;
             out.push(self.carry(leaving, dir, files, conflict).await?);
         }
 
         Ok(out)
     }
 
-    /// Carry over what is kept to a version which already is in place, unless
+    /// Carry over what is kept to an install which already is in place, unless
     /// that is the one in use.
     async fn carry_to_installed(
         &self,
@@ -1769,11 +1767,11 @@ impl App {
         let mut active = None;
         let mut target = None;
 
-        for package in self.db.versions(name).await? {
-            if package.version == version {
-                target = Some(package);
-            } else if package.active {
-                active = Some(package);
+        for install in self.db.installs_of(name).await? {
+            if install.version == version {
+                target = Some(install);
+            } else if install.active {
+                active = Some(install);
             }
         }
 
@@ -1782,7 +1780,7 @@ impl App {
         };
 
         let files = self.db.files(target.id).await?;
-        let dir = self.dirs.package(name, version);
+        let dir = self.dirs.install(name, version);
         let leaving = self.leaving(active, keep).await?;
 
         self.carry(leaving, &dir, &files, Conflict::Replace)
@@ -1810,14 +1808,14 @@ impl App {
     /// switch has been made by now, so nothing in here makes it fail.
     async fn left(&self, leaving: Leaving, carried: Carried, version: &str) {
         let Leaving {
-            package,
+            install,
             files,
             differences,
             ..
         } = leaving;
 
-        let name = &package.name;
-        let before = &package.version;
+        let name = &install.name;
+        let before = &install.version;
 
         for note in &carried.notes {
             tracing::warn!("{name}: {note}");
@@ -1835,7 +1833,7 @@ impl App {
         }
 
         // It might have been unpacked somewhere else back then.
-        let carried = carried.moved_to(self.dirs.package(name, version));
+        let carried = carried.moved_to(self.dirs.install(name, version));
         let fs = self.fs.clone();
 
         match run_blocking(move || Ok(carried.finish(&*fs))).await {
@@ -1878,8 +1876,8 @@ impl App {
         );
     }
 
-    /// Decide about what is added or changed in a project. What is kept is
-    /// brought along to the version in use, if it is in another one.
+    /// Decide about what is added or changed in a package. What is kept is
+    /// brought along to the install in use, if it is in another one.
     pub async fn decide(
         &self,
         spec: &str,
@@ -1888,9 +1886,9 @@ impl App {
     ) -> Result<()> {
         let _guard = self.commit.lock().await;
 
-        let packages = self.project(spec).await?;
+        let installs = self.package(spec).await?;
 
-        let Some(name) = packages.first().map(|p| p.name.clone()) else {
+        let Some(name) = installs.first().map(|i| i.name.clone()) else {
             bail!("{spec} is not installed");
         };
 
@@ -1938,18 +1936,18 @@ impl App {
         });
 
         if decision == Some(Decision::Keep) {
-            self.bring_along(packages).await?;
+            self.bring_along(installs).await?;
         }
 
         Ok(())
     }
 
-    /// Bring what is kept from other versions to the one in use. Nothing in that
-    /// one is replaced, other than what came with it.
-    async fn bring_along(&self, mut packages: Vec<Package>) -> Result<()> {
-        packages.sort_by_key(|p| Reverse((p.active, p.activated)));
+    /// Bring what is kept from other installs to the one in use. Nothing in
+    /// that one is replaced, other than what came with it.
+    async fn bring_along(&self, mut installs: Vec<Install>) -> Result<()> {
+        installs.sort_by_key(|i| Reverse((i.active, i.activated)));
 
-        let (active, others) = match packages.split_first() {
+        let (active, others) = match installs.split_first() {
             Some((active, others)) if active.active => (active, others),
             _ => return Ok(()),
         };
@@ -1958,11 +1956,11 @@ impl App {
         let current = &active.version;
         self.check_there(name, current).await?;
         let files = self.db.files(active.id).await?;
-        let dir = self.dirs.package(name, current);
+        let dir = self.dirs.install(name, current);
 
-        for package in others {
-            let before = &package.version;
-            let leaving = self.leaving(package.clone(), &[]).await?;
+        for install in others {
+            let before = &install.version;
+            let leaving = self.leaving(install.clone(), &[]).await?;
 
             let (leaving, carried) = self
                 .carry(leaving, &dir, &files, Conflict::Leave)
@@ -1982,7 +1980,7 @@ impl App {
             for path in &carried.left {
                 tracing::warn!(
                     "{name}: {path} was left in {before}, since there is another one in {current}; they are {} and {}",
-                    self.dirs.package(name, before).join(path).display(),
+                    self.dirs.install(name, before).join(path).display(),
                     dir.join(path).display()
                 );
             }
@@ -1998,19 +1996,19 @@ impl App {
     }
 
     /// List everything that is not the way it was unpacked.
-    pub async fn differing(&self, packages: Vec<Package>) -> Result<Vec<Differing>> {
+    pub async fn differing(&self, installs: Vec<Install>) -> Result<Vec<Differing>> {
         let mut out = Vec::new();
 
-        for package in packages {
-            let rules = self.db.rules(&package.name).await?;
+        for install in installs {
+            let rules = self.db.rules(&install.name).await?;
             let task = self
                 .ui
-                .task("Checking", format!("{} {}", package.name, package.version));
-            let (_, differences) = self.compare(&package, rules, &task).await?;
+                .task("Checking", format!("{} {}", install.name, install.version));
+            let (_, differences) = self.compare(&install, rules, &task).await?;
 
             out.extend(differences.into_iter().map(|difference| Differing {
-                package: package.name.clone(),
-                version: package.version.clone(),
+                package: install.name.clone(),
+                version: install.version.clone(),
                 difference,
             }));
         }
@@ -2018,11 +2016,11 @@ impl App {
         Ok(out)
     }
 
-    /// What has been decided about what there is in a version, and what has not
-    /// been. This goes by when files were last changed.
-    pub async fn grouped(&self, package: &Package) -> Result<[Vec<Group>; 3]> {
-        let rules = self.db.rules(&package.name).await?;
-        let (files, found) = self.differences(package, rules, false, None).await?;
+    /// What has been decided about what there is in an install, and what has
+    /// not been. This goes by when files were last changed.
+    pub async fn grouped(&self, install: &Install) -> Result<[Vec<Group>; 3]> {
+        let rules = self.db.rules(&install.name).await?;
+        let (files, found) = self.differences(install, rules, false, None).await?;
         Ok(grouped(&found, &files))
     }
 
@@ -2030,15 +2028,15 @@ impl App {
         &self,
         name: &str,
         dir: &Path,
-        package: &Path,
+        install: &Path,
         links: Vec<Link>,
         names: Names,
     ) -> Result<Arc<[Ready]>> {
         let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
         let name = name.to_owned();
-        let (dir, package) = (dir.to_owned(), package.to_owned());
+        let (dir, install) = (dir.to_owned(), install.to_owned());
         run_blocking(move || {
-            let ready = expose::prepare(&*fs, &dirs, &name, &dir, &package, &links, &names)?;
+            let ready = expose::prepare(&*fs, &dirs, &name, &dir, &install, &links, &names)?;
             Ok(Arc::from(ready))
         })
         .await
@@ -2089,13 +2087,13 @@ impl App {
         Ok(())
     }
 
-    /// Everything that is exposed by any version of a project, the way it is
+    /// Everything that is exposed by any install of a package, the way it is
     /// before any of it is changed.
     async fn placed(&self, name: &str) -> Result<Before> {
         let mut exposed = Vec::new();
 
-        for package in self.db.versions(name).await? {
-            exposed.extend(self.db.exposed(package.id).await?);
+        for install in self.db.installs_of(name).await? {
+            exposed.extend(self.db.exposed(install.id).await?);
         }
 
         let fs = self.fs.clone();
@@ -2113,8 +2111,8 @@ impl App {
         .await
     }
 
-    /// Put everything that a package exposes in place, instead of what is
-    /// exposed by another version of it.
+    /// Put everything that an install exposes in place, instead of what is
+    /// exposed by another one of the same package.
     async fn expose(
         &self,
         name: &str,
@@ -2182,12 +2180,12 @@ impl App {
         .await
     }
 
-    /// Change what is exposed by a version which is already installed, without
+    /// Change what is exposed by something which is already installed, without
     /// touching what was unpacked.
-    async fn expose_again(&self, package: NewPackage, exposure: &Exposure) -> Result<()> {
-        let name = package.name.clone();
-        let version = package.version.clone();
-        let dir = self.dirs.package(&name, &version);
+    async fn expose_again(&self, install: NewInstall, exposure: &Exposure) -> Result<()> {
+        let name = install.name.clone();
+        let version = install.version.clone();
+        let dir = self.dirs.install(&name, &version);
         self.check_there(&name, &version).await?;
 
         let Exposure { links, names, .. } = exposure;
@@ -2199,14 +2197,14 @@ impl App {
 
         let exposed_before = self.placed(&name).await?;
         let carried = self
-            .carry_to_installed(&name, &version, &package.keep)
+            .carry_to_installed(&name, &version, &install.keep)
             .await?;
 
         let result = async {
             let placed = self
                 .expose(&name, &ready, exposed_before.paths.clone())
                 .await?;
-            self.db.install(package, placed).await
+            self.db.install(install, placed).await
         }
         .await;
 
@@ -2228,39 +2226,39 @@ impl App {
         Ok(())
     }
 
-    /// Keep an icon that the user has chosen for something in a project.
-    async fn store_icon(&self, project: &str, image: Image) -> Result<()> {
+    /// Keep an icon that the user has chosen for something in a package.
+    async fn store_icon(&self, package: &str, image: Image) -> Result<()> {
         let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
-        let project = project.to_owned();
-        run_blocking(move || assets::store(&*fs, &dirs, &project, &image)).await
+        let package = package.to_owned();
+        run_blocking(move || assets::store(&*fs, &dirs, &package, &image)).await
     }
 
-    /// Remove the icons of a project which no longer are for anything. Whatever
+    /// Remove the icons of a package which no longer are for anything. Whatever
     /// that is because of has already been done, so it does not fail if this
     /// does.
-    async fn clean_icons(&self, project: &str) {
+    async fn clean_icons(&self, package: &str) {
         let result = async {
-            let entrypoints = self.db.entrypoints(project).await?;
+            let entrypoints = self.db.entrypoints(package).await?;
             let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
-            let project = project.to_owned();
-            run_blocking(move || assets::clean(&*fs, &dirs, &project, &entrypoints)).await
+            let package = package.to_owned();
+            run_blocking(move || assets::clean(&*fs, &dirs, &package, &entrypoints)).await
         };
 
         if let Err(e) = result.await {
-            tracing::warn!("could not remove icons of {project} that are no longer used: {e:#}");
+            tracing::warn!("could not remove icons of {package} that are no longer used: {e:#}");
         }
     }
 
     /// Whether the copy of an icon is as it should be.
-    async fn has_icon(&self, project: &str, icon: Icon) -> Result<bool> {
+    async fn has_icon(&self, package: &str, icon: Icon) -> Result<bool> {
         let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
-        let project = project.to_owned();
-        run_blocking(move || Ok(assets::intact(&*fs, &dirs, &project, &icon))).await
+        let package = package.to_owned();
+        run_blocking(move || Ok(assets::intact(&*fs, &dirs, &package, &icon))).await
     }
 
-    /// Make sure that what was unpacked for a package still is there.
+    /// Make sure that what was unpacked for an install still is there.
     async fn check_there(&self, name: &str, version: &str) -> Result<()> {
-        let dir = self.dirs.package(name, version);
+        let dir = self.dirs.install(name, version);
 
         let there = {
             let (fs, dir) = (self.fs.clone(), dir.clone());
@@ -2277,28 +2275,28 @@ impl App {
         Ok(())
     }
 
-    /// Switch to a version which is already installed.
-    async fn switch(&self, package: &Package, force: bool, allow_missing: &[String]) -> Result<()> {
-        let Package { name, version, .. } = package;
+    /// Switch to another install.
+    async fn switch(&self, install: &Install, force: bool, allow_missing: &[String]) -> Result<()> {
+        let Install { name, version, .. } = install;
         self.check_there(name, version).await?;
 
         let entrypoints = self.db.entrypoints(name).await?;
-        let exposure = self.exposure(package, entrypoints).await?;
+        let exposure = self.exposure(install, entrypoints).await?;
         let changes = agreed(name, version, &exposure.missing, allow_missing)?;
 
-        self.change(package, &exposure, changes, None, force)
+        self.change(install, &exposure, changes, None, force)
             .await?;
         forgotten(name, &exposure.missing);
         Ok(())
     }
 
-    /// Determine what a version which is already installed exposes.
-    async fn exposure(&self, package: &Package, entrypoints: Entrypoints) -> Result<Exposure> {
-        let policy = self.db.policy(&package.name).await?;
-        let planned = self.db.links(package.id).await?;
-        let dir = self.dirs.package(&package.name, &package.version);
+    /// Determine what an install exposes.
+    async fn exposure(&self, install: &Install, entrypoints: Entrypoints) -> Result<Exposure> {
+        let policy = self.db.policy(&install.name).await?;
+        let planned = self.db.links(install.id).await?;
+        let dir = self.dirs.install(&install.name, &install.version);
         let (fs, host) = (self.fs.clone(), self.host);
-        let wine_prefix = package.wine_prefix;
+        let wine_prefix = install.wine_prefix;
 
         run_blocking(move || {
             let target = entry::Target {
@@ -2313,12 +2311,12 @@ impl App {
         .await
     }
 
-    /// Expose something from a version which is already installed and make it the
-    /// active one, unless it already is. If what changes has a new icon, that is
+    /// Expose something from an install and make it the active one, unless it
+    /// already is. If what changes has a new icon, that is
     /// `image`.
     async fn change(
         &self,
-        package: &Package,
+        install: &Install,
         exposure: &Exposure,
         changes: Changes,
         image: Option<Image>,
@@ -2326,64 +2324,64 @@ impl App {
     ) -> Result<()> {
         let result = async {
             if let Some(image) = image {
-                self.store_icon(&package.name, image).await?;
+                self.store_icon(&install.name, image).await?;
             }
 
-            self.change_exposed(package, exposure, changes, force).await
+            self.change_exposed(install, exposure, changes, force).await
         }
         .await;
 
         // This is the one from before, or the new one if it did not work out.
-        self.clean_icons(&package.name).await;
+        self.clean_icons(&install.name).await;
         result
     }
 
     async fn change_exposed(
         &self,
-        package: &Package,
+        install: &Install,
         exposure: &Exposure,
         changes: Changes,
         force: bool,
     ) -> Result<()> {
-        let dir = self.dirs.package(&package.name, &package.version);
+        let dir = self.dirs.install(&install.name, &install.version);
 
         let Exposure { links, names, .. } = exposure;
 
         let ready = self
-            .prepare(&package.name, &dir, &dir, links.clone(), names.clone())
+            .prepare(&install.name, &dir, &dir, links.clone(), names.clone())
             .await?;
-        self.check(&package.name, &ready, force).await?;
+        self.check(&install.name, &ready, force).await?;
 
-        let before = self.placed(&package.name).await?;
+        let before = self.placed(&install.name).await?;
         let carried = self
-            .carry_to_installed(&package.name, &package.version, &[])
+            .carry_to_installed(&install.name, &install.version, &[])
             .await?;
 
         let result = async {
             let placed = self
-                .expose(&package.name, &ready, before.paths.clone())
+                .expose(&install.name, &ready, before.paths.clone())
                 .await?;
-            let name = package.name.clone();
-            self.db.activate(name, package.id, placed, changes).await
+            let name = install.name.clone();
+            self.db.activate(name, install.id, placed, changes).await
         }
         .await;
 
         if result.is_err() {
-            if let Err(e) = self.restore(&package.name, &before, &ready).await {
+            if let Err(e) = self.restore(&install.name, &before, &ready).await {
                 tracing::warn!("could not restore what was exposed before: {e:#}");
             }
 
             self.uncarry(carried).await;
         } else if let Some((leaving, carried)) = carried {
-            self.left(leaving, carried, &package.version).await;
+            self.left(leaving, carried, &install.version).await;
         }
 
         result
     }
 
-    /// Find every version of what is installed by `<name>`, for what is not
-    /// about any one of them.
-    async fn project(&self, spec: &str) -> Result<Vec<Package>> {
+    /// Find every install of the package `<name>`, for what is not about any
+    /// one of them.
+    async fn package(&self, spec: &str) -> Result<Vec<Install>> {
         if let (name, Some(_)) = parse_spec(spec)? {
             bail!("this is about every version of {name}, so leave out which one it is");
         }
@@ -2391,37 +2389,37 @@ impl App {
         self.find(spec).await
     }
 
-    /// Find the version that is in use of what is installed by `<name>`.
-    async fn in_use(&self, spec: &str) -> Result<Package> {
-        let packages = self.project(spec).await?;
+    /// Find the install that is in use of the package `<name>`.
+    async fn in_use(&self, spec: &str) -> Result<Install> {
+        let installs = self.package(spec).await?;
 
-        if let Some(package) = packages.iter().find(|p| p.active) {
-            self.check_there(&package.name, &package.version).await?;
-            return Ok(package.clone());
+        if let Some(install) = installs.iter().find(|i| i.active) {
+            self.check_there(&install.name, &install.version).await?;
+            return Ok(install.clone());
         }
 
-        let name = packages.first().map_or(spec, |p| p.name.as_str());
+        let name = installs.first().map_or(spec, |i| i.name.as_str());
 
         bail!(
             "no version of {name} is in use, use one of them first with `stuva use {name}@<version>`: {}",
-            versions_text(&packages)
+            versions_text(&installs)
         )
     }
 
-    /// Change what is exposed by the version in use, because of a change to its
+    /// Change what is exposed by the install in use, because of a change to its
     /// entrypoints.
     ///
     /// This is not the time to give up on any other entrypoint, so what is
     /// missing is only left out for now.
     async fn change_entrypoints(
         &self,
-        package: &Package,
+        install: &Install,
         exposure: &Exposure,
         changes: Changes,
         image: Option<Image>,
         force: bool,
     ) -> Result<()> {
-        self.change(package, exposure, changes, image, force)
+        self.change(install, exposure, changes, image, force)
             .await?;
 
         for Missing { name, reason, .. } in &exposure.missing {
@@ -2431,7 +2429,7 @@ impl App {
         Ok(())
     }
 
-    /// Find a file to run in a package by what the user calls it.
+    /// Find a file to run in an install by what the user calls it.
     async fn runnable(&self, place: &Place<'_>, text: &str) -> Result<(RelativePathBuf, File)> {
         let what = format!("{} {}", place.name, place.version);
 
@@ -2442,7 +2440,7 @@ impl App {
             })?;
 
         let file = match place.contents {
-            Contents::Installed(package) => self.file(package, &path).await?,
+            Contents::Installed(install) => self.file(install, &path).await?,
             Contents::Archive(tree) => File::in_tree(tree, &path),
         };
 
@@ -2464,7 +2462,7 @@ impl App {
         planned: &[Link],
         wanted: Wanted,
     ) -> Result<Named> {
-        let project = place.name;
+        let package = place.name;
         let policy = place.policy;
         let installing = matches!(place.contents, Contents::Archive(..));
         let (path, file) = self.runnable(place, &wanted.path).await?;
@@ -2498,7 +2496,7 @@ impl App {
                 .unwrap_or_default();
 
             bail!(
-                "{name} already is an entrypoint of {project}{runs}, use `stuva entry edit {project} {name}` to change it"
+                "{name} already is an entrypoint of {package}{runs}, use `stuva entry edit {package} {name}` to change it"
             );
         }
 
@@ -2542,8 +2540,8 @@ impl App {
         Ok(())
     }
 
-    async fn file(&self, package: &Package, path: &RelativePath) -> Result<Option<File>> {
-        let dir = self.dirs.package(&package.name, &package.version);
+    async fn file(&self, install: &Install, path: &RelativePath) -> Result<Option<File>> {
+        let dir = self.dirs.install(&install.name, &install.version);
         let (fs, path) = (self.fs.clone(), path.to_owned());
         run_blocking(move || File::on_disk(&*fs, &dir, &path)).await
     }
@@ -2557,18 +2555,18 @@ impl App {
     ) -> Result<()> {
         let _guard = self.commit.lock().await;
 
-        let package = self.in_use(spec).await?;
-        let what = format!("{} {}", package.name, package.version);
+        let install = self.in_use(spec).await?;
+        let what = format!("{} {}", install.name, install.version);
         let task = self.ui.task("Adding", what.as_str());
 
-        let policy = self.db.policy(&package.name).await?;
-        let mut entrypoints = self.db.entrypoints(&package.name).await?;
+        let policy = self.db.policy(&install.name).await?;
+        let mut entrypoints = self.db.entrypoints(&install.name).await?;
 
         let place = Place {
-            name: &package.name,
-            version: &package.version,
+            name: &install.name,
+            version: &install.version,
             policy: &policy,
-            contents: Contents::Installed(&package),
+            contents: Contents::Installed(&install),
         };
 
         let Some(path) = path else {
@@ -2582,7 +2580,7 @@ impl App {
             choices: options.choices,
         };
 
-        let planned = self.db.links(package.id).await?;
+        let planned = self.db.links(install.id).await?;
 
         let (mut entry, ask) = match self
             .name_entrypoint(&place, &entrypoints, &planned, wanted)
@@ -2592,7 +2590,7 @@ impl App {
             Named::Same(name) => {
                 task.done(format!(
                     "{name} already is an entrypoint of {}",
-                    package.name
+                    install.name
                 ));
                 return Ok(());
             }
@@ -2607,7 +2605,7 @@ impl App {
 
         let instead = self
             .db
-            .exposed(package.id)
+            .exposed(install.id)
             .await?
             .iter()
             .any(|placed| placed.link.area == Area::Bin && placed.link.dest == name.as_str());
@@ -2619,12 +2617,12 @@ impl App {
             ..Changes::default()
         };
 
-        let exposure = self.exposure(&package, entrypoints).await?;
-        self.change_entrypoints(&package, &exposure, changes, options.image, options.force)
+        let exposure = self.exposure(&install, entrypoints).await?;
+        self.change_entrypoints(&install, &exposure, changes, options.image, options.force)
             .await?;
 
         let state = self
-            .state(&package, &policy, &exposure, &name, &entry.choices)
+            .state(&install, &policy, &exposure, &name, &entry.choices)
             .await?;
 
         let instead = if instead {
@@ -2646,21 +2644,21 @@ impl App {
     ) -> Result<()> {
         let _guard = self.commit.lock().await;
 
-        let package = self.in_use(spec).await?;
-        let project = &package.name;
-        let what = format!("{project} {}", package.version);
-        let task = self.ui.task("Changing", format!("{name} in {project}"));
+        let install = self.in_use(spec).await?;
+        let package = &install.name;
+        let what = format!("{package} {}", install.version);
+        let task = self.ui.task("Changing", format!("{name} in {package}"));
 
-        let policy = self.db.policy(project).await?;
-        let planned = self.db.links(package.id).await?;
-        let before = self.db.entrypoints(project).await?;
+        let policy = self.db.policy(package).await?;
+        let planned = self.db.links(install.id).await?;
+        let before = self.db.entrypoints(package).await?;
         let mut after = before.clone();
 
         let place = Place {
-            name: project,
-            version: &package.version,
+            name: package,
+            version: &install.version,
             policy: &policy,
-            contents: Contents::Installed(&package),
+            contents: Contents::Installed(&install),
         };
 
         let path = match &options.path {
@@ -2699,7 +2697,7 @@ impl App {
                     {
                         Modified::new(name)
                     }
-                    None => return Err(self.not_an_entrypoint(&package, name).await?),
+                    None => return Err(self.not_an_entrypoint(&install, name).await?),
                 };
 
                 if options.reset {
@@ -2736,7 +2734,7 @@ impl App {
 
         // There is no other copy of an icon, so this is how to get it back.
         let restores_icon = match &options.image {
-            Some(image) => !self.has_icon(project, image.icon).await?,
+            Some(image) => !self.has_icon(package, image.icon).await?,
             None => false,
         };
 
@@ -2752,12 +2750,12 @@ impl App {
                 || is_automatic(&before, &policy, &planned, &target)
             {
                 bail!(
-                    "{target} already is an entrypoint of {project}, use --as with another name or change that one first"
+                    "{target} already is an entrypoint of {package}, use --as with another name or change that one first"
                 );
             }
         }
 
-        let exposure = self.exposure(&package, after).await?;
+        let exposure = self.exposure(&install, after).await?;
 
         if let Some(missing) = exposure.missing.iter().find(|m| m.name == target) {
             let hint = match choices.kind {
@@ -2768,11 +2766,11 @@ impl App {
             bail!("{target} can't be run, since {}; {hint}", missing.reason);
         }
 
-        self.change_entrypoints(&package, &exposure, changes, options.image, options.force)
+        self.change_entrypoints(&install, &exposure, changes, options.image, options.force)
             .await?;
 
         let state = self
-            .state(&package, &policy, &exposure, &target, &choices)
+            .state(&install, &policy, &exposure, &target, &choices)
             .await?;
 
         let renamed = if target == name {
@@ -2803,7 +2801,7 @@ impl App {
     /// might not be as expected.
     async fn state(
         &self,
-        package: &Package,
+        install: &Install,
         policy: &Policy,
         exposure: &Exposure,
         name: &str,
@@ -2818,7 +2816,7 @@ impl App {
         };
 
         if entry::Kind::of(link.kind) == Some(entry::Kind::Script)
-            && let Ok(Some(file)) = self.file(package, &link.source).await
+            && let Ok(Some(file)) = self.file(install, &link.source).await
             && !file.executable
         {
             tracing::warn!(
@@ -2856,10 +2854,10 @@ impl App {
     }
 
     /// Explain that there is nothing by a name to change.
-    async fn not_an_entrypoint(&self, package: &Package, name: &str) -> Result<anyhow::Error> {
+    async fn not_an_entrypoint(&self, install: &Install, name: &str) -> Result<anyhow::Error> {
         let exposed = self
             .db
-            .exposed(package.id)
+            .exposed(install.id)
             .await?
             .into_iter()
             .filter(|placed| placed.link.area == Area::Bin)
@@ -2873,11 +2871,11 @@ impl App {
 
         Ok(anyhow!(
             "{name} is not an entrypoint of {}, which {available}",
-            package.name
+            install.name
         ))
     }
 
-    /// List what looks like programs in a package, to choose from.
+    /// List what looks like programs in an install, to choose from.
     async fn programs(&self, place: &Place<'_>) -> Result<String> {
         const SHOWN: usize = 20;
 
@@ -2894,9 +2892,9 @@ impl App {
                 })
                 .map(|(path, _)| path.to_string())
                 .collect::<Vec<_>>(),
-            Contents::Installed(package) => {
-                let files = self.db.files(package.id).await?;
-                let dir = self.dirs.package(&package.name, &package.version);
+            Contents::Installed(install) => {
+                let files = self.db.files(install.id).await?;
+                let dir = self.dirs.install(&install.name, &install.version);
                 let fs = self.fs.clone();
 
                 run_blocking(move || {
@@ -2940,13 +2938,13 @@ impl App {
     pub async fn remove_entrypoint(&self, spec: &str, name: &str) -> Result<()> {
         let _guard = self.commit.lock().await;
 
-        let package = self.in_use(spec).await?;
-        let project = &package.name;
-        let task = self.ui.task("Removing", format!("{name} from {project}"));
+        let install = self.in_use(spec).await?;
+        let package = &install.name;
+        let task = self.ui.task("Removing", format!("{name} from {package}"));
 
-        let policy = self.db.policy(project).await?;
-        let planned = self.db.links(package.id).await?;
-        let mut entrypoints = self.db.entrypoints(project).await?;
+        let policy = self.db.policy(package).await?;
+        let planned = self.db.links(install.id).await?;
+        let mut entrypoints = self.db.entrypoints(package).await?;
         let mut changes = Changes::default();
 
         if entrypoints.origin(name) == Origin::Explicit {
@@ -2958,7 +2956,7 @@ impl App {
             let automatic = match modified {
                 Some(entry) => entry.automatic.clone(),
                 None if is_automatic(&entrypoints, &policy, &planned, name) => name.to_owned(),
-                None => return Err(self.not_an_entrypoint(&package, name).await?),
+                None => return Err(self.not_an_entrypoint(&install, name).await?),
             };
 
             entrypoints.modified.retain(|e| e.automatic != automatic);
@@ -2967,8 +2965,8 @@ impl App {
             changes.remove = Some(automatic);
         }
 
-        let exposure = self.exposure(&package, entrypoints).await?;
-        self.change_entrypoints(&package, &exposure, changes, None, false)
+        let exposure = self.exposure(&install, entrypoints).await?;
+        self.change_entrypoints(&install, &exposure, changes, None, false)
             .await?;
 
         // What it was used instead of.
@@ -2983,39 +2981,39 @@ impl App {
             })
             .unwrap_or_default();
 
-        task.done(format!("Removed {name} from {project}{instead}"));
+        task.done(format!("Removed {name} from {package}{instead}"));
         Ok(())
     }
 
-    /// List what projects are run by, which is all of them by default.
+    /// List what packages are run by, which is all of them by default.
     pub async fn list_entrypoints(&self, spec: Option<&str>) -> Result<Vec<Listed>> {
-        let packages = match spec {
-            Some(spec) => self.project(spec).await?,
-            None => self.db.packages().await?,
+        let installs = match spec {
+            Some(spec) => self.package(spec).await?,
+            None => self.db.installs().await?,
         };
 
-        let names = packages
+        let names = installs
             .iter()
-            .map(|p| p.name.as_str())
+            .map(|i| i.name.as_str())
             .collect::<BTreeSet<_>>();
 
         let mut out = Vec::new();
 
-        for project in names {
-            let entrypoints = self.db.entrypoints(project).await?;
+        for package in names {
+            let entrypoints = self.db.entrypoints(package).await?;
             let mut planned = Vec::new();
             let mut listed = Vec::<Listed>::new();
 
-            if let Some(package) = packages.iter().find(|p| p.name == project && p.active) {
-                planned = self.db.links(package.id).await?;
+            if let Some(install) = installs.iter().find(|i| i.name == package && i.active) {
+                planned = self.db.links(install.id).await?;
 
-                for Placed { link, .. } in self.db.exposed(package.id).await? {
+                for Placed { link, .. } in self.db.exposed(install.id).await? {
                     if link.area != Area::Bin {
                         continue;
                     }
 
                     listed.push(Listed {
-                        package: project.to_owned(),
+                        package: package.to_owned(),
                         origin: entrypoints.origin(link.dest.as_str()),
                         name: link.dest.into_string(),
                         path: Some(link.source.into_string()),
@@ -3038,7 +3036,7 @@ impl App {
 
                 if let Some((path, choices)) = entrypoints.get(name, &planned) {
                     listed.push(Listed {
-                        package: project.to_owned(),
+                        package: package.to_owned(),
                         name: name.to_owned(),
                         path: path.map(|path| path.to_string()),
                         kind: choices.kind,
@@ -3054,70 +3052,70 @@ impl App {
         Ok(out)
     }
 
-    /// Find what is installed by `<name>[@<version>]`, where the name is that
-    /// of a package or else of the repository that one came from.
-    pub async fn find(&self, spec: &str) -> Result<Vec<Package>> {
+    /// Find the installs that are meant by `<name>[@<version>]`, where the name
+    /// is that of a package or else of the repository that one came from.
+    pub async fn find(&self, spec: &str) -> Result<Vec<Install>> {
         let (name, version) = parse_spec(spec)?;
-        let mut packages = self.db.packages().await?;
-        let name = installed_name(&packages, &name)?.to_owned();
-        packages.retain(|p| p.name == name);
+        let mut installs = self.db.installs().await?;
+        let name = installed_name(&installs, &name)?.to_owned();
+        installs.retain(|i| i.name == name);
 
         if let Some(version) = version {
-            let available = versions_text(&packages);
-            packages.retain(|p| p.version == version);
+            let available = versions_text(&installs);
+            installs.retain(|i| i.version == version);
 
-            if packages.is_empty() {
+            if installs.is_empty() {
                 bail!("{name} {version} is not installed, but {available} is");
             }
         }
 
-        Ok(packages)
+        Ok(installs)
     }
 
-    /// Use another version which is installed.
+    /// Use another install of a package.
     pub async fn activate(
         &self,
         spec: &str,
         force: bool,
         allow_missing: &[String],
-    ) -> Result<Package> {
-        let packages = self.find(spec).await?;
+    ) -> Result<Install> {
+        let installs = self.find(spec).await?;
 
-        let package = match packages.as_slice() {
-            [package] => package,
-            [Package { name, .. }, ..] => bail!(
+        let install = match installs.as_slice() {
+            [install] => install,
+            [Install { name, .. }, ..] => bail!(
                 "use {name}@<version> to tell which version to use out of {}",
-                versions_text(&packages)
+                versions_text(&installs)
             ),
             [] => bail!("{spec} is not installed"),
         };
 
         let _guard = self.commit.lock().await;
-        self.switch(package, force, allow_missing).await?;
-        Ok(package.clone())
+        self.switch(install, force, allow_missing).await?;
+        Ok(install.clone())
     }
 
-    /// Remove versions of one package. Nothing is removed if any of them is
+    /// Remove installs of one package. Nothing is removed if any of them is
     /// refused.
-    pub async fn remove(&self, packages: &[Package], force: bool) -> Vec<Result<()>> {
+    pub async fn remove(&self, installs: &[Install], force: bool) -> Vec<Result<()>> {
         let _guard = self.commit.lock().await;
 
         let mut removable = Vec::new();
         let mut refused = Vec::new();
         let mut errors = Vec::new();
 
-        for package in packages {
-            match self.check_removable(package, packages, force).await {
-                Ok(task) => removable.push((package, task)),
+        for install in installs {
+            match self.check_removable(install, installs, force).await {
+                Ok(task) => removable.push((install, task)),
                 Err(e) => {
-                    refused.push(package.version.as_str());
+                    refused.push(install.version.as_str());
                     errors.push(Err(e));
                 }
             }
         }
 
         if !refused.is_empty() {
-            for (Package { name, version, .. }, _) in removable {
+            for (Install { name, version, .. }, _) in removable {
                 tracing::info!(
                     "{name} {version} was left as it is, since {} can't be removed",
                     refused.join(", ")
@@ -3129,21 +3127,21 @@ impl App {
 
         let mut results = Vec::new();
 
-        for (package, task) in removable {
-            results.push(self.remove_version(package, task).await.map(drop));
+        for (install, task) in removable {
+            results.push(self.remove_install(install, task).await.map(drop));
         }
 
         results
     }
 
-    /// Remove a version without looking at what is in it. Returns how large it
+    /// Remove an install without looking at what is in it. Returns how large it
     /// was.
-    async fn remove_version(&self, package: &Package, task: Task) -> Result<u64> {
-        let Package { name, version, .. } = package;
-        let dir = self.dirs.package(name, version);
+    async fn remove_install(&self, install: &Install, task: Task) -> Result<u64> {
+        let Install { name, version, .. } = install;
+        let dir = self.dirs.install(name, version);
         task.phase("Removing");
 
-        let exposed = self.db.exposed(package.id).await?;
+        let exposed = self.db.exposed(install.id).await?;
         let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
         let (owned, path) = (name.clone(), dir.clone());
 
@@ -3161,18 +3159,18 @@ impl App {
         // What is left behind if this is interrupted is replaced if the same
         // version is installed again.
         self.db
-            .delete_package(name.clone(), version.clone())
+            .delete_install(name.clone(), version.clone())
             .await?;
 
         self.clean_icons(name).await;
 
         let fs = self.fs.clone();
 
-        run_blocking(move || remove_package(&*fs, &dir)).await?;
+        run_blocking(move || remove_unpacked(&*fs, &dir)).await?;
 
         // This also has what its programs have saved, so it comes after
         // everything else that can fail.
-        let prefix = if self.db.versions(name).await?.is_empty() {
+        let prefix = if self.db.installs_of(name).await?.is_empty() {
             let (fs, path) = (self.fs.clone(), self.dirs.prefix(name).dir);
 
             run_blocking(move || remove_prefix(&*fs, &path))
@@ -3187,16 +3185,16 @@ impl App {
         Ok(size)
     }
 
-    /// Make sure that there is nothing in a version that would be lost with it,
-    /// unless forced to. `removing` is every version which is about to be
+    /// Make sure that there is nothing in an install that would be lost with
+    /// it, unless forced to. `removing` is every install which is about to be
     /// removed, including this one.
     async fn check_removable(
         &self,
-        package: &Package,
-        removing: &[Package],
+        install: &Install,
+        removing: &[Install],
         force: bool,
     ) -> Result<Task> {
-        let Package { name, version, .. } = package;
+        let Install { name, version, .. } = install;
         let task = self.ui.task("Checking", format!("{name} {version}"));
 
         if force {
@@ -3204,15 +3202,15 @@ impl App {
         }
 
         let rules = self.db.rules(name).await?;
-        let (files, differences) = self.compare(package, rules, &task).await?;
-        let versions = self.db.versions(name).await?;
-        let active = versions.iter().find(|p| p.active && p.version != *version);
+        let (files, differences) = self.compare(install, rules, &task).await?;
+        let installs = self.db.installs_of(name).await?;
+        let active = installs.iter().find(|i| i.active && i.version != *version);
 
-        // Something which was moved along without getting to remove it from here
-        // is not the only one. If the version in use is being removed as well,
-        // then that is what is refused.
-        let elsewhere = active.map(|active| self.dirs.package(name, &active.version));
-        let (fs, dir) = (self.fs.clone(), self.dirs.package(name, version));
+        // Something which was moved along without getting to remove it from
+        // here is not the only one. If the install in use is being removed as
+        // well, then that is what is refused.
+        let elsewhere = active.map(|active| self.dirs.install(name, &active.version));
+        let (fs, dir) = (self.fs.clone(), self.dirs.install(name, version));
 
         let precious = run_blocking(move || {
             let is_copy = |difference: &Difference| {
@@ -3273,12 +3271,12 @@ impl App {
         }
 
         if !kept.is_empty() {
-            let current = active.map(|p| p.version.as_str());
+            let current = active.map(|i| i.version.as_str());
 
-            let other = versions
+            let other = installs
                 .iter()
-                .filter(|p| !removing.iter().any(|r| r.id == p.id))
-                .max_by_key(|p| p.activated);
+                .filter(|i| !removing.iter().any(|r| r.id == i.id))
+                .max_by_key(|i| i.activated);
 
             list.push_str(&match (current, other) {
                 (Some(current), _) => format!(
@@ -3297,7 +3295,7 @@ impl App {
         );
     }
 
-    /// The prefixes of a project, and whether those of Wine, Proton and its own
+    /// The prefixes of a package, and whether those of Wine, Proton and its own
     /// scripts are there, which they are once they have been used.
     pub async fn prefix(&self, name: &str) -> Result<(Prefix, [bool; 3])> {
         let prefix = self.dirs.prefix(name);
@@ -3311,15 +3309,15 @@ impl App {
         .await
     }
 
-    /// Remove all but the last few versions of packages, followed by the
+    /// Remove all but the last few installs of each package, followed by the
     /// archives which there is no longer any reason to keep.
-    pub async fn prune(&self, packages: Vec<Package>, force: bool) -> Pruned {
+    pub async fn prune(&self, installs: Vec<Install>, force: bool) -> Pruned {
         let mut pruned = Pruned::default();
 
-        for package in superseded(packages, self.config.keep_versions) {
-            match self.remove_old(&package, force).await {
+        for install in superseded(installs, self.config.keep_versions) {
+            match self.remove_old(&install, force).await {
                 Ok(size) => {
-                    pruned.versions += 1;
+                    pruned.installs += 1;
                     pruned.unpacked = pruned.unpacked.saturating_add(size);
                 }
                 Err(e) => pruned.errors.push(e),
@@ -3334,28 +3332,28 @@ impl App {
         pruned
     }
 
-    /// Remove an old version, regardless of if others can be.
-    async fn remove_old(&self, package: &Package, force: bool) -> Result<u64> {
+    /// Remove an old install, regardless of if others can be.
+    async fn remove_old(&self, install: &Install, force: bool) -> Result<u64> {
         let _guard = self.commit.lock().await;
 
         let task = self
-            .check_removable(package, slice::from_ref(package), force)
+            .check_removable(install, slice::from_ref(install), force)
             .await?;
 
-        self.remove_version(package, task).await
+        self.remove_install(install, task).await
     }
 
-    /// Remove old versions of what was just updated. The updates are in place,
+    /// Remove old installs of what was just updated. The updates are in place,
     /// so nothing that goes wrong here makes them fail.
     async fn prune_updated(&self, names: BTreeSet<String>) {
         let mut errors = Vec::new();
 
-        match self.db.packages().await {
-            Ok(mut packages) => {
-                packages.retain(|p| names.contains(&p.name));
-                let pruned = self.prune(packages, false).await;
+        match self.db.installs().await {
+            Ok(mut installs) => {
+                installs.retain(|i| names.contains(&i.name));
+                let pruned = self.prune(installs, false).await;
 
-                if pruned.versions > 0 {
+                if pruned.installs > 0 {
                     tracing::info!("{}", pruned.freed());
                 }
 
@@ -3369,44 +3367,45 @@ impl App {
         }
     }
 
-    /// Find everything that is different in a version.
+    /// Find everything that is different in an install.
     async fn compare(
         &self,
-        package: &Package,
+        install: &Install,
         rules: Rules,
         task: &Task,
     ) -> Result<(Vec<FileRow>, Vec<Difference>)> {
-        let files = self.db.files(package.id).await?;
+        let files = self.db.files(install.id).await?;
         let total = files.iter().map(|f| f.size).sum::<i64>();
         task.bytes("Checking", u64::try_from(total).unwrap_or_default());
-        self.differences(package, rules, true, Some(task)).await
+        self.differences(install, rules, true, Some(task)).await
     }
 
     /// Check if anything has changed since it was installed.
-    pub async fn verify(self: &Arc<Self>, packages: Vec<Package>) -> Result<Vec<Result<Verified>>> {
+    pub async fn verify(self: &Arc<Self>, installs: Vec<Install>) -> Result<Vec<Result<Verified>>> {
         let mut icons = BTreeMap::<String, i64>::new();
 
-        // These are the same for every version, so only one of them has them.
-        for package in &packages {
-            let id = icons.entry(package.name.clone()).or_insert(package.id);
+        // These are the same for every install of a package, so only one of
+        // them has them.
+        for install in &installs {
+            let id = icons.entry(install.name.clone()).or_insert(install.id);
 
-            if package.active {
-                *id = package.id;
+            if install.active {
+                *id = install.id;
             }
         }
 
-        let packages = packages
+        let installs = installs
             .into_iter()
-            .map(|package| (icons.get(&package.name) == Some(&package.id), package))
+            .map(|install| (icons.get(&install.name) == Some(&install.id), install))
             .collect();
 
-        self.parallel(packages, |app, (has_icons, package)| async move {
+        self.parallel(installs, |app, (has_icons, install)| async move {
             let task = app
                 .ui
-                .task("Checking", format!("{} {}", package.name, package.version));
+                .task("Checking", format!("{} {}", install.name, install.version));
 
-            let rules = app.db.rules(&package.name).await?;
-            let (files, differences) = app.compare(&package, rules, &task).await?;
+            let rules = app.db.rules(&install.name).await?;
+            let (files, differences) = app.compare(&install, rules, &task).await?;
             let [kept, ignored, _] = grouped(&differences, &files);
 
             let changes = differences
@@ -3415,18 +3414,18 @@ impl App {
                 .map(|d| (d.path, d.change))
                 .collect();
 
-            let dir = app.dirs.package(&package.name, &package.version);
+            let dir = app.dirs.install(&install.name, &install.version);
 
-            let exposed = app.db.exposed(package.id).await?;
+            let exposed = app.db.exposed(install.id).await?;
             let (fs, dirs) = (app.fs.clone(), app.dirs.clone());
 
             let entrypoints = if has_icons {
-                app.db.entrypoints(&package.name).await?
+                app.db.entrypoints(&install.name).await?
             } else {
                 Entrypoints::default()
             };
 
-            let name = package.name.clone();
+            let name = install.name.clone();
 
             let links = run_blocking(move || {
                 let mut changed = exposed
@@ -3451,7 +3450,7 @@ impl App {
             .await?;
 
             Ok(Verified {
-                package,
+                install,
                 changes,
                 kept,
                 ignored,
@@ -3461,66 +3460,66 @@ impl App {
         .await
     }
 
-    /// Look for newer versions of what is installed. Projects which are not
+    /// Look for newer versions of what is installed. Packages which are not
     /// from GitHub are skipped.
     pub async fn outdated(
         self: &Arc<Self>,
-        packages: Vec<Package>,
+        installs: Vec<Install>,
         prereleases: bool,
     ) -> Result<Vec<Result<Update>>> {
-        let mut newest = BTreeMap::<String, Package>::new();
+        let mut newest = BTreeMap::<String, Install>::new();
 
-        for package in packages {
-            let newer = newest.get(&package.name).is_none_or(|other| {
-                version::compare(&package.version, &other.version)
+        for install in installs {
+            let newer = newest.get(&install.name).is_none_or(|other| {
+                version::compare(&install.version, &other.version)
                     // There is no telling, so go by what was installed last.
                     .is_none_or(|ordering| ordering.is_gt())
             });
 
             if newer {
-                newest.insert(package.name.clone(), package);
+                newest.insert(install.name.clone(), install);
             }
         }
 
         let results = self
-            .parallel(newest.into_values().collect(), |app, package| async move {
-                let task = app.ui.task("Looking up", package.name.as_str());
-                let result = app.outdated_one(&package, prereleases).await;
+            .parallel(newest.into_values().collect(), |app, install| async move {
+                let task = app.ui.task("Looking up", install.name.as_str());
+                let result = app.outdated_one(&install, prereleases).await;
                 drop(task);
-                result.with_context(|| format!("could not look for updates to {}", package.name))
+                result.with_context(|| format!("could not look for updates to {}", install.name))
             })
             .await?;
 
         Ok(results.into_iter().filter_map(Result::transpose).collect())
     }
 
-    async fn outdated_one(&self, package: &Package, prereleases: bool) -> Result<Option<Update>> {
-        let (Some(repo), Some(tag)) = (&package.repo, &package.tag) else {
-            tracing::debug!("{} is not from GitHub", package.name);
+    async fn outdated_one(&self, install: &Install, prereleases: bool) -> Result<Option<Update>> {
+        let (Some(repo), Some(tag)) = (&install.repo, &install.tag) else {
+            tracing::debug!("{} is not from GitHub", install.name);
             return Ok(None);
         };
 
         if !Tag::parse(tag).versioned {
             tracing::info!(
                 "can't tell if there is anything newer than {} {}, since it is not a version",
-                package.name,
-                package.version
+                install.name,
+                install.version
             );
             return Ok(None);
         }
 
         let releases = self.github.releases(repo).await?;
 
-        let policy = self.db.policy(&package.name).await?;
+        let policy = self.db.policy(&install.name).await?;
         let target = self.target(policy.platform);
         let mut unfit = None;
 
         let options = Options {
-            previous: Some(package.clone()),
+            previous: Some(install.clone()),
             ..Options::default()
         };
 
-        for release in github::newer(&releases, tag, &package.version, prereleases) {
+        for release in github::newer(&releases, tag, &install.version, prereleases) {
             let what = format!("{} of {repo}", release.tag_name);
             let (fits, chosen) = self.fits(release, &target, policy.recipe.as_ref()).await?;
 
@@ -3557,7 +3556,7 @@ impl App {
             }
 
             return Ok(Some(Update {
-                package: package.clone(),
+                install: install.clone(),
                 version: Tag::parse(&release.tag_name).version,
                 release: release.clone(),
             }));
@@ -3578,24 +3577,24 @@ impl App {
     ) -> Result<Vec<Result<()>>> {
         let names = updates
             .iter()
-            .map(|update| update.package.name.clone())
+            .map(|update| update.install.name.clone())
             .collect::<Vec<_>>();
 
         let results = self
             .parallel(updates, |app, update| {
                 let options = Options {
-                    previous: Some(update.package.clone()),
+                    previous: Some(update.install.clone()),
                     allow_missing: allow_missing.to_vec(),
                     ..Options::default()
                 };
 
                 async move {
-                    let name = update.package.name.clone();
+                    let name = update.install.name.clone();
                     let task = app.ui.task("Resolving", name.as_str());
 
                     let result = async {
-                        let policy = app.db.policy(&update.package.name).await?;
-                        let repo = update.package.repo.clone().unwrap_or_default();
+                        let policy = app.db.policy(&update.install.name).await?;
+                        let repo = update.install.repo.clone().unwrap_or_default();
                         let resolved = app
                             .resolve_release(
                                 repo,
@@ -3660,7 +3659,7 @@ fn fate(fs: &dyn Filesystem, path: &Path) -> &'static str {
     }
 }
 
-/// Put back versions which were being replaced when stuva was interrupted, if
+/// Put back installs which were being replaced when stuva was interrupted, if
 /// there is nothing instead of them. What is kept is in there.
 fn recover(fs: &dyn Filesystem, staging: &Path) -> Result<()> {
     let entries = |dir: &Path| {
@@ -3681,8 +3680,8 @@ fn recover(fs: &dyn Filesystem, staging: &Path) -> Result<()> {
         }
 
         for package in entries(&replaced.path)? {
-            for version in entries(&package.path)? {
-                let path = version.path.strip_prefix(&replaced.path)?;
+            for install in entries(&package.path)? {
+                let path = install.path.strip_prefix(&replaced.path)?;
                 let path = packages.join(path);
 
                 if optional(fs.metadata(&path))
@@ -3697,7 +3696,7 @@ fn recover(fs: &dyn Filesystem, staging: &Path) -> Result<()> {
                         .with_context(|| format!("creating {}", parent.display()))?;
                 }
 
-                fs.rename(&version.path, &path)
+                fs.rename(&install.path, &path)
                     .with_context(|| format!("putting back {}", path.display()))?;
             }
         }
@@ -3772,7 +3771,7 @@ fn check_name(name: &str, option: &str) -> Result<()> {
     Ok(())
 }
 
-/// Whether a name is that of something which a version exposes on its own, and
+/// Whether a name is that of something which an install exposes on its own, and
 /// that the user has not decided anything about.
 fn is_automatic(entrypoints: &Entrypoints, policy: &Policy, planned: &[Link], name: &str) -> bool {
     !policy.stow
@@ -3819,7 +3818,7 @@ fn agreed(name: &str, version: &str, missing: &[Missing], allowed: &[String]) ->
 }
 
 /// Tell about what was decided on that is gone.
-fn forgotten(project: &str, missing: &[Missing]) {
+fn forgotten(package: &str, missing: &[Missing]) {
     for Missing {
         name,
         automatic,
@@ -3828,9 +3827,9 @@ fn forgotten(project: &str, missing: &[Missing]) {
     {
         match automatic {
             Some(..) => {
-                tracing::info!("{project}: the changes to {name} are gone, since {reason}");
+                tracing::info!("{package}: the changes to {name} are gone, since {reason}");
             }
-            None => tracing::info!("{project}: the entrypoint {name} is gone, since {reason}"),
+            None => tracing::info!("{package}: the entrypoint {name} is gone, since {reason}"),
         }
     }
 }
@@ -3872,7 +3871,7 @@ fn swap(fs: &dyn Filesystem, new: &Path, to: &Path, aside: &Path) -> Result<bool
             Ok(replaced)
         });
 
-    // Only succeeds if there are no other versions.
+    // Only succeeds if there are no other installs.
     if result.is_err()
         && let Some(parent) = to.parent()
     {
@@ -3914,27 +3913,27 @@ fn dir_size(fs: &dyn Filesystem, path: &Path) -> Result<u64> {
     Ok(size)
 }
 
-/// Find the versions which are not among the last `keep` of their package to
+/// Find the installs which are not among the last `keep` of their package to
 /// have been used. The active one always is.
-fn superseded(mut packages: Vec<Package>, keep: NonZeroUsize) -> Vec<Package> {
+fn superseded(mut installs: Vec<Install>, keep: NonZeroUsize) -> Vec<Install> {
     let mut seen = HashMap::<String, usize>::new();
-    packages.sort_by_key(|p| Reverse((p.active, p.activated)));
+    installs.sort_by_key(|i| Reverse((i.active, i.activated)));
 
-    packages.retain(|p| {
-        let seen = seen.entry(p.name.clone()).or_default();
+    installs.retain(|i| {
+        let seen = seen.entry(i.name.clone()).or_default();
         *seen += 1;
         *seen > keep.get()
     });
 
-    packages.sort_by(|a, b| (&a.name, a.activated).cmp(&(&b.name, b.activated)));
-    packages
+    installs.sort_by(|a, b| (&a.name, a.activated).cmp(&(&b.name, b.activated)));
+    installs
 }
 
-/// Remove the directory of a package.
-fn remove_package(fs: &dyn Filesystem, dir: &Path) -> Result<()> {
+/// Remove the directory of an install.
+fn remove_unpacked(fs: &dyn Filesystem, dir: &Path) -> Result<()> {
     remove_dir(fs, dir)?;
 
-    // Only succeeds if there are no other versions.
+    // Only succeeds if there are no other installs.
     if let Some(parent) = dir.parent() {
         _ = fs.remove_dir(parent);
     }
@@ -3942,7 +3941,7 @@ fn remove_package(fs: &dyn Filesystem, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Remove the Wine prefixes of a project, if there are any. Returns a
+/// Remove the Wine prefixes of a package, if there are any. Returns a
 /// description of what was removed.
 ///
 /// These have links to the rest of the system in them, none of which are
@@ -3993,20 +3992,20 @@ pub fn parse_spec(spec: &str) -> Result<(String, Option<String>)> {
 
 /// Find the name of the package that is meant by `name`. Its own name goes
 /// before that of the repository it came from.
-fn installed_name<'a>(packages: &'a [Package], name: &str) -> Result<&'a str> {
-    if let Some(package) = packages.iter().find(|p| p.name == name) {
-        return Ok(&package.name);
+fn installed_name<'a>(installs: &'a [Install], name: &str) -> Result<&'a str> {
+    if let Some(install) = installs.iter().find(|i| i.name == name) {
+        return Ok(&install.name);
     }
 
-    let names = packages
+    let names = installs
         .iter()
-        .filter(|p| {
-            p.repo
+        .filter(|i| {
+            i.repo
                 .as_deref()
                 .and_then(|repo| repo.split_once('/'))
                 .is_some_and(|(_, repo)| repo.eq_ignore_ascii_case(name))
         })
-        .map(|p| p.name.as_str())
+        .map(|i| i.name.as_str())
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
@@ -4021,10 +4020,10 @@ fn installed_name<'a>(packages: &'a [Package], name: &str) -> Result<&'a str> {
     }
 }
 
-fn versions_text(packages: &[Package]) -> String {
-    packages
+fn versions_text(installs: &[Install]) -> String {
+    installs
         .iter()
-        .map(|p| p.version.as_str())
+        .map(|i| i.version.as_str())
         .collect::<Vec<_>>()
         .join(", ")
 }

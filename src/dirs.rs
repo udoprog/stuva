@@ -50,11 +50,11 @@ pub struct Dirs {
     pub recipes: PathBuf,
 }
 
-/// Where the programs for Windows of a project keep their files.
+/// Where the programs for Windows of a package keep their files.
 ///
 /// Wine and Proton have one each, since what runs a program can change from one
 /// time to the next, and they set up and upgrade theirs differently. Scripts of
-/// the project itself have another one, since they pick what to use on their
+/// the package itself have another one, since they pick what to use on their
 /// own.
 #[derive(Debug, Clone)]
 pub struct Prefix {
@@ -157,12 +157,12 @@ impl Dirs {
         }
     }
 
-    /// The directory a package is unpacked in.
-    pub fn package(&self, name: &str, version: &str) -> PathBuf {
+    /// The directory an install is unpacked in.
+    pub fn install(&self, name: &str, version: &str) -> PathBuf {
         self.packages.join(name).join(version)
     }
 
-    /// The prefixes of a project, which all of its versions share.
+    /// The prefixes of a package, which all of its installs share.
     pub fn prefix(&self, name: &str) -> Prefix {
         let dir = self.prefixes.join(name);
 

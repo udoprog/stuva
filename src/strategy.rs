@@ -48,7 +48,7 @@ pub struct Context<'a> {
     pub tree: &'a Tree,
     /// The platform to install it for.
     pub host: &'a Host,
-    /// The name of the project.
+    /// The name of the package.
     pub name: &'a str,
     /// The recipe to use, which goes before the strategies.
     pub recipe: Option<&'a Recipe>,
@@ -72,7 +72,7 @@ pub enum LinkKind {
     /// relative to `$0`, which would be wrong through a symbolic link.
     Wrapper,
     /// The same, for a script which runs something through Wine by itself. It
-    /// is told to use the prefix of the project.
+    /// is told to use the prefix of the package.
     WineWrapper,
     /// A script which runs a program for Windows through Wine.
     Wine,
@@ -114,7 +114,7 @@ pub struct Link {
     pub area: Area,
     /// Where it is exposed, relative to the area.
     pub dest: RelativePathBuf,
-    /// What is exposed, relative to the root of the package.
+    /// What is exposed, relative to the root of the install.
     pub source: RelativePathBuf,
     pub kind: LinkKind,
 }
@@ -239,7 +239,7 @@ impl Context<'_> {
         }
     }
 
-    /// Expose a program under its own name, or that of the project if it is
+    /// Expose a program under its own name, or that of the package if it is
     /// named after the platform it is for, like `yq_linux_amd64`.
     fn expose(&self, plan: &mut Plan, path: &RelativePath, runnable: Runnable) {
         let Some(file_name) = path.file_name() else {

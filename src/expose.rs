@@ -84,7 +84,7 @@ impl Ready {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Occupant {
     Nothing,
-    /// Something which stuva has put there for the same project.
+    /// Something which stuva has put there for the same package.
     Ours,
     Directory,
     Other,
@@ -95,7 +95,7 @@ struct Icons<'a> {
     fs: &'a dyn Filesystem,
     dirs: &'a Dirs,
     name: &'a str,
-    /// Where the package is at the moment.
+    /// Where the install is at the moment.
     dir: &'a Path,
     names: &'a Names,
     /// Where those that the user has chosen are, by what they are for. `None`
@@ -181,8 +181,8 @@ impl<'a> Icons<'a> {
     }
 }
 
-/// Determine where links go and what they contain. `dir` is where the package
-/// is at the moment, and `package` where it is going to be.
+/// Determine where links go and what they contain. `dir` is where the install
+/// is at the moment, and `install` where it is going to be.
 ///
 /// Which icons there are follows from what is in the menu, so those in `links`
 /// are not used.
@@ -191,7 +191,7 @@ pub fn prepare(
     dirs: &Dirs,
     name: &str,
     dir: &Path,
-    package: &Path,
+    install: &Path,
     links: &[Link],
     names: &Names,
 ) -> Result<Vec<Ready>> {
@@ -230,7 +230,7 @@ pub fn prepare(
     };
 
     for link in links {
-        let source = link.source.to_path(package);
+        let source = link.source.to_path(install);
 
         let content = match link.kind {
             LinkKind::Symlink => Content::Symlink(source),
@@ -361,7 +361,7 @@ pub fn current(fs: &dyn Filesystem, placed: Placed) -> Result<Option<Ready>> {
     }))
 }
 
-/// Determine what is at `path`, and if it was put there for the project `name`.
+/// Determine what is at `path`, and if it was put there for the package `name`.
 pub fn occupant(fs: &dyn Filesystem, dirs: &Dirs, name: &str, path: &Path) -> Result<Occupant> {
     let context = || format!("reading {}", path.display());
 
@@ -455,7 +455,7 @@ pub fn remove(fs: &dyn Filesystem, dirs: &Dirs, name: &str, path: &Path) -> Resu
 }
 
 /// Test if something is still exposed the way it was.
-pub fn intact(fs: &dyn Filesystem, package: &Path, placed: &Placed) -> bool {
+pub fn intact(fs: &dyn Filesystem, install: &Path, placed: &Placed) -> bool {
     let path = Path::new(&placed.path);
 
     match placed.checksum {
@@ -465,7 +465,7 @@ pub fn intact(fs: &dyn Filesystem, package: &Path, placed: &Placed) -> bool {
         }
         None => fs
             .read_link(path)
-            .is_ok_and(|target| target == placed.link.source.to_path(package)),
+            .is_ok_and(|target| target == placed.link.source.to_path(install)),
     }
 }
 

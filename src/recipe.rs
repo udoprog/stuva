@@ -107,7 +107,7 @@ pub struct Recipe {
     /// The platform that what it exposes runs on, if it does not run on any.
     platform: Option<Platform>,
     /// Whether the scripts it exposes run something through Wine, and are to
-    /// use the prefix of the project for it.
+    /// use the prefix of the package for it.
     pub wine_prefix: bool,
     /// Paths and patterns of what programs save next to themselves.
     pub keep: Vec<String>,

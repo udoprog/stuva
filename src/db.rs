@@ -76,28 +76,28 @@ pub type Sha256 = [u8; 32];
 /// The checksum of an installed file.
 pub type Checksum = [u8; 16];
 
-/// A version of a project which is unpacked.
+/// A package at one version, which is unpacked.
 #[derive(Debug, Clone)]
-pub struct Package {
+pub struct Install {
     pub id: i64,
     pub name: String,
     pub version: String,
     pub active: bool,
-    /// Higher for versions which were made the active one later.
+    /// Higher for installs which were made the active one later.
     pub activated: i64,
     pub url: String,
     pub sha256: Sha256,
     pub repo: Option<String>,
     pub tag: Option<String>,
     pub asset: Option<String>,
-    /// Whether its scripts are to use the Wine prefix of the project.
+    /// Whether its scripts are to use the Wine prefix of the package.
     pub wine_prefix: bool,
     /// When the last of its files was unpacked, which is not known for what an
     /// earlier version of stuva has installed.
     pub unpacked_at: Option<i64>,
 }
 
-/// What has been decided about how to install a project.
+/// What has been decided about how to install a package.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Policy {
     /// The platform to install it for, unless it is the one stuva runs on.
@@ -112,7 +112,7 @@ pub struct Policy {
 }
 
 #[derive(Debug, Clone, Row)]
-struct PackageRow {
+struct InstallRow {
     id: i64,
     name: String,
     version: String,
@@ -171,7 +171,7 @@ pub struct Placed {
     pub checksum: Option<Checksum>,
 }
 
-/// What changes about the entrypoints of a project along with what it exposes.
+/// What changes about the entrypoints of a package along with what it exposes.
 #[derive(Debug, Default)]
 pub struct Changes {
     /// The names of explicit entrypoints to forget about.
@@ -203,8 +203,8 @@ pub struct ArchiveRow {
     pub last_modified: Option<String>,
 }
 
-/// A package to add to the database.
-pub struct NewPackage {
+/// An install to add to the database.
+pub struct NewInstall {
     pub name: String,
     pub version: String,
     pub strategy: &'static str,
@@ -216,7 +216,7 @@ pub struct NewPackage {
     pub policy: Policy,
     /// What the user has been told by the recipe.
     pub advice: String,
-    /// Whether its scripts are to use the Wine prefix of the project.
+    /// Whether its scripts are to use the Wine prefix of the package.
     pub wine_prefix: bool,
     /// What the recipe keeps of what is added or changed.
     pub keep: Vec<String>,
@@ -231,7 +231,7 @@ pub struct NewPackage {
 #[sql(read_only)]
 struct Read {
     #[sql = "SELECT p.id, p.name, p.version, p.active, p.activated, p.url, p.sha256, (SELECT json_group_object(c.key, json(c.value)) FROM package_config AS c WHERE c.package_id = p.id) FROM packages AS p ORDER BY p.name, p.id"]
-    packages: TypedStatement<(), PackageRow>,
+    installs: TypedStatement<(), InstallRow>,
     #[sql = "SELECT path, size, executable, checksum, target FROM files WHERE package_id = ? ORDER BY path"]
     files: TypedStatement<(i64,), FileRow>,
     #[sql = "SELECT area, dest, source, kind FROM links WHERE package_id = ? ORDER BY area, dest"]
@@ -239,7 +239,7 @@ struct Read {
     #[sql = "SELECT area, dest, source, kind, path, checksum FROM exposed WHERE package_id = ? ORDER BY area, dest"]
     exposed: TypedStatement<(i64,), ExposedRow>,
     #[sql = "SELECT json_group_object(key, json(value)) FROM project_config WHERE project = ?"]
-    project: TypedStatement<(String,), (String,)>,
+    package: TypedStatement<(String,), (String,)>,
     #[sql = "SELECT e.explicit, e.name, e.path, (SELECT json_group_object(c.key, json(c.value)) FROM entrypoint_config AS c WHERE c.entrypoint_id = e.id) FROM entrypoints AS e WHERE e.project = ? ORDER BY e.name"]
     entrypoints: TypedStatement<(String,), EntrypointRow>,
     #[sql = "SELECT p.name, p.version FROM exposed AS e JOIN packages AS p ON p.id = e.package_id WHERE e.path = ?"]
@@ -256,19 +256,19 @@ struct Read {
 #[allow(clippy::type_complexity)]
 struct Write {
     #[sql = "INSERT OR IGNORE INTO projects (name) VALUES (?)"]
-    insert_project: TypedStatement<(String,), ()>,
+    insert_package: TypedStatement<(String,), ()>,
     #[sql = "DELETE FROM projects WHERE name NOT IN (SELECT name FROM packages)"]
-    delete_projects: TypedStatement<(), ()>,
+    delete_packages: TypedStatement<(), ()>,
     #[sql = "INSERT OR REPLACE INTO project_config (project, key, value) VALUES (?, ?, ?)"]
-    put_project_config: TypedStatement<(String, String, String), ()>,
+    put_package_config: TypedStatement<(String, String, String), ()>,
     #[sql = "DELETE FROM project_config WHERE project = ? AND key = ?"]
-    delete_project_config: TypedStatement<(String, String), ()>,
+    delete_package_config: TypedStatement<(String, String), ()>,
     #[sql = "INSERT INTO packages (name, version, url, sha256, installed_at) VALUES (?, ?, ?, ?, unixepoch()) RETURNING id"]
-    insert_package: TypedStatement<(String, String, String, Sha256), (i64,)>,
+    insert_install: TypedStatement<(String, String, String, Sha256), (i64,)>,
     #[sql = "DELETE FROM packages WHERE name = ? AND version = ?"]
-    delete_package: TypedStatement<(String, String), ()>,
+    delete_install: TypedStatement<(String, String), ()>,
     #[sql = "INSERT INTO package_config (package_id, key, value) VALUES (?, ?, ?)"]
-    insert_package_config: TypedStatement<(i64, String, String), ()>,
+    insert_install_config: TypedStatement<(i64, String, String), ()>,
     #[sql = "INSERT INTO entrypoints (project, explicit, name, path) VALUES (?, ?, ?, ?) ON CONFLICT (project, explicit, name) DO UPDATE SET path = excluded.path RETURNING id"]
     put_entrypoint: TypedStatement<(String, bool, String, Option<String>), (i64,)>,
     #[sql = "UPDATE entrypoints SET name = ? WHERE project = ? AND explicit = 1 AND name = ?"]
@@ -286,7 +286,7 @@ struct Write {
     #[sql = "INSERT INTO links (package_id, area, dest, source, kind) VALUES (?, ?, ?, ?, ?)"]
     insert_link: TypedStatement<(i64, String, String, String, String), ()>,
     #[sql = "INSERT INTO installations (name, version, url, installed_at) VALUES (?, ?, ?, unixepoch())"]
-    insert_installation: TypedStatement<(String, String, String), ()>,
+    insert_history: TypedStatement<(String, String, String), ()>,
     #[sql = "DELETE FROM exposed WHERE package_id IN (SELECT id FROM packages WHERE name = ?)"]
     unplace: TypedStatement<(String,), ()>,
     #[sql = "UPDATE packages SET active = 0 WHERE name = ?"]
@@ -402,7 +402,7 @@ impl Write {
     /// Add or replace what is known about an entrypoint.
     fn configure_entrypoint(
         &mut self,
-        project: &str,
+        package: &str,
         explicit: bool,
         name: &str,
         path: Option<&str>,
@@ -410,7 +410,7 @@ impl Write {
     ) -> Result<(), Error> {
         let (id,) = self
             .put_entrypoint
-            .bind((project, explicit, name, path))?
+            .bind((package, explicit, name, path))?
             .next()
             .transpose()?
             .ok_or_else(|| Error::custom("no id for the entrypoint"))?;
@@ -425,18 +425,18 @@ impl Write {
         Ok(())
     }
 
-    /// Add or replace what has been decided about a project.
-    fn configure_project(
+    /// Add or replace what has been decided about a package.
+    fn configure_package(
         &mut self,
-        project: &str,
+        package: &str,
         settings: impl IntoIterator<Item = Setting>,
     ) -> Result<(), Error> {
-        self.insert_project.execute((project,))?;
+        self.insert_package.execute((package,))?;
 
         for Setting { key, value } in settings {
             match value {
-                Some(value) => self.put_project_config.execute((project, key, value))?,
-                None => self.delete_project_config.execute((project, key))?,
+                Some(value) => self.put_package_config.execute((package, key, value))?,
+                None => self.delete_package_config.execute((package, key))?,
             };
         }
 
@@ -540,9 +540,9 @@ impl Db {
 
     /// Everything which is installed, ordered by name and then by when they
     /// were.
-    pub(crate) async fn packages(&self) -> Result<Vec<Package>> {
+    pub(crate) async fn installs(&self) -> Result<Vec<Install>> {
         let rows = self
-            .read(|r| r.packages.query()?.collect::<Result<Vec<_>, _>>())
+            .read(|r| r.installs.query()?.collect::<Result<Vec<_>, _>>())
             .await?;
 
         rows.into_iter()
@@ -550,7 +550,7 @@ impl Db {
                 let owner = format!("{} {}", row.name, row.version);
                 let config = Config::parse(&owner, &row.config)?;
 
-                Ok(Package {
+                Ok(Install {
                     id: row.id,
                     name: row.name,
                     version: row.version,
@@ -568,19 +568,19 @@ impl Db {
             .collect()
     }
 
-    /// Every version of a project which is installed.
-    pub(crate) async fn versions(&self, name: &str) -> Result<Vec<Package>> {
-        let mut packages = self.packages().await?;
-        packages.retain(|p| p.name == name);
-        Ok(packages)
+    /// Every install of a package.
+    pub(crate) async fn installs_of(&self, name: &str) -> Result<Vec<Install>> {
+        let mut installs = self.installs().await?;
+        installs.retain(|i| i.name == name);
+        Ok(installs)
     }
 
-    /// What was unpacked for a package.
+    /// What was unpacked for an install.
     pub(crate) async fn files(&self, id: i64) -> Result<Vec<FileRow>> {
         self.read(move |r| r.files.bind((id,))?.collect()).await
     }
 
-    /// What was planned for a package to expose, which is not necessarily what
+    /// What was planned for an install to expose, which is not necessarily what
     /// it does.
     pub(crate) async fn links(&self, id: i64) -> Result<Vec<Link>> {
         let rows = self
@@ -592,7 +592,7 @@ impl Db {
             .collect()
     }
 
-    /// What is exposed by a package, which is nothing unless it is active.
+    /// What is exposed by an install, which is nothing unless it is active.
     pub(crate) async fn exposed(&self, id: i64) -> Result<Vec<Placed>> {
         let rows = self
             .read(move |r| r.exposed.bind((id,))?.collect::<Result<Vec<_>, _>>())
@@ -609,7 +609,7 @@ impl Db {
             .collect()
     }
 
-    /// What has been decided about the entrypoints of a project.
+    /// What has been decided about the entrypoints of a package.
     pub(crate) async fn entrypoints(&self, name: &str) -> Result<Entrypoints> {
         let key = name.to_owned();
 
@@ -658,21 +658,21 @@ impl Db {
         Ok(out)
     }
 
-    /// Everything that is stored about a project.
-    async fn project(&self, name: &str) -> Result<Config> {
+    /// Everything that is stored about a package.
+    async fn package(&self, name: &str) -> Result<Config> {
         let key = name.to_owned();
 
         let (config,) = self
-            .read(move |r| r.project.bind((key,))?.next().transpose())
+            .read(move |r| r.package.bind((key,))?.next().transpose())
             .await?
             .with_context(|| format!("reading what has been decided about {name}"))?;
 
         Config::parse(name, &config)
     }
 
-    /// What has been decided about a project.
+    /// What has been decided about a package.
     pub(crate) async fn policy(&self, name: &str) -> Result<Policy> {
-        let config = self.project(name).await?;
+        let config = self.package(name).await?;
 
         Ok(Policy {
             platform: config.get(config::PLATFORM)?,
@@ -682,15 +682,15 @@ impl Db {
         })
     }
 
-    /// What the user has last been told by the recipe of a project.
+    /// What the user has last been told by the recipe of a package.
     pub(crate) async fn advice(&self, name: &str) -> Result<String> {
-        let config = self.project(name).await?;
+        let config = self.package(name).await?;
         Ok(config.get(config::ADVICE)?.unwrap_or_default())
     }
 
-    /// What has been decided about what is added or changed in a project.
+    /// What has been decided about what is added or changed in a package.
     pub(crate) async fn rules(&self, name: &str) -> Result<Rules> {
-        let config = self.project(name).await?;
+        let config = self.package(name).await?;
 
         Ok(Rules {
             keep: config.get(config::KEEP)?.unwrap_or_default(),
@@ -700,10 +700,10 @@ impl Db {
     }
 
     /// Replace what the user has decided about what is added or changed in a
-    /// project.
+    /// package.
     pub(crate) async fn decide(&self, name: String, rules: Rules) -> Result<()> {
         self.write(move |w| {
-            w.configure_project(
+            w.configure_package(
                 &name,
                 [
                     config::KEEP.list(&rules.keep),
@@ -714,60 +714,60 @@ impl Db {
         .await
     }
 
-    /// The name and version of the package which exposes something at `path`.
+    /// The name and version of the install which exposes something at `path`.
     pub(crate) async fn owner(&self, path: String) -> Result<Option<(String, String)>> {
         self.read(move |r| r.owner.bind((path,))?.next().transpose())
             .await
     }
 
-    /// Add a package which exposes what it does at the given paths, replacing
-    /// the same version of it, and make it the active one of its project.
-    pub(crate) async fn install(&self, package: NewPackage, placed: Vec<Placed>) -> Result<i64> {
+    /// Add an install which exposes what it does at the given paths, replacing
+    /// that of the same version, and make it the active one of its package.
+    pub(crate) async fn install(&self, install: NewInstall, placed: Vec<Placed>) -> Result<i64> {
         self.write(move |w| {
-            let p = &package;
+            let i = &install;
 
             let Policy {
                 platform,
                 desktop,
                 recipe,
                 stow,
-            } = &p.policy;
+            } = &i.policy;
 
-            w.configure_project(
-                &p.name,
+            w.configure_package(
+                &i.name,
                 [
                     config::PLATFORM.set(platform.as_ref()),
                     config::DESKTOP.set(desktop.as_ref()),
                     config::RECIPE.set(recipe.as_ref()),
                     config::STOW.flag(*stow),
-                    config::ADVICE.set(Some(&p.advice).filter(|advice| !advice.is_empty())),
-                    config::RECIPE_KEEP.list(&p.keep),
+                    config::ADVICE.set(Some(&i.advice).filter(|advice| !advice.is_empty())),
+                    config::RECIPE_KEEP.list(&i.keep),
                 ],
             )?;
 
-            w.delete_package.execute((&p.name, &p.version))?;
+            w.delete_install.execute((&i.name, &i.version))?;
 
             let (id,) = w
-                .insert_package
-                .bind((&p.name, &p.version, &p.url, &p.sha256))?
+                .insert_install
+                .bind((&i.name, &i.version, &i.url, &i.sha256))?
                 .next()
                 .transpose()?
                 .ok_or_else(|| Error::custom("no id for the inserted package"))?;
 
             for Setting { key, value } in [
-                config::STRATEGY.set(Some(&p.strategy.to_owned())),
-                config::REPO.set(p.repo.as_ref()),
-                config::TAG.set(p.tag.as_ref()),
-                config::ASSET.set(p.asset.as_ref()),
-                config::WINE_PREFIX.flag(p.wine_prefix),
-                config::UNPACKED_AT.set(p.unpacked_at.as_ref()),
+                config::STRATEGY.set(Some(&i.strategy.to_owned())),
+                config::REPO.set(i.repo.as_ref()),
+                config::TAG.set(i.tag.as_ref()),
+                config::ASSET.set(i.asset.as_ref()),
+                config::WINE_PREFIX.flag(i.wine_prefix),
+                config::UNPACKED_AT.set(i.unpacked_at.as_ref()),
             ] {
                 if let Some(value) = value {
-                    w.insert_package_config.execute((id, key, value))?;
+                    w.insert_install_config.execute((id, key, value))?;
                 }
             }
 
-            for file in &p.files {
+            for file in &i.files {
                 w.insert_file.execute((
                     id,
                     &file.path,
@@ -778,7 +778,7 @@ impl Db {
                 ))?;
             }
 
-            for link in &p.links {
+            for link in &i.links {
                 w.insert_link.execute((
                     id,
                     link.area.as_str(),
@@ -788,16 +788,15 @@ impl Db {
                 ))?;
             }
 
-            w.insert_installation
-                .execute((&p.name, &p.version, &p.url))?;
+            w.insert_history.execute((&i.name, &i.version, &i.url))?;
 
-            w.activate(&p.name, id, &placed, &p.changes)?;
+            w.activate(&i.name, id, &placed, &i.changes)?;
             Ok(id)
         })
         .await
     }
 
-    /// Make a version the active one of its project, which exposes what it
+    /// Make an install the active one of its package, which exposes what it
     /// does at the given paths.
     pub(crate) async fn activate(
         &self,
@@ -810,12 +809,12 @@ impl Db {
             .await
     }
 
-    /// Forget about a package, and what was decided about the project if it was
-    /// the only version of it.
-    pub(crate) async fn delete_package(&self, name: String, version: String) -> Result<()> {
+    /// Forget about an install, and what was decided about the package if it
+    /// was the only one of it.
+    pub(crate) async fn delete_install(&self, name: String, version: String) -> Result<()> {
         self.write(move |w| {
-            w.delete_package.execute((name, version))?;
-            w.delete_projects.execute(())?;
+            w.delete_install.execute((name, version))?;
+            w.delete_packages.execute(())?;
             Ok(())
         })
         .await
@@ -900,15 +899,15 @@ mod tests {
     use relative_path::RelativePathBuf;
     use sqll::{Connection, Migrations};
 
-    use super::{ArchiveRow, Changes, Db, FileRow, NewPackage, Placed, Policy, Schema};
+    use super::{ArchiveRow, Changes, Db, FileRow, NewInstall, Placed, Policy, Schema};
     use crate::entry::{Choices, Entrypoint, Entrypoints, Kind, Modified};
     use crate::icon::Icon;
     use crate::platform::Platform;
     use crate::recipe::Choice;
     use crate::strategy::{Area, Link, LinkKind};
 
-    fn package(name: &str, version: &str) -> NewPackage {
-        NewPackage {
+    fn install(name: &str, version: &str) -> NewInstall {
+        NewInstall {
             name: name.to_owned(),
             version: version.to_owned(),
             strategy: "flat",
@@ -953,12 +952,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn packages() {
+    async fn installs() {
         let db = Db::memory().await.unwrap();
 
-        let a1 = db.install(package("a", "1"), vec![]).await.unwrap();
-        let a2 = db.install(package("a", "2"), vec![]).await.unwrap();
-        assert_eq!(db.files(a1).await.unwrap(), package("a", "1").files);
+        let a1 = db.install(install("a", "1"), vec![]).await.unwrap();
+        let a2 = db.install(install("a", "2"), vec![]).await.unwrap();
+        assert_eq!(db.files(a1).await.unwrap(), install("a", "1").files);
 
         let path = || String::from("/bin/a");
         let placed = || Placed {
@@ -977,19 +976,20 @@ mod tests {
         assert_eq!(db.exposed(a2).await.unwrap(), [placed()]);
         assert_eq!(db.links(a1).await.unwrap(), [link()]);
 
-        let versions = db.versions("a").await.unwrap();
+        let versions = db.installs_of("a").await.unwrap();
         assert_eq!(
-            versions.iter().map(|p| p.active).collect::<Vec<_>>(),
+            versions.iter().map(|i| i.active).collect::<Vec<_>>(),
             [false, true]
         );
 
-        // Replaces the same version, along with everything that belongs to it.
-        let again = db.install(package("a", "2"), vec![]).await.unwrap();
-        assert_eq!(db.versions("a").await.unwrap().len(), 2);
+        // Replaces that of the same version, along with everything that belongs
+        // to it.
+        let again = db.install(install("a", "2"), vec![]).await.unwrap();
+        assert_eq!(db.installs_of("a").await.unwrap().len(), 2);
         assert_eq!(db.owner(path()).await.unwrap(), None);
         assert_eq!(db.files(again).await.unwrap().len(), 2);
 
-        db.delete_package(String::from("a"), String::from("2"))
+        db.delete_install(String::from("a"), String::from("2"))
             .await
             .unwrap();
         assert!(db.files(again).await.unwrap().is_empty());
@@ -1009,22 +1009,22 @@ mod tests {
         };
 
         for version in ["1", "2"] {
-            let package = NewPackage {
+            let install = NewInstall {
                 policy: policy.clone(),
                 advice: format!("told by {version}"),
-                ..package("a", version)
+                ..install("a", version)
             };
-            db.install(package, vec![]).await.unwrap();
+            db.install(install, vec![]).await.unwrap();
         }
 
-        db.install(package("b", "1"), vec![]).await.unwrap();
+        db.install(install("b", "1"), vec![]).await.unwrap();
         assert_eq!(db.policy("a").await.unwrap(), policy);
         assert_eq!(db.policy("b").await.unwrap(), Policy::default());
         assert_eq!(db.advice("a").await.unwrap(), "told by 2");
         assert_eq!(db.advice("b").await.unwrap(), "");
 
-        // Kept for as long as there is any version left.
-        let delete = |version: &str| db.delete_package(String::from("a"), version.to_owned());
+        // Kept for as long as there is any install left.
+        let delete = |version: &str| db.delete_install(String::from("a"), version.to_owned());
         delete("1").await.unwrap();
         assert_eq!(db.policy("a").await.unwrap(), policy);
         delete("2").await.unwrap();
@@ -1054,11 +1054,11 @@ mod tests {
         };
 
         let install = |name, version, changes| {
-            let package = NewPackage {
+            let install = NewInstall {
                 changes,
-                ..package(name, version)
+                ..install(name, version)
             };
-            db.install(package, vec![])
+            db.install(install, vec![])
         };
 
         let add = |entry| Changes {
@@ -1109,8 +1109,8 @@ mod tests {
             .unwrap();
         expected.modified.remove(0);
 
-        // Kept for as long as there is any version left.
-        let delete = |version: &str| db.delete_package(String::from("a"), version.to_owned());
+        // Kept for as long as there is any install left.
+        let delete = |version: &str| db.delete_install(String::from("a"), version.to_owned());
         delete("2").await.unwrap();
         assert_eq!(db.entrypoints("a").await.unwrap(), expected);
         delete("1").await.unwrap();
@@ -1255,11 +1255,11 @@ mod tests {
         for _ in 0..2 {
             let db = Db::open(&path).await.unwrap();
 
-            let packages = db.packages().await.unwrap();
+            let installs = db.installs().await.unwrap();
             let text = |text: &str| Some(text.to_owned());
-            let found = packages
+            let found = installs
                 .iter()
-                .map(|p| (p.id, &*p.name, &*p.version, p.active, p.activated, &*p.url))
+                .map(|i| (i.id, &*i.name, &*i.version, i.active, i.activated, &*i.url))
                 .collect::<Vec<_>>();
             assert_eq!(
                 found,
@@ -1270,9 +1270,9 @@ mod tests {
                 ]
             );
 
-            let found = packages
+            let found = installs
                 .into_iter()
-                .map(|p| (p.repo, p.tag, p.asset, p.wine_prefix))
+                .map(|i| (i.repo, i.tag, i.asset, i.wine_prefix))
                 .collect::<Vec<_>>();
             assert_eq!(
                 found,
@@ -1314,11 +1314,11 @@ mod tests {
         assert_eq!(rows(&c, installed), ["10", "11", "12"]);
         drop(c);
 
-        // What belongs to a package still goes along with it.
+        // What belongs to an install still goes along with it.
         let db = Db::open(&path).await.unwrap();
-        db.install(package("a", "3"), vec![]).await.unwrap();
+        db.install(install("a", "3"), vec![]).await.unwrap();
         assert_eq!(recent(&db).await, ["3", "2", "1"]);
-        db.delete_package(String::from("a"), String::from("2"))
+        db.delete_install(String::from("a"), String::from("2"))
             .await
             .unwrap();
         assert!(db.files(5).await.unwrap().is_empty());
@@ -1330,7 +1330,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.db");
         let db = Db::open(&path).await.unwrap();
-        db.install(package("a", "1"), vec![]).await.unwrap();
+        db.install(install("a", "1"), vec![]).await.unwrap();
 
         let c = Connection::open(&path).unwrap();
         let stored = || {
@@ -1344,7 +1344,7 @@ mod tests {
         };
         assert_eq!(stored(), [r#"strategy "flat""#]);
 
-        let all = NewPackage {
+        let all = NewInstall {
             repo: Some(String::from("o/a")),
             advice: String::from("b\nc"),
             wine_prefix: true,
@@ -1358,7 +1358,7 @@ mod tests {
                 remove: Some(String::from("d")),
                 ..Changes::default()
             },
-            ..package("a", "1")
+            ..install("a", "1")
         };
         db.install(all, vec![]).await.unwrap();
         assert_eq!(
@@ -1377,17 +1377,17 @@ mod tests {
             ]
         );
 
-        let reset = NewPackage {
+        let reset = NewInstall {
             changes: Changes {
                 reset: vec![String::from("d")],
                 ..Changes::default()
             },
-            ..package("a", "1")
+            ..install("a", "1")
         };
         db.install(reset, vec![]).await.unwrap();
         assert_eq!(stored(), [r#"strategy "flat""#]);
 
-        db.delete_package(String::from("a"), String::from("1"))
+        db.delete_install(String::from("a"), String::from("1"))
             .await
             .unwrap();
         assert!(stored().is_empty());
@@ -1413,9 +1413,9 @@ mod tests {
             remove: Some(String::from("d")),
             ..Changes::default()
         };
-        let first = NewPackage {
+        let first = NewInstall {
             changes,
-            ..package("a", "1")
+            ..install("a", "1")
         };
         let id = db.install(first, vec![]).await.unwrap();
 
@@ -1433,9 +1433,9 @@ mod tests {
         assert!(found.modified.is_empty());
         assert_eq!(found.removed.len(), 1);
         assert_eq!(db.policy("a").await.unwrap(), Policy::default());
-        assert_eq!(db.packages().await.unwrap().len(), 1);
+        assert_eq!(db.installs().await.unwrap().len(), 1);
 
-        db.install(package("a", "2"), vec![]).await.unwrap();
+        db.install(install("a", "2"), vec![]).await.unwrap();
         let changes = Changes {
             rename: Some((String::from("b"), String::from("f"))),
             add: vec![entry("f", "g")],
@@ -1470,11 +1470,11 @@ mod tests {
             }],
             ..Changes::default()
         };
-        let package = NewPackage {
+        let install = NewInstall {
             changes,
-            ..package("a", "1")
+            ..install("a", "1")
         };
-        db.install(package, vec![]).await.unwrap();
+        db.install(install, vec![]).await.unwrap();
         let c = Connection::open(&path).unwrap();
 
         for (key, value) in [
@@ -1512,24 +1512,24 @@ mod tests {
 
         c.execute("INSERT INTO package_config SELECT id, 'repo', '1' FROM packages")
             .unwrap();
-        let error = db.packages().await.unwrap_err().to_string();
+        let error = db.installs().await.unwrap_err().to_string();
         assert!(error.contains("a 1 with an unknown repo (1)"), "{error}");
     }
 
     /// The versions of `a`, with the one that was used last first.
     async fn recent(db: &Db) -> Vec<String> {
-        let mut versions = db.versions("a").await.unwrap();
-        versions.sort_by_key(|p| std::cmp::Reverse(p.activated));
-        versions.into_iter().map(|p| p.version).collect()
+        let mut versions = db.installs_of("a").await.unwrap();
+        versions.sort_by_key(|i| std::cmp::Reverse(i.activated));
+        versions.into_iter().map(|i| i.version).collect()
     }
 
     #[tokio::test]
     async fn remembers_what_was_used() {
         let db = Db::memory().await.unwrap();
 
-        let a1 = db.install(package("a", "1"), vec![]).await.unwrap();
-        db.install(package("a", "2"), vec![]).await.unwrap();
-        db.install(package("b", "1"), vec![]).await.unwrap();
+        let a1 = db.install(install("a", "1"), vec![]).await.unwrap();
+        db.install(install("a", "2"), vec![]).await.unwrap();
+        db.install(install("b", "1"), vec![]).await.unwrap();
         assert_eq!(recent(&db).await, ["2", "1"]);
 
         db.activate(String::from("a"), a1, vec![], Changes::default())
@@ -1537,11 +1537,11 @@ mod tests {
             .unwrap();
         assert_eq!(recent(&db).await, ["1", "2"]);
 
-        db.install(package("a", "3"), vec![]).await.unwrap();
+        db.install(install("a", "3"), vec![]).await.unwrap();
         assert_eq!(recent(&db).await, ["3", "1", "2"]);
 
         // Installing a version again is also to use it.
-        db.install(package("a", "2"), vec![]).await.unwrap();
+        db.install(install("a", "2"), vec![]).await.unwrap();
         assert_eq!(recent(&db).await, ["2", "3", "1"]);
     }
 
@@ -1566,7 +1566,7 @@ mod tests {
         let db = Db::open(&path).await.unwrap();
         assert_eq!(recent(&db).await, ["1", "3", "2"]);
 
-        db.install(package("a", "4"), vec![]).await.unwrap();
+        db.install(install("a", "4"), vec![]).await.unwrap();
         assert_eq!(recent(&db).await, ["4", "1", "3", "2"]);
     }
 
@@ -1575,13 +1575,13 @@ mod tests {
         let db = Db::memory().await.unwrap();
 
         for name in ["a", "b", "c", "d"] {
-            let p = package(name, "1");
+            let i = install(name, "1");
 
             db.put_archive(ArchiveRow {
-                url: p.url.clone(),
+                url: i.url.clone(),
                 file: name.to_owned(),
                 name: name.to_owned(),
-                final_url: p.url.clone(),
+                final_url: i.url.clone(),
                 size: 1,
                 sha256: [0; 32],
                 etag: None,
@@ -1590,11 +1590,11 @@ mod tests {
             .await
             .unwrap();
 
-            db.install(p, vec![]).await.unwrap();
+            db.install(i, vec![]).await.unwrap();
 
             // Leave only `a` installed.
             if name != "a" {
-                db.delete_package(name.to_owned(), String::from("1"))
+                db.delete_install(name.to_owned(), String::from("1"))
                     .await
                     .unwrap();
             }

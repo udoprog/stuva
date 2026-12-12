@@ -5,21 +5,21 @@ use std::fmt::Write;
 use anyhow::Result;
 
 use crate::app::App;
-use crate::db::{Package, Placed};
+use crate::db::{Install, Placed};
 use crate::entry::{Entrypoints, Origin};
 use crate::kept::Group;
 use crate::report::how;
 use crate::strategy::{Area, LinkKind};
 use crate::ui::sanitize;
 
-/// Describe the given versions of what is installed, grouped by their name.
-/// Text which did not come from stuva is made safe to print.
-pub async fn describe(app: &App, packages: &[Package]) -> Result<String> {
+/// Describe the given installs, grouped by the package they are of. Text which
+/// did not come from stuva is made safe to print.
+pub async fn describe(app: &App, installs: &[Install]) -> Result<String> {
     let mut names = Vec::<&str>::new();
 
-    for package in packages {
-        if !names.contains(&package.name.as_str()) {
-            names.push(&package.name);
+    for install in installs {
+        if !names.contains(&install.name.as_str()) {
+            names.push(&install.name);
         }
     }
 
@@ -32,16 +32,16 @@ pub async fn describe(app: &App, packages: &[Package]) -> Result<String> {
 
         let policy = app.db.policy(name).await?;
         let entrypoints = app.db.entrypoints(name).await?;
-        let mut versions = Vec::new();
+        let mut described = Vec::new();
 
-        // What is in the menu goes by the version in use, even if it is not one
+        // What is in the menu goes by the install in use, even if it is not one
         // of those which are being described.
         let mut in_menu = false;
         let mut uses_wine = false;
         let mut scripts_use_wine = false;
 
-        for package in app.db.versions(name).await? {
-            let exposed = app.db.exposed(package.id).await?;
+        for install in app.db.installs_of(name).await? {
+            let exposed = app.db.exposed(install.id).await?;
 
             in_menu |= exposed
                 .iter()
@@ -50,15 +50,15 @@ pub async fn describe(app: &App, packages: &[Package]) -> Result<String> {
             let mut kinds = exposed.iter().map(|l| l.link.kind).collect::<Vec<_>>();
 
             if !policy.stow {
-                let planned = app.db.links(package.id).await?;
+                let planned = app.db.links(install.id).await?;
                 kinds.extend(planned.iter().map(|link| link.kind));
             }
 
             uses_wine |= kinds.contains(&LinkKind::Wine);
             scripts_use_wine |= kinds.contains(&LinkKind::WineWrapper);
 
-            if packages.iter().any(|p| p.id == package.id) {
-                versions.push((package, exposed));
+            if installs.iter().any(|i| i.id == install.id) {
+                described.push((install, exposed));
             }
         }
 
@@ -148,10 +148,10 @@ pub async fn describe(app: &App, packages: &[Package]) -> Result<String> {
             }
         }
 
-        for (package, exposed) in &versions {
-            version(&mut out, app, package, exposed, &entrypoints)?;
+        for (install, exposed) in &described {
+            version(&mut out, app, install, exposed, &entrypoints)?;
 
-            let [kept, ignored, undecided] = app.grouped(package).await?;
+            let [kept, ignored, undecided] = app.grouped(install).await?;
 
             for (what, groups) in [
                 ("kept", kept),
@@ -172,35 +172,35 @@ pub async fn describe(app: &App, packages: &[Package]) -> Result<String> {
 fn version(
     out: &mut String,
     app: &App,
-    package: &Package,
+    install: &Install,
     exposed: &[Placed],
     entrypoints: &Entrypoints,
 ) -> Result<()> {
-    let state = if package.active { " (in use)" } else { "" };
-    writeln!(out, "\n  {}{state}", sanitize(&package.version))?;
+    let state = if install.active { " (in use)" } else { "" };
+    writeln!(out, "\n  {}{state}", sanitize(&install.version))?;
 
     let mut put = |what, value: &str| field(out, "    ", what, value);
 
-    match &package.repo {
+    match &install.repo {
         Some(repo) => {
             put("from", &format!("github.com/{repo}"))?;
 
-            if let Some(tag) = &package.tag {
+            if let Some(tag) = &install.tag {
                 put("tag", tag)?;
             }
 
-            if let Some(asset) = &package.asset {
+            if let Some(asset) = &install.asset {
                 put("file", asset)?;
             }
         }
-        None => put("from", &package.url)?,
+        None => put("from", &install.url)?,
     }
 
-    let dir = app.dirs.package(&package.name, &package.version);
+    let dir = app.dirs.install(&install.name, &install.version);
     put("location", &dir.to_string_lossy())?;
 
-    // Other versions are not exposed until they are switched to.
-    if !package.active {
+    // Other installs are not exposed until they are switched to.
+    if !install.active {
         put("exposes", "nothing while it is not in use")?;
         return Ok(());
     }
@@ -226,7 +226,7 @@ fn version(
             sanitize(link.source.as_str())
         )?;
 
-        // This is not a part of any version, but of what is run by it.
+        // This is not a part of any install, but of what is run by it.
         if link.area == Area::Bin
             && let Some((_, choices)) = entrypoints.get(link.dest.as_str(), &[])
             && let Some(icon) = &choices.icon
@@ -234,7 +234,7 @@ fn version(
             writeln!(
                 out,
                 "      {} {} {}",
-                sanitize(&app.dirs.icon(&package.name, icon).to_string_lossy()),
+                sanitize(&app.dirs.icon(&install.name, icon).to_string_lossy()),
                 how(LinkKind::Icon),
                 sanitize(link.source.as_str())
             )?;

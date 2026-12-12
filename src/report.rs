@@ -25,7 +25,7 @@ const MAX_DEPTH: usize = 4;
 pub struct Recipes {
     /// The one which is used, and what it says that it is for.
     pub used: Option<(String, String)>,
-    /// What that one keeps when switching between versions.
+    /// What that one keeps when switching between installs.
     pub keep: Vec<String>,
     pub matched: Vec<String>,
     /// Those of which only some matches, and why the rest does not.

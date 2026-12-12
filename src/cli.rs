@@ -9,7 +9,7 @@ use clap::{ArgAction, Args, Parser, Subcommand};
 use crate::app::{self, AddOptions, App, EditOptions, Options};
 use crate::blocking::run_blocking;
 use crate::config::Config;
-use crate::db::Package;
+use crate::db::Install;
 use crate::dirs::Dirs;
 use crate::entry::{Choices, Kind, Wanted};
 use crate::icon::Image;
@@ -512,25 +512,25 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             Ok(true)
         }
         Command::List => {
-            let packages = app.db.packages().await?;
+            let installs = app.db.installs().await?;
             ui.close();
 
-            let rows = packages.iter().map(|p| {
-                let source = match &p.repo {
+            let rows = installs.iter().map(|i| {
+                let source = match &i.repo {
                     Some(repo) => format!("github.com/{repo}"),
-                    None => p.url.clone(),
+                    None => i.url.clone(),
                 };
 
-                let active = if p.active { "*" } else { "" };
-                [active.to_owned(), p.name.clone(), p.version.clone(), source]
+                let active = if i.active { "*" } else { "" };
+                [active.to_owned(), i.name.clone(), i.version.clone(), source]
             });
 
             ui.print(&table(rows.collect()));
             Ok(true)
         }
         Command::Info { packages } => {
-            let packages = select(&app, &packages).await?;
-            let text = info::describe(&app, &packages).await?;
+            let installs = select(&app, &packages).await?;
+            let text = info::describe(&app, &installs).await?;
             ui.close();
             ui.print(&text);
             Ok(true)
@@ -541,10 +541,10 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             force,
         } => {
             let _lock = app.lock().await?;
-            let package = app
+            let install = app
                 .activate(&package, force, &missing.allow_missing)
                 .await?;
-            tracing::info!("using {} {}", package.name, package.version);
+            tracing::info!("using {} {}", install.name, install.version);
             Ok(true)
         }
         Command::Entry { command } => match command {
@@ -634,8 +634,8 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                 FilesCommand::Ignore { package, paths } => (package, paths, Some(Decision::Ignore)),
                 FilesCommand::Forget { package, paths } => (package, paths, None),
                 FilesCommand::List { packages } => {
-                    let packages = select(&app, &packages).await?;
-                    let differing = app.differing(packages).await?;
+                    let installs = select(&app, &packages).await?;
+                    let differing = app.differing(installs).await?;
                     ui.close();
 
                     let rows = differing.into_iter().map(|d| {
@@ -660,23 +660,23 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
         }
         Command::Remove { packages, force } => {
             let _lock = app.lock().await?;
-            let mut packages = select(&app, &packages).await?;
-            packages.sort_by(|a, b| a.name.cmp(&b.name));
+            let mut installs = select(&app, &packages).await?;
+            installs.sort_by(|a, b| a.name.cmp(&b.name));
             let mut results = Vec::new();
 
-            for versions in packages.chunk_by(|a, b| a.name == b.name) {
-                results.extend(app.remove(versions, force).await);
+            for removed in installs.chunk_by(|a, b| a.name == b.name) {
+                results.extend(app.remove(removed, force).await);
 
-                let Some(active) = versions.iter().find(|p| p.active) else {
+                let Some(active) = removed.iter().find(|i| i.active) else {
                     continue;
                 };
 
-                let left = app.db.versions(&active.name).await?;
+                let left = app.db.installs_of(&active.name).await?;
 
-                if !left.iter().any(|p| p.active)
+                if !left.iter().any(|i| i.active)
                     && let Some(other) = left
                         .iter()
-                        .rfind(|p| !versions.iter().any(|other| other.id == p.id))
+                        .rfind(|i| !removed.iter().any(|other| other.id == i.id))
                 {
                     tracing::info!(
                         "{name} {other} is still installed, use it with `stuva use {name}@{other}`",
@@ -698,10 +698,10 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             }
 
             let _lock = app.lock().await?;
-            let packages = select(&app, &packages).await?;
-            let pruned = app.prune(packages, force).await;
+            let installs = select(&app, &packages).await?;
+            let pruned = app.prune(installs, force).await;
 
-            if pruned.versions > 0 || pruned.cached > 0 {
+            if pruned.installs > 0 || pruned.cached > 0 {
                 tracing::info!("{}", pruned.freed());
             } else if pruned.errors.is_empty() {
                 tracing::info!("there is nothing to remove");
@@ -710,8 +710,8 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             Ok(finish(ui, pruned.errors.into_iter().map(Err).collect()))
         }
         Command::Verify { packages } => {
-            let packages = select(&app, &packages).await?;
-            let results = app.verify(packages).await?;
+            let installs = select(&app, &packages).await?;
+            let results = app.verify(installs).await?;
             ui.close();
 
             let mut ok = true;
@@ -727,10 +727,10 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                     }
                 };
 
-                let p = &verified.package;
+                let install = &verified.install;
                 let clean = verified.changes.is_empty() && verified.links.is_empty();
                 let state = if clean { "ok" } else { "changed" };
-                out.push_str(&format!("{} {}: {state}\n", p.name, p.version));
+                out.push_str(&format!("{} {}: {state}\n", install.name, install.version));
 
                 for (path, change) in &verified.changes {
                     out.push_str(&format!("  {:<9}{}\n", change.as_str(), sanitize(path)));
@@ -754,14 +754,14 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             Ok(finish(ui, errors) && ok)
         }
         Command::Outdated { packages, pre } => {
-            let packages = select(&app, &packages).await?;
-            let (updates, errors) = partition(app.outdated(packages, pre).await?);
+            let installs = select(&app, &packages).await?;
+            let (updates, errors) = partition(app.outdated(installs, pre).await?);
             ui.close();
 
             let rows = updates.iter().map(|update| {
                 [
-                    update.package.name.clone(),
-                    update.package.version.clone(),
+                    update.install.name.clone(),
+                    update.install.version.clone(),
                     String::from("->"),
                     update.version.clone(),
                 ]
@@ -776,8 +776,8 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             missing,
         } => {
             let _lock = app.lock().await?;
-            let packages = select(&app, &packages).await?;
-            let (updates, errors) = partition(app.outdated(packages, pre).await?);
+            let installs = select(&app, &packages).await?;
+            let (updates, errors) = partition(app.outdated(installs, pre).await?);
 
             if updates.is_empty() && errors.is_empty() {
                 tracing::info!("everything is up to date");
@@ -826,18 +826,18 @@ fn check_path(app: &App, system: &System) {
     }
 }
 
-/// Find installed packages, or all of them if there are none to look for.
-async fn select(app: &App, specs: &[String]) -> Result<Vec<Package>> {
+/// Find what is installed, which is all of it if there is nothing to look for.
+async fn select(app: &App, specs: &[String]) -> Result<Vec<Install>> {
     if specs.is_empty() {
-        return app.db.packages().await;
+        return app.db.installs().await;
     }
 
-    let mut out = Vec::<Package>::new();
+    let mut out = Vec::<Install>::new();
 
     for spec in specs {
-        for package in app.find(spec).await? {
-            if !out.iter().any(|p| p.id == package.id) {
-                out.push(package);
+        for install in app.find(spec).await? {
+            if !out.iter().any(|other| other.id == install.id) {
+                out.push(install);
             }
         }
     }

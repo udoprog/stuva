@@ -12,7 +12,7 @@ use crate::fs::Filesystem;
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
-    /// How many versions of each package to keep when old ones are removed,
+    /// How many installs of each package to keep when old ones are removed,
     /// including the active one.
     pub keep_versions: NonZeroUsize,
     /// How many of the last installations to keep the archives of, on top of

@@ -1,18 +1,18 @@
-//! What is added to or changed in the directory of a package once it has been
+//! What is added to or changed in the directory of an install once it has been
 //! unpacked, such as by programs that write next to themselves.
 //!
-//! Each version has a directory of its own, so what is in one is not in the
-//! next. It is decided for a project what to keep, which then is moved along to
-//! whichever version is in use, and what to ignore, which goes away along with
-//! the version that it is in. Anything else is undecided.
+//! Each install has a directory of its own, so what is in one is not in the
+//! next. It is decided for a package what to keep, which then is moved along to
+//! whichever install is in use, and what to ignore, which goes away along with
+//! the install that it is in. Anything else is undecided.
 //!
 //! There only is one copy of what is kept, and it is where the programs expect
-//! it: an ordinary file in the version in use. It is not somewhere else with
+//! it: an ordinary file in the one that is in use. It is not somewhere else with
 //! symbolic links to it, since programs replace those with files as they save,
 //! and what is not there yet can't be linked to without making it look broken.
 //!
 //! Nothing is ever without a name on the way. A file first gets another name in
-//! the version that is switched to, and only loses the old one once the switch
+//! the install that is switched to, and only loses the old one once the switch
 //! has been recorded.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -28,8 +28,8 @@ use crate::expose::quote_shell;
 use crate::fs::{Filesystem, Kind, optional};
 use crate::unpack::{self, Change};
 
-/// Added to the name of what came with a version, while there is something kept
-/// in place of it.
+/// Added to the name of what came with an install, while there is something
+/// kept in place of it.
 const DEFAULT: &str = ".stuva-default";
 
 /// Added to the name of what there turned out to be two of.
@@ -59,7 +59,7 @@ impl Decision {
     }
 }
 
-/// What has been decided for a project. Each of these is a path or a pattern,
+/// What has been decided for a package. Each of these is a path or a pattern,
 /// which is about everything inside of it if that is a directory.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Rules {
@@ -136,7 +136,7 @@ impl Difference {
         self.change != Change::Missing && self.decision != Some(Decision::Ignore)
     }
 
-    /// Whether it is moved along to another version.
+    /// Whether it is moved along to another install.
     pub fn is_kept(&self) -> bool {
         self.change != Change::Missing && self.decision == Some(Decision::Keep)
     }
@@ -171,7 +171,7 @@ pub fn differences(
         let decision = rules.decide(&path);
 
         match change {
-            // It has been moved along to the version in use.
+            // It has been moved along to the install in use.
             Change::Missing if !active && decision == Some(Decision::Keep) => continue,
             // Only has another name for now.
             Change::Added
@@ -296,15 +296,15 @@ pub fn arguments(groups: &[Group]) -> String {
     out
 }
 
-/// The directory of a version, and what was unpacked to it.
+/// The directory of an install, and what was unpacked to it.
 #[derive(Clone, Copy)]
 pub struct Place<'a> {
     pub dir: &'a Path,
     pub rows: &'a [FileRow],
 }
 
-/// What to do if there is something else in place of what is carried over, which
-/// did not come with the version.
+/// What to do if there is something else in place of what is carried over,
+/// which did not come with the install.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Conflict {
     /// Put it in place, and what was there next to it.
@@ -320,7 +320,7 @@ enum Step {
     Renamed { from: PathBuf, to: PathBuf },
 }
 
-/// What has been carried over from one version to another, where it still is.
+/// What has been carried over from one install to another, where it still is.
 pub struct Carried {
     from: PathBuf,
     to: PathBuf,
@@ -342,7 +342,7 @@ impl Carried {
         self.moved.iter().map(|(path, _)| path.as_str())
     }
 
-    /// Tell that the version it was carried over to is somewhere else by now.
+    /// Tell that the install it was carried over to is somewhere else by now.
     pub fn moved_to(self, to: PathBuf) -> Self {
         Self { to, ..self }
     }
@@ -399,7 +399,7 @@ fn removing(path: &Path) -> String {
     format!("removing {}", path.display())
 }
 
-/// Give what came with a version its name back, unless there is something else
+/// Give what came with an install its name back, unless there is something else
 /// by it.
 fn put_back(fs: &dyn Filesystem, dir: &Path, row: &FileRow) -> Result<()> {
     let path = at(dir, &row.path);
@@ -413,7 +413,7 @@ fn put_back(fs: &dyn Filesystem, dir: &Path, row: &FileRow) -> Result<()> {
     Ok(())
 }
 
-/// Give `paths` a name in another version as well. That there are two of them
+/// Give `paths` a name in another install as well. That there are two of them
 /// lasts until [`Carried::finish`]. If this fails nothing has been done.
 pub fn carry(
     fs: &dyn Filesystem,
@@ -542,7 +542,7 @@ fn carry_one(
     Ok(())
 }
 
-/// Copy what came with one version to another, where the one that did has been
+/// Copy what came with one install to another, where the one that did has been
 /// moved along and is gone since. Nothing is to be changed about the original,
 /// so these do not share anything.
 pub fn fill(

@@ -1,5 +1,5 @@
 //! The icons that the user has chosen, which stuva has the only copy of. Those
-//! of a project are in a directory of their own, and are there for as long as
+//! of a package are in a directory of their own, and are there for as long as
 //! what they were chosen for.
 
 use std::path::PathBuf;
@@ -13,15 +13,15 @@ use crate::fs::{Filesystem, Kind, optional};
 use crate::icon::{Icon, Image};
 
 impl Dirs {
-    /// Where the icon of something in a project is kept.
-    pub fn icon(&self, project: &str, icon: &Icon) -> PathBuf {
-        self.assets.join(project).join(icon.to_string())
+    /// Where the icon of something in a package is kept.
+    pub fn icon(&self, package: &str, icon: &Icon) -> PathBuf {
+        self.assets.join(package).join(icon.to_string())
     }
 }
 
 /// Whether an icon is there, and is what was chosen.
-pub fn intact(fs: &dyn Filesystem, dirs: &Dirs, project: &str, icon: &Icon) -> bool {
-    let path = dirs.icon(project, icon);
+pub fn intact(fs: &dyn Filesystem, dirs: &Dirs, package: &str, icon: &Icon) -> bool {
+    let path = dirs.icon(package, icon);
 
     fs.metadata(&path).is_ok_and(|m| m.kind == Kind::File)
         && fs.read(&path).is_ok_and(|data| icon.is(&data))
@@ -29,22 +29,22 @@ pub fn intact(fs: &dyn Filesystem, dirs: &Dirs, project: &str, icon: &Icon) -> b
 
 /// Keep an icon. No other one has the same name, so this replaces nothing that
 /// is in use.
-pub fn store(fs: &dyn Filesystem, dirs: &Dirs, project: &str, image: &Image) -> Result<()> {
-    if intact(fs, dirs, project, &image.icon) {
+pub fn store(fs: &dyn Filesystem, dirs: &Dirs, package: &str, image: &Image) -> Result<()> {
+    if intact(fs, dirs, package, &image.icon) {
         return Ok(());
     }
 
-    write(fs, &dirs.icon(project, &image.icon), &image.data)
+    write(fs, &dirs.icon(package, &image.icon), &image.data)
 }
 
-/// Remove the icons of a project which are not for any of its entrypoints.
+/// Remove the icons of a package which are not for any of its entrypoints.
 pub fn clean(
     fs: &dyn Filesystem,
     dirs: &Dirs,
-    project: &str,
+    package: &str,
     entrypoints: &Entrypoints,
 ) -> Result<()> {
-    let dir = dirs.assets.join(project);
+    let dir = dirs.assets.join(package);
 
     let Some(entries) =
         optional(fs.read_dir(&dir)).with_context(|| format!("reading {}", dir.display()))?
