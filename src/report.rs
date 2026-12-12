@@ -72,19 +72,11 @@ impl Inspection {
                 for link in &plan.links {
                     let path = link.dest.to_path(dirs.area(link.area));
 
-                    let how = match link.kind {
-                        LinkKind::Symlink => "links to",
-                        LinkKind::Wrapper => "runs",
-                        LinkKind::Wine => "uses Wine to run",
-                        LinkKind::Desktop => "adapted from",
-                        LinkKind::Launcher => "starts",
-                        LinkKind::Icon => "is the icon of",
-                    };
-
                     writeln!(
                         out,
-                        "  {} {how} {}",
+                        "  {} {} {}",
                         sanitize(&path.to_string_lossy()),
+                        how(link.kind),
                         sanitize(link.source.as_str())
                     )?;
                 }
@@ -162,6 +154,18 @@ impl Inspection {
         }
 
         Ok(())
+    }
+}
+
+/// What is exposed does with what it comes from.
+pub fn how(kind: LinkKind) -> &'static str {
+    match kind {
+        LinkKind::Symlink => "links to",
+        LinkKind::Wrapper => "runs",
+        LinkKind::Wine => "uses Wine to run",
+        LinkKind::Desktop => "adapted from",
+        LinkKind::Launcher => "starts",
+        LinkKind::Icon => "is the icon of",
     }
 }
 

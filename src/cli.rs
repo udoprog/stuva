@@ -11,6 +11,7 @@ use crate::config::Config;
 use crate::db::Package;
 use crate::dirs::Dirs;
 use crate::identify;
+use crate::info;
 use crate::platform::Platform;
 use crate::source::Source;
 use crate::system::System;
@@ -62,6 +63,12 @@ enum Command {
     /// List what is installed.
     #[command(visible_alias = "ls")]
     List,
+    /// Show everything about what is installed.
+    Info {
+        /// What to show, as <name> for all versions or <name>@<version>.
+        #[arg(required = true, value_name = "PACKAGE")]
+        packages: Vec<String>,
+    },
     /// Switch to another version which is installed.
     Use {
         /// The version to use, as <name>@<version>.
@@ -274,6 +281,13 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             });
 
             ui.print(&table(rows.collect()));
+            Ok(true)
+        }
+        Command::Info { packages } => {
+            let packages = select(&app, &packages).await?;
+            let text = info::describe(&app, &packages).await?;
+            ui.close();
+            ui.print(&text);
             Ok(true)
         }
         Command::Use { package, force } => {

@@ -112,6 +112,7 @@ mod github;
 mod hex;
 mod http;
 mod identify;
+mod info;
 mod logging;
 mod platform;
 mod report;

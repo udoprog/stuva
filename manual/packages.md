@@ -85,6 +85,39 @@ belongs to another package is never replaced.
 
 The versions in use are marked with a `*`.
 
+To see everything about something that is installed, ask for it by name:
+
+```text
+> stuva info ripgrep
+ripgrep
+  platform  x86_64-linux, that of this computer
+  menu      no
+
+  14.1.0
+    from      github.com/BurntSushi/ripgrep
+    tag       14.1.0
+    file      ripgrep-14.1.0-x86_64-unknown-linux-musl.tar.gz
+    location  /home/you/.local/share/stuva/packages/ripgrep/14.1.0
+    exposes   nothing while it is not in use
+
+  16.0.0 (in use)
+    from      github.com/BurntSushi/ripgrep
+    tag       16.0.0
+    file      ripgrep-16.0.0-x86_64-unknown-linux-gnu.tar.gz
+    location  /home/you/.local/share/stuva/packages/ripgrep/16.0.0
+    exposes
+      /home/you/.local/bin/rg links to rg
+      /home/you/.local/share/bash-completion/completions/rg links to complete/rg.bash
+      /home/you/.local/share/fish/vendor_completions.d/rg.fish links to complete/rg.fish
+      /home/you/.local/share/man/man1/rg.1 links to doc/rg.1
+      /home/you/.local/share/zsh/site-functions/_rg links to complete/_rg
+```
+
+The platform and whether it is in the menu of applications are about the package
+as a whole, while the rest is told for each version. `<name>@<version>` limits it
+to one of them. Something which was not installed from GitHub is shown with the
+URL that it came from.
+
 ## Updating
 
 See what has a newer release, and then install all of them in one go:

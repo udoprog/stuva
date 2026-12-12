@@ -2,6 +2,7 @@
 //! Nothing in here touches the actual filesystem.
 
 mod fixtures;
+mod info;
 mod server;
 mod windows;
 
