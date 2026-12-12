@@ -18,8 +18,9 @@ From there on they are like any other programs: `vodka` runs `vodka.exe`, and
 [recipe](recipes.md) is there since this kind of program saves next to itself, and
 tells stuva what to [keep from one version to the next](files.md).
 
-It has to be an archive with the programs in it. Installers, such as an `.msi`
-or a `setup.exe`, are not supported.
+It has to be an archive with the programs in it, or an [`.msi` or
+`.msix`](packages.md#packages-for-other-systems). Other installers, such as a
+`setup.exe`, are not supported.
 
 ## Deciding up front
 

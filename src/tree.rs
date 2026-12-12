@@ -1,5 +1,7 @@
 //! The structure of an archive.
 
+use core::ops::Bound;
+
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::Path;
@@ -20,6 +22,9 @@ const MEANINGFUL: &[&str] = &[
 
 /// How many symbolic links are followed before giving up.
 const MAX_FOLLOW: usize = 32;
+
+/// How many of the links which are left out are named.
+const MAX_OMITTED: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NodeKind {
@@ -54,6 +59,9 @@ pub struct Tree {
     nodes: BTreeMap<RelativePathBuf, Node>,
     /// Entries which can't be extracted, and why.
     pub rejected: Vec<(String, &'static str)>,
+    /// Links in a package to something outside of it, which are not extracted,
+    /// and where they lead.
+    omitted: Vec<(RelativePathBuf, String)>,
 }
 
 impl Tree {
@@ -109,6 +117,10 @@ impl Tree {
                     runs = desktop_commands(file_name, &head);
                     NodeKind::File(Format::detect(file_name, &head))
                 }
+                // Dealt with once everything in the package is known.
+                EntryKind::Symlink(target) if archive.is_rooted() && target.starts_with('/') => {
+                    NodeKind::Symlink(target.clone())
+                }
                 EntryKind::Symlink(target) => {
                     let parent = path.parent().unwrap_or(RelativePath::new(""));
 
@@ -155,6 +167,7 @@ impl Tree {
         })?;
 
         tree.reject_invalid();
+        tree.resolve_absolute();
         tree.unwrap_root();
 
         // Archives made on systems without permissions say that nothing can be
@@ -220,6 +233,98 @@ impl Tree {
             },
             _ => false,
         }
+    }
+
+    /// Make absolute links relative if they lead to something in the package,
+    /// and leave out the others.
+    fn resolve_absolute(&mut self) {
+        let absolute = self
+            .nodes
+            .iter()
+            .filter_map(|(path, node)| match &node.kind {
+                NodeKind::Symlink(target) if target.starts_with('/') => {
+                    Some((path.clone(), target.clone(), self.relative_to(path, target)))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+
+        for (path, target, relative) in absolute {
+            match (relative, self.nodes.get_mut(&path)) {
+                (Some(relative), Some(node)) => node.kind = NodeKind::Symlink(relative),
+                _ => {
+                    self.nodes.remove(&path);
+                    self.omitted.push((path, target));
+                }
+            }
+        }
+    }
+
+    /// What the link at `path` has to be to lead to the same thing as the
+    /// absolute path `target`, or `None` if that is not in the package.
+    fn relative_to(&self, path: &RelativePath, target: &str) -> Option<String> {
+        let to = confine(RelativePath::new(""), target.trim_start_matches('/'))?;
+
+        if !self.has(&to) {
+            return None;
+        }
+
+        let relative = path.parent()?.relative(&to).into_string();
+
+        Some(if relative.is_empty() {
+            String::from(".")
+        } else {
+            relative
+        })
+    }
+
+    /// Whether there is something at `path` once the package is unpacked at the
+    /// root of a system, following links on the way there.
+    fn has(&self, path: &RelativePath) -> bool {
+        let parts = |path: &str| {
+            let parts = path.split('/').rev();
+            let parts = parts.filter(|part| !matches!(*part, "" | "."));
+            parts.map(str::to_owned).collect::<Vec<_>>()
+        };
+
+        let mut at = RelativePathBuf::new();
+        let mut rest = parts(path.as_str());
+        let mut followed = 0;
+
+        while let Some(part) = rest.pop() {
+            if part == ".." {
+                if !at.pop() {
+                    return false;
+                }
+
+                continue;
+            }
+
+            at.push(part);
+
+            if let Some(NodeKind::Symlink(target)) = self.nodes.get(&at).map(|node| &node.kind) {
+                followed += 1;
+
+                if followed > MAX_FOLLOW {
+                    return false;
+                }
+
+                if target.starts_with('/') {
+                    at = RelativePathBuf::new();
+                } else {
+                    at.pop();
+                }
+
+                rest.extend(parts(target));
+            }
+        }
+
+        // Directories are not always listed, and what is in one comes right
+        // after it.
+        let after = (Bound::Included(at.as_ref()), Bound::Unbounded);
+        let mut after = self.nodes.range::<RelativePath, _>(after);
+
+        !at.as_str().is_empty() && after.next().is_some_and(|(path, _)| path.starts_with(&at))
     }
 
     /// Whether every symbolic link still leads to something inside of the
@@ -328,6 +433,30 @@ impl Tree {
         }
 
         None
+    }
+
+    /// What there is to know about what was left out.
+    pub fn note(&self) -> Option<String> {
+        let links = self
+            .omitted
+            .iter()
+            .take(MAX_OMITTED)
+            .map(|(path, target)| format!("{path} to {target}"))
+            .collect::<Vec<_>>();
+
+        if links.is_empty() {
+            return None;
+        }
+
+        let more = match self.omitted.len().saturating_sub(links.len()) {
+            0 => String::new(),
+            n => format!(" and {n} more"),
+        };
+
+        Some(format!(
+            "left out links to what is not in the package: {}{more}",
+            links.join(", ")
+        ))
     }
 
     /// The total size of all files.

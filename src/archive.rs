@@ -2,6 +2,7 @@
 
 mod entry;
 mod error;
+mod package;
 mod tar;
 mod tar_gz;
 mod tar_xz;
@@ -10,14 +11,16 @@ mod zip;
 
 use core::fmt;
 
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, BufReader, ErrorKind, Read};
 use std::path::Path;
 
-use crate::fs::Filesystem;
+use crate::fs::{Filesystem, ReadFile};
+use crate::platform::Os;
 
 pub use self::entry::{Entry, EntryKind};
 pub use self::error::Error;
 use self::error::Kind;
+pub use self::package::Metadata;
 
 type Result<T, E = Error> = core::result::Result<T, E>;
 
@@ -28,6 +31,10 @@ pub enum Archive {
     Zip,
     TarXz,
     TarZst,
+    Deb,
+    Rpm,
+    Msi,
+    Msix,
 }
 
 /// File extensions of the archives which are supported.
@@ -39,7 +46,15 @@ const EXTS: &[(&str, Archive)] = &[
     (".txz", Archive::TarXz),
     (".tar.zst", Archive::TarZst),
     (".tzst", Archive::TarZst),
+    (".deb", Archive::Deb),
+    (".rpm", Archive::Rpm),
+    (".msi", Archive::Msi),
+    (".msix", Archive::Msix),
+    (".appx", Archive::Msix),
 ];
+
+/// What tells an msix from any other zip archive.
+const MSIX_MANIFEST: &str = "AppxManifest.xml";
 
 /// How much earlier data an archive can ask to be kept in memory while it is
 /// decompressed. This covers `xz -9` (64 MiB) and `zstd -19 --long=27`
@@ -72,17 +87,42 @@ impl Archive {
     pub fn detect(fs: &dyn Filesystem, path: &Path) -> Result<Self> {
         let mut magic = Vec::new();
 
-        fs.open(path)
-            .and_then(|f| f.take(16).read_to_end(&mut magic))
+        let open = || {
+            fs.open(path)
+                .map_err(|e| Error::from(Kind::Open(e)).with_path(path))
+        };
+
+        open()?
+            .take(16)
+            .read_to_end(&mut magic)
             .map_err(|e| Error::from(Kind::Open(e)).with_path(path))?;
 
         let found = match magic.as_slice() {
             [0x1f, 0x8b, ..] => return Ok(Self::TarGz),
-            [b'P', b'K', 3 | 5, 4 | 6, ..] => return Ok(Self::Zip),
+            [b'P', b'K', 3 | 5, 4 | 6, ..] => {
+                return Ok(if has_manifest(open()?) {
+                    Self::Msix
+                } else {
+                    Self::Zip
+                });
+            }
             [0xfd, b'7', b'z', b'X', b'Z', 0, ..] => return Ok(Self::TarXz),
             [0x28, 0xb5, 0x2f, 0xfd, ..] => return Ok(Self::TarZst),
             // A frame to skip, which is what files from pzstd start with.
             [0x50..=0x5f, 0x2a, 0x4d, 0x18, ..] => return Ok(Self::TarZst),
+            [0xed, 0xab, 0xee, 0xdb, ..] => return Ok(Self::Rpm),
+            [b'!', b'<', b'a', b'r', b'c', b'h', b'>', b'\n', ..] => {
+                match kolli::Format::detect(&mut open()?) {
+                    Ok(kolli::Format::Deb) => return Ok(Self::Deb),
+                    _ => "an ar archive that is not a .deb",
+                }
+            }
+            [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1, ..] => {
+                match kolli::Format::detect(&mut open()?) {
+                    Ok(kolli::Format::Msi) => return Ok(Self::Msi),
+                    _ => "a compound file that is not a .msi",
+                }
+            }
             [b'B', b'Z', b'h', ..] => "a bzip2 file",
             [b'7', b'z', 0xbc, 0xaf, ..] => "a 7z archive",
             [0x7f, b'E', b'L', b'F', ..] => "an ELF binary",
@@ -92,6 +132,32 @@ impl Archive {
         };
 
         Err(Error::from(Kind::Unsupported(found)).with_path(path))
+    }
+
+    /// The operating system that a package is for, or `None` if this is an
+    /// archive which can have anything in it.
+    pub fn package_os(self) -> Option<Os> {
+        match self {
+            Self::Deb | Self::Rpm => Some(Os::Linux),
+            Self::Msi | Self::Msix => Some(Os::Windows),
+            Self::TarGz | Self::Zip | Self::TarXz | Self::TarZst => None,
+        }
+    }
+
+    /// Whether this is a package for a package manager.
+    pub fn is_package(self) -> bool {
+        self.package_os().is_some()
+    }
+
+    /// Whether this is unpacked at the root of a system, so that absolute paths
+    /// in it can lead to something else in it.
+    pub fn is_rooted(self) -> bool {
+        matches!(self, Self::Deb | Self::Rpm)
+    }
+
+    /// Read what a package says about itself, or `None` if this is not one.
+    pub fn metadata(&self, fs: &dyn Filesystem, path: &Path) -> Result<Option<Metadata>> {
+        self::package::metadata(*self, fs, path).map_err(|e| e.with_path(path))
     }
 
     /// Read every entry of the archive, in the order they are stored.
@@ -122,6 +188,10 @@ impl Archive {
                 Self::Zip => self::zip::read(fs, path, reader),
                 Self::TarXz => self::tar_xz::read(fs, path, reader),
                 Self::TarZst => self::tar_zst::read(fs, path, reader),
+                Self::Deb => self::package::read_deb(fs, path, reader),
+                Self::Rpm => self::package::read_rpm(fs, path, reader),
+                Self::Msi => self::package::read_msi(fs, path, reader),
+                Self::Msix => self::package::read_msix(fs, path, reader),
             }
         };
 
@@ -133,6 +203,13 @@ impl Archive {
     }
 }
 
+/// Whether a zip archive has the manifest of an msix. One which is damaged is
+/// left to be dealt with once it is read.
+fn has_manifest(file: Box<dyn ReadFile>) -> bool {
+    ::zip::ZipArchive::new(BufReader::new(file))
+        .is_ok_and(|archive| archive.index_for_name(MSIX_MANIFEST).is_some())
+}
+
 impl fmt::Display for Archive {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -141,6 +218,10 @@ impl fmt::Display for Archive {
             Self::Zip => write!(f, "zip"),
             Self::TarXz => write!(f, "tar.xz"),
             Self::TarZst => write!(f, "tar.zst"),
+            Self::Deb => write!(f, "deb"),
+            Self::Rpm => write!(f, "rpm"),
+            Self::Msi => write!(f, "msi"),
+            Self::Msix => write!(f, "msix"),
         }
     }
 }
@@ -353,6 +434,12 @@ mod tests {
             ("a.txz", Some(("a", Archive::TarXz))),
             ("a.tar.zst", Some(("a", Archive::TarZst))),
             ("a.TZST", Some(("a", Archive::TarZst))),
+            ("a_1.0-1_amd64.deb", Some(("a_1.0-1_amd64", Archive::Deb))),
+            ("a-1.0-1.x86_64.rpm", Some(("a-1.0-1.x86_64", Archive::Rpm))),
+            ("a.MSI", Some(("a", Archive::Msi))),
+            ("a.msix", Some(("a", Archive::Msix))),
+            ("a.appx", Some(("a", Archive::Msix))),
+            ("a.msixbundle", None),
             ("a.tar.bz2", None),
             ("a.xz", None),
         ] {

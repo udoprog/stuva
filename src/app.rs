@@ -547,6 +547,9 @@ impl App {
             plan.advice.clear();
         }
 
+        // Unlike what is missing from what was unpacked.
+        plan.notes.extend(tree.note());
+
         task.subject(format!("{name} {version}"));
 
         let installed = self.db.installs_of(&name).await?;
@@ -1393,10 +1396,11 @@ impl App {
 
         let (fs, path) = (self.fs.clone(), cached.path.clone());
 
-        let (archive, tree) = counted(task, move |progress| {
+        let (archive, tree, package) = counted(task, move |progress| {
             let archive = Archive::detect(&*fs, &path)?;
             let tree = Tree::scan(&*fs, archive, &path, progress)?;
-            Ok((archive, tree))
+            let package = archive.metadata(&*fs, &path)?;
+            Ok((archive, tree, package))
         })
         .await?;
 
@@ -1426,6 +1430,7 @@ impl App {
             repo: resolved.repo.as_deref(),
             tag: resolved.tag.as_deref(),
             segments: &segments,
+            package: package.as_ref(),
         });
 
         // What was decided about something else by the same name is of no
@@ -1601,6 +1606,7 @@ impl App {
                 .map(|name| name.value.as_str())
                 .unwrap_or_default(),
             recipe,
+            package: identity.package(),
         };
 
         let stow = options.stow.unwrap_or(before.stow);

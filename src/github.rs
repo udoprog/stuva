@@ -303,6 +303,7 @@ fn score(name: &str, host: &Host) -> Option<Score> {
         Archive::Zip => (true, 1),
         Archive::TarXz => (false, 2),
         Archive::TarZst => (false, 3),
+        Archive::Deb | Archive::Rpm | Archive::Msi | Archive::Msix => return None,
     };
 
     Some(Score {

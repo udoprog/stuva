@@ -24,7 +24,9 @@ stuva install ./tool-1.0.zip
 ```
 
 Archives can be `.tar.gz`, `.zip`, `.tar.xz` or `.tar.zst`. What they are is
-determined from what is in them rather than what they are called.
+determined from what is in them rather than what they are called. The URL or
+path of a `.deb`, `.rpm`, `.msi` or `.msix` works as well, see [Packages for
+other systems](#packages-for-other-systems).
 
 For releases, stuva picks the file that is for your platform. If there are
 several which could be, it lists them and lets you tell which one with
@@ -69,6 +71,41 @@ stuva remove neovim
 If there is a package by that name, it is always the one which is meant. If
 several packages came from repositories by that name, stuva lists them and
 changes nothing, and you have to use the name of the package.
+
+### Packages for other systems
+
+A `.deb`, `.rpm`, `.msi`, `.msix` or `.appx` is unpacked into a directory of its
+own, like any other archive:
+
+```sh
+stuva install ./tool_1.0-1_amd64.deb
+stuva install https://example.com/tool-1.0-x64.msi
+```
+
+It does not matter which distribution you use, and nothing else is told about
+it:
+
+* Scripts in the package, what an `.msi` does other than to unpack files, and
+  changes to the registry are never run or applied.
+* What it depends on is not installed.
+
+The name and version are those that the package says that it has, without the
+epoch and revision of a `.deb`. The name of an `.msi` or `.msix` is often more of
+a title, so that of the file is used if there is one in it. If it is from a
+release, the version is that of the release.
+
+A `.deb` or `.rpm` is for Linux, and an `.msi` or `.msix` for Windows, which you
+are [asked about](windows.md) unless you use `--platform windows`. For anything
+else they are refused.
+
+Links in a `.deb` or `.rpm` to something else in it by its full path, like
+`/opt/tool/run`, are changed to lead to where it is unpacked. Those that lead to
+something outside of the package are left out, and you are told which ones.
+
+An `.msi` with its files next to it, such as in a `.cab`, can't be installed.
+
+stuva does not pick these out of a release on its own. To install one, use the
+URL of the file.
 
 ### Conflicts
 

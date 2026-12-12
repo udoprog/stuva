@@ -152,7 +152,9 @@ about it.
 
 Archives with entries that lead outside of where they are unpacked are never
 installed. That goes for absolute paths, `..`, links to somewhere else, and
-things unpacked through links.
+things unpacked through links. A `.deb` or `.rpm` is made for the root of a
+system, so absolute paths in those are [dealt with](packages.md#packages-for-other-systems)
+instead.
 
 A `.tar.xz` or `.tar.zst` which needs a window of more than 128 MiB to be
 decompressed is also refused. `xz -9` and `zstd --long=27` stay within that.

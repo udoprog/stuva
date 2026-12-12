@@ -30,7 +30,8 @@ impl core::error::Error for Error {
         match &self.kind {
             Kind::Open(e) | Kind::TarRead(_, e) | Kind::ZipLink(e) => Some(e),
             Kind::ZipOpen(e) | Kind::ZipByIndex(e, _) => Some(e),
-            Kind::Unsupported(..) | Kind::Stopped => None,
+            Kind::PackageRead(_, e) => Some(e),
+            Kind::Unsupported(..) | Kind::MsiOutside(..) | Kind::Stopped => None,
         }
     }
 }
@@ -61,6 +62,8 @@ pub(super) enum Kind {
     ZipOpen(zip::result::ZipError),
     ZipByIndex(zip::result::ZipError, usize),
     ZipLink(io::Error),
+    PackageRead(Archive, kolli::Error),
+    MsiOutside(String),
     Stopped,
 }
 
@@ -72,7 +75,7 @@ impl fmt::Display for Kind {
             Kind::Unsupported(found) => {
                 write!(
                     f,
-                    "expected a .tar.gz, .zip, .tar.xz or .tar.zst archive, but this is {found}"
+                    "expected a .tar.gz, .zip, .tar.xz or .tar.zst archive, or a .deb, .rpm, .msi or .msix package, but this is {found}"
                 )
             }
             Kind::TarRead(format, _) => write!(f, "failed to read {format} archive"),
@@ -81,6 +84,13 @@ impl fmt::Display for Kind {
                 write!(f, "failed to access file at index {index} in zip archive")
             }
             Kind::ZipLink(..) => write!(f, "failed to read symbolic link in zip archive"),
+            Kind::PackageRead(format, _) => write!(f, "failed to read {format} package"),
+            Kind::MsiOutside(name) => {
+                write!(
+                    f,
+                    "{name} is not in the package but in a file that comes with it, which stuva can't read"
+                )
+            }
             Kind::Stopped => write!(f, "reading the archive was stopped"),
         }
     }

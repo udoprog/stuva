@@ -103,6 +103,8 @@ impl Inspection {
             writeln!(out, "  {:<10}{}", "keeps", sanitize(&keep.join(", ")))?;
         }
 
+        let mut notes = Vec::from_iter(self.tree.note());
+
         match &self.outcome {
             _ if self.stow => {
                 writeln!(out, "  {:<10}none, since it is only stowed", "strategy")?;
@@ -112,17 +114,14 @@ impl Inspection {
                 writeln!(out, "  {:<10}{strategy}", "strategy")?;
                 self.write_exposed(out, dirs)?;
 
-                if !(plan.notes.is_empty() && plan.advice.is_empty()) {
-                    writeln!(out, "\nnotes:")?;
-
-                    for note in plan.notes.iter().chain(&plan.advice) {
-                        writeln!(out, "  {}", sanitize(note))?;
-                    }
-                }
+                notes.extend(plan.notes.iter().chain(&plan.advice).cloned());
             }
             Outcome::Rejected(reasons) => {
                 writeln!(out, "  {:<10}none of them apply", "strategy")?;
-                writeln!(out, "\nstrategies which were tried:")?;
+
+                if !reasons.is_empty() {
+                    writeln!(out, "\nstrategies which were tried:")?;
+                }
 
                 for (strategy, reason) in reasons {
                     writeln!(out, "  {strategy:<8}{}", sanitize(reason))?;
@@ -135,6 +134,7 @@ impl Inspection {
                     host: &self.target,
                     name: name.unwrap_or_default(),
                     recipe: None,
+                    package: self.identity.package(),
                 });
 
                 if !remarks.is_empty() {
@@ -144,6 +144,14 @@ impl Inspection {
                         writeln!(out, "  {}", sanitize(&remark))?;
                     }
                 }
+            }
+        }
+
+        if !notes.is_empty() {
+            writeln!(out, "\nnotes:")?;
+
+            for note in notes {
+                writeln!(out, "  {}", sanitize(&note))?;
             }
         }
 

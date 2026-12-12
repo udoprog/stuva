@@ -68,11 +68,14 @@ pub fn tar_zst(items: &[Item<'_>]) -> Vec<u8> {
     compress_to_vec(tar(items).as_slice(), CompressionLevel::Fastest)
 }
 
-fn tar(items: &[Item<'_>]) -> Vec<u8> {
+pub fn tar(items: &[Item<'_>]) -> Vec<u8> {
     let mut builder = tar::Builder::new(Vec::new());
 
     for item in items {
         let mut header = tar::Header::new_gnu();
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_mtime(0);
 
         let (name, mode, data) = match item {
             Item::Program(name, data) => (name, 0o755, data.as_slice()),

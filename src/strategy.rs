@@ -24,7 +24,7 @@ use relative_path::{RelativePath, RelativePathBuf};
 
 use crate::format::Format;
 use crate::identify;
-use crate::platform::{Host, Os, Word};
+use crate::platform::{Host, Os, Platform, Word};
 use crate::recipe::Recipe;
 use crate::tree::{NodeKind, Tree};
 
@@ -52,6 +52,8 @@ pub struct Context<'a> {
     pub name: &'a str,
     /// The recipe to use, which goes before the strategies.
     pub recipe: Option<&'a Recipe>,
+    /// The platform that it is for, if it is a package.
+    pub package: Option<Platform>,
 }
 
 /// A directory which things are exposed in.
@@ -197,8 +199,10 @@ pub enum Outcome {
 pub fn decide(cx: &Context<'_>) -> Outcome {
     let mut rejections = Vec::new();
 
-    let strategies = match cx.recipe {
-        Some(recipe) if recipe.has_programs() => &[&recipe::ByRecipe as &dyn Strategy],
+    let strategies: &[&dyn Strategy] = match cx.recipe {
+        Some(recipe) if recipe.has_programs() => &[&recipe::ByRecipe],
+        // Even what could run here expects to be on another system.
+        _ if cx.mismatch().is_some() => &[],
         _ => STRATEGIES,
     };
 
@@ -227,6 +231,32 @@ enum Runnable {
 }
 
 impl Context<'_> {
+    /// Explain why a package is not for the platform to install it for, if that
+    /// is so.
+    fn mismatch(&self) -> Option<String> {
+        let package = self.package?;
+
+        let runs = |host: &Host| {
+            package.os.is_none_or(|os| os == host.os)
+                && package.arch.is_none_or(|arch| host.runs(arch))
+        };
+
+        if runs(self.host) {
+            return None;
+        }
+
+        let hint = if runs(&self.host.with(Platform::WINDOWS)) {
+            ", use --platform windows to run it through Wine"
+        } else {
+            ""
+        };
+
+        Some(format!(
+            "this is a package for {package}, not {}{hint}",
+            self.host
+        ))
+    }
+
     /// Determine if what `path` leads to can be run.
     fn runnable(&self, path: &RelativePath) -> Runnable {
         match self.tree.file(path) {
@@ -399,8 +429,8 @@ pub fn remarks(cx: &Context<'_>) -> Vec<String> {
 
     let mut out = Vec::new();
 
-    if let Some(foreign) = cx.foreign() {
-        out.push(foreign);
+    if let Some(reason) = cx.mismatch().or_else(|| cx.foreign()) {
+        out.push(reason);
     }
 
     let root = RelativePath::new("");

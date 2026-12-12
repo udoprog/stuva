@@ -1,0 +1,270 @@
+//! Packages made for a package manager. Only the files in them are read, and
+//! nothing which they tell the system to run.
+
+use std::io::{self, BufReader, Read};
+use std::path::Path;
+
+use kolli::rpm::FileFlags;
+use kolli::{deb, msi, msix, rpm};
+
+use super::error::{Error, Kind};
+use super::{Archive, Entry, EntryKind};
+use crate::fs::{Filesystem, ReadFile};
+
+type Result<T> = core::result::Result<T, Error>;
+type Input = BufReader<Box<dyn ReadFile>>;
+
+/// Set for a file of an msi which is next to it rather than in a cabinet.
+const MSI_NONCOMPRESSED: u16 = 0x2000;
+
+/// What a package says about itself. None of it is to be trusted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Metadata {
+    pub format: Archive,
+    pub name: String,
+    pub version: Option<String>,
+    /// What it is for, in the words of the format.
+    pub architecture: String,
+}
+
+struct PackageEntry<'a> {
+    name: String,
+    kind: EntryKind,
+    size: u64,
+    mode: Option<u32>,
+    contents: &'a mut dyn Read,
+}
+
+impl Entry for PackageEntry<'_> {
+    fn name(&self) -> (&str, bool) {
+        // Those which are not valid unicode are an error.
+        (&self.name, true)
+    }
+
+    fn kind(&self) -> &EntryKind {
+        &self.kind
+    }
+
+    fn size(&self) -> u64 {
+        self.size
+    }
+
+    fn mode(&self) -> Option<u32> {
+        self.mode
+    }
+
+    fn reader(&mut self) -> &mut dyn Read {
+        self.contents
+    }
+}
+
+fn open(fs: &dyn Filesystem, path: &Path) -> Result<Input> {
+    Ok(BufReader::new(fs.open(path).map_err(Kind::Open)?))
+}
+
+fn failed(format: Archive) -> impl Fn(kolli::Error) -> Error {
+    move |e| Kind::PackageRead(format, e).into()
+}
+
+pub(super) fn metadata(
+    format: Archive,
+    fs: &dyn Filesystem,
+    path: &Path,
+) -> Result<Option<Metadata>> {
+    let failed = failed(format);
+
+    let found = |name: &str, version: Option<&str>, architecture: &str| {
+        Some(Metadata {
+            format,
+            name: name.to_owned(),
+            version: version.map(str::to_owned),
+            architecture: architecture.to_owned(),
+        })
+    };
+
+    Ok(match format {
+        Archive::Deb => {
+            let r = deb::Reader::new(open(fs, path)?).map_err(failed)?;
+            found(r.name(), r.version().map(upstream), r.architecture())
+        }
+        Archive::Rpm => {
+            let r = rpm::Reader::new(open(fs, path)?).map_err(failed)?;
+            found(r.name(), Some(r.version()), r.architecture())
+        }
+        Archive::Msi => {
+            let r = msi::Reader::new(open(fs, path)?).map_err(failed)?;
+            found(r.name(), Some(r.version()), r.architecture())
+        }
+        Archive::Msix => {
+            let r = msix::Reader::new(open(fs, path)?).map_err(failed)?;
+            found(r.name(), Some(r.version()), r.architecture())
+        }
+        Archive::TarGz | Archive::Zip | Archive::TarXz | Archive::TarZst => None,
+    })
+}
+
+/// The version of the project that a deb is of, which is without the epoch and
+/// the revision of the package.
+fn upstream(version: &str) -> &str {
+    let version = version.split_once(':').map_or(version, |(_, rest)| rest);
+    version.rsplit_once('-').map_or(version, |(rest, _)| rest)
+}
+
+pub(super) fn read_deb(
+    fs: &dyn Filesystem,
+    path: &Path,
+    reader: &mut dyn FnMut(&mut dyn Entry) -> Result<()>,
+) -> Result<()> {
+    let failed = failed(Archive::Deb);
+    let mut package = deb::Reader::new(open(fs, path)?).map_err(&failed)?;
+    let mut files = package.files().map_err(&failed)?;
+
+    while let Some(mut file) = files.next_file().map_err(&failed)? {
+        let kind = match file.kind() {
+            deb::FileKind::File => EntryKind::File,
+            deb::FileKind::Directory => EntryKind::Dir,
+            deb::FileKind::Symlink { target } => EntryKind::Symlink(target.to_owned()),
+            deb::FileKind::HardLink { target } => EntryKind::Hardlink(target.to_owned()),
+            _ => EntryKind::Unsupported,
+        };
+
+        reader(&mut PackageEntry {
+            name: file.path().to_owned(),
+            kind,
+            size: file.size(),
+            mode: Some(file.mode()),
+            contents: &mut file,
+        })?;
+    }
+
+    Ok(())
+}
+
+pub(super) fn read_rpm(
+    fs: &dyn Filesystem,
+    path: &Path,
+    reader: &mut dyn FnMut(&mut dyn Entry) -> Result<()>,
+) -> Result<()> {
+    let failed = failed(Archive::Rpm);
+    let mut package = rpm::Reader::new(open(fs, path)?).map_err(&failed)?;
+    let mut files = package.files().map_err(&failed)?;
+
+    // These come before the file which they are another name for, while an
+    // entry has to be for an earlier one.
+    let mut links = Vec::new();
+
+    while let Some(mut file) = files.next_file().map_err(&failed)? {
+        // Only mentioned, since it is made by what is in the package.
+        if file.flags().contains(FileFlags::GHOST) {
+            continue;
+        }
+
+        let name = file.path().to_owned();
+        let mode = Some(file.mode());
+
+        let kind = match file.kind() {
+            rpm::FileKind::File => EntryKind::File,
+            rpm::FileKind::Directory => EntryKind::Dir,
+            rpm::FileKind::Symlink { target } => EntryKind::Symlink(target.to_owned()),
+            rpm::FileKind::HardLink { target } => {
+                links.push((name, EntryKind::Hardlink(target.to_owned()), mode));
+                continue;
+            }
+            _ => EntryKind::Unsupported,
+        };
+
+        reader(&mut PackageEntry {
+            name,
+            kind,
+            size: file.size(),
+            mode,
+            contents: &mut file,
+        })?;
+    }
+
+    for (name, kind, mode) in links {
+        reader(&mut PackageEntry {
+            name,
+            kind,
+            size: 0,
+            mode,
+            contents: &mut io::empty(),
+        })?;
+    }
+
+    Ok(())
+}
+
+pub(super) fn read_msi(
+    fs: &dyn Filesystem,
+    path: &Path,
+    reader: &mut dyn FnMut(&mut dyn Entry) -> Result<()>,
+) -> Result<()> {
+    let failed = failed(Archive::Msi);
+    let mut package = msi::Reader::new(open(fs, path)?).map_err(&failed)?;
+    let mut files = package.files().map_err(&failed)?;
+
+    while let Some(mut file) = files.next_file().map_err(&failed)? {
+        let inside = file.attributes() & MSI_NONCOMPRESSED == 0
+            && file.cabinet().is_some_and(|name| name.starts_with('#'));
+
+        if !inside {
+            return Err(Kind::MsiOutside(file.path().to_owned()).into());
+        }
+
+        reader(&mut PackageEntry {
+            name: file.path().replace('\\', "/"),
+            kind: EntryKind::File,
+            size: file.size(),
+            mode: None,
+            contents: &mut file,
+        })?;
+    }
+
+    Ok(())
+}
+
+pub(super) fn read_msix(
+    fs: &dyn Filesystem,
+    path: &Path,
+    reader: &mut dyn FnMut(&mut dyn Entry) -> Result<()>,
+) -> Result<()> {
+    let failed = failed(Archive::Msix);
+    let mut package = msix::Reader::new(open(fs, path)?).map_err(&failed)?;
+    let mut files = package.files().map_err(&failed)?;
+
+    while let Some(mut file) = files.next_file().map_err(&failed)? {
+        // The others describe the package, such as its signature.
+        if file.kind() != msix::FileKind::Payload {
+            continue;
+        }
+
+        reader(&mut PackageEntry {
+            name: file.path().replace('\\', "/"),
+            kind: EntryKind::File,
+            size: file.size(),
+            mode: None,
+            contents: &mut file,
+        })?;
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::upstream;
+
+    #[test]
+    fn upstream_versions() {
+        for (version, expected) in [
+            ("1.2.3", "1.2.3"),
+            ("1.2.3-1", "1.2.3"),
+            ("1:1.2.3-1ubuntu2", "1.2.3"),
+            ("2:1.0-rc1-3", "1.0-rc1"),
+            ("1.2+dfsg~rc1-1", "1.2+dfsg~rc1"),
+        ] {
+            assert_eq!(upstream(version), expected);
+        }
+    }
+}

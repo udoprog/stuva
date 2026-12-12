@@ -1,5 +1,6 @@
 //! Icons in the menu of applications.
 
+use std::io::Cursor;
 use std::path::PathBuf;
 
 use stuva::fs::Filesystem;
@@ -148,7 +149,6 @@ async fn chosen_ones_belong_to_the_package() {
     release_vodka(&env, "0.6.1", 1);
     let install = ["install", "owner/vodka", "--platform", "windows"];
     env.ok(&[&install[..], &["--desktop"]].concat()).await;
-    let bundled = env.read(env.path(ICON));
 
     // Relative to where stuva is run, and only needed this once.
     env.put(env.path("pictures/mine.txt"), SVG);
@@ -225,7 +225,9 @@ async fn chosen_ones_belong_to_the_package() {
     assert_eq!(env.assets(), [path]);
 
     env.ok(&["entry", "edit", "vodka", "v", "--reset"]).await;
-    assert_eq!(env.shown(DESKTOP, env.path(ICON)).len(), bundled.len());
+    let bundled = env.shown(DESKTOP, env.path(ICON));
+    let bundled = ico::IconImage::read_png(Cursor::new(bundled)).unwrap();
+    assert_eq!(bundled.rgba_data(), icon(2).0);
     assert!(env.assets().is_empty());
 
     env.ok(&edit(&["--icon", "mine"])).await;

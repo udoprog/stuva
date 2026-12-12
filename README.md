@@ -63,6 +63,9 @@ packages, see [Installing stuva][installing].
 * **It works with what is already there.** Point it at a GitHub repository, a
   URL or a file that you have: `.tar.gz`, `.zip`, `.tar.xz` or `.tar.zst`. It
   figures out the name, the version and what to install.
+* **Packages for other systems work too.** A `.deb`, `.rpm`, `.msi` or `.msix`
+  that you have the URL or file of is unpacked like any other archive, without
+  root, and without running any of the scripts in it.
 * **Programs keep working.** Every archive stays together in a directory of its
   own, so programs still find their libraries and data. Only what the rest of
   your system looks for is exposed, in the [XDG directories]: programs, manual

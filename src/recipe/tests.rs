@@ -420,6 +420,7 @@ fn decide(recipe: &str, items: &[Item]) -> Result<(Vec<String>, Vec<String>), St
         host: &HOST,
         name: "app",
         recipe: Some(&recipe),
+        package: None,
     };
 
     match strategy::decide(&cx) {

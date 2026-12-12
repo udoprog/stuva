@@ -1,7 +1,7 @@
 //! Working out which project, version and platform an archive is for.
 
-use crate::archive::Archive;
-use crate::platform::{Platform, Word};
+use crate::archive::{Archive, Metadata};
+use crate::platform::{Arch, Platform, Word};
 use crate::version::{is_numbered_prerelease, is_prerelease_word};
 
 /// Words which describe the packaging rather than the project.
@@ -169,11 +169,16 @@ pub fn parse_version_only(segment: &str) -> Option<String> {
     (version.tokens == tokens.len()).then_some(version.text)
 }
 
+const METADATA: &str = "the metadata of the package";
+
 /// Names which are used for lack of a better one.
 const GENERIC: &[&str] = &[
     "app", "archive", "artifact", "bin", "binaries", "binary", "build", "bundle", "dist",
     "download", "latest", "nightly", "out", "output", "package", "release", "releases", "stable",
 ];
+
+/// What installers are called when their name does not say what they install.
+const INSTALLERS: &[&str] = &["install", "installer", "setup"];
 
 /// Something that was found out, and how.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -197,6 +202,8 @@ pub struct Evidence<'a> {
     pub tag: Option<&'a str>,
     /// Segments of the URLs it was downloaded from, other than its name.
     pub segments: &'a [String],
+    /// What it says about itself, if it is a package.
+    pub package: Option<&'a Metadata>,
 }
 
 /// Which project an archive is for.
@@ -205,9 +212,17 @@ pub struct Identity {
     pub name: Option<Found>,
     pub version: Option<Found>,
     pub platform: Platform,
+    /// Whether this is a package, in which case it is certain which platform it
+    /// is for.
+    pub is_package: bool,
 }
 
 impl Identity {
+    /// The platform that a package is for.
+    pub fn package(&self) -> Option<Platform> {
+        self.is_package.then_some(self.platform)
+    }
+
     pub fn determine(e: &Evidence<'_>) -> Self {
         let stem = Archive::split_name(e.file).map_or(e.file, |(stem, _)| stem);
         let file = parse(stem);
@@ -226,8 +241,21 @@ impl Identity {
 
         let repo = e.repo.and_then(|repo| repo.rsplit('/').next());
 
+        // What is for Windows tends to have a title or the name of the
+        // publisher in it, rather than what it is usually called.
+        let (proper, title) = match e.package {
+            Some(package) if package.format.is_rooted() => (clean_name(&package.name), None),
+            Some(package) => (None, title_name(&package.name)),
+            None => (None, None),
+        };
+
+        let file_name = name(file.name.as_deref())
+            .filter(|name| e.package.is_none() || !INSTALLERS.contains(&name.as_str()));
+
         let name = found(e.given.0.and_then(clean_name), "as given")
-            .or_else(|| found(name(file.name.as_deref()), "the name of the archive"))
+            .or_else(|| found(proper, METADATA))
+            .or_else(|| found(file_name, "the name of the archive"))
+            .or_else(|| found(title, METADATA))
             .or_else(|| found(name(root.name.as_deref()), "the directory in the archive"))
             .or_else(|| found(repo.and_then(clean_name), "the name of the repository"));
 
@@ -248,6 +276,10 @@ impl Identity {
 
         let version = found(version(e.given.1), "as given")
             .or_else(|| found(version(tagged(true)), "the tag of the release"))
+            .or_else(|| {
+                let package = e.package.and_then(|package| package.version.as_deref());
+                found(version(package), METADATA)
+            })
             .or_else(|| found(version(file.version.as_deref()), "the name of the archive"))
             .or_else(|| {
                 found(
@@ -258,17 +290,50 @@ impl Identity {
             .or_else(|| found(version(segment().as_deref()), "the URL"))
             .or_else(|| found(version(tagged(false)), "the tag of the release"));
 
-        let platform = if file.platform.is_empty() {
-            root.platform
-        } else {
-            file.platform
+        let platform = match e.package {
+            Some(package) => Platform {
+                os: package.format.package_os(),
+                arch: package_arch(&package.architecture),
+                libc: None,
+            },
+            None if file.platform.is_empty() => root.platform,
+            None => file.platform,
         };
 
         Self {
             name,
             version,
             platform,
+            is_package: e.package.is_some(),
         }
+    }
+}
+
+/// The name in something like `Tool 1.2 (x64)`.
+fn title_name(title: &str) -> Option<String> {
+    parse(title)
+        .name
+        .and_then(|name| clean_name(&name))
+        .or_else(|| clean_name(title))
+}
+
+/// The architecture that a package is for, or `None` if that is any or one that
+/// is not known.
+fn package_arch(text: &str) -> Option<Arch> {
+    let text = text.to_ascii_lowercase();
+
+    match Word::parse(&text) {
+        Some(Word::Arch(arch)) => return Some(arch),
+        Some(..) => return None,
+        None => {}
+    }
+
+    match text.as_str() {
+        "intel" => Some(Arch::X86),
+        _ if text.starts_with("x86_64_v") => Some(Arch::X86_64),
+        // Such as `armel` and `armv7hl`.
+        _ if text.starts_with("arm") => Some(Arch::Other("arm")),
+        _ => None,
     }
 }
 
@@ -509,6 +574,7 @@ fn split_glued(text: &str) -> Option<(&str, &str, Option<Word>)> {
 #[cfg(test)]
 mod tests {
     use super::{Evidence, Identity, Tag, clean, parse, parse_version_only};
+    use crate::archive::{Archive, Metadata};
 
     #[test]
     fn identities() {
@@ -578,6 +644,100 @@ mod tests {
             let own = |p: Option<(&str, &'static str)>| p.map(|(v, f)| (v.to_owned(), f));
             assert_eq!(pair(&found.name), own(name), "{evidence:?}");
             assert_eq!(pair(&found.version), own(version), "{evidence:?}");
+        }
+    }
+
+    #[test]
+    fn packages() {
+        const METADATA: &str = "the metadata of the package";
+        const FILE: &str = "the name of the archive";
+        const TAG: &str = "the tag of the release";
+
+        for (format, about, file, tag, name, version, platform) in [
+            (
+                Archive::Deb,
+                ("ripgrep", "14.1.0", "amd64"),
+                "rg_9_arm64.deb",
+                None,
+                ("ripgrep", METADATA),
+                ("14.1.0", METADATA),
+                "x86_64-linux",
+            ),
+            (
+                Archive::Deb,
+                ("python3.12", "3.12.1~rc1", "all"),
+                "a.deb",
+                Some("v3.12.1-rc1"),
+                ("python3.12", METADATA),
+                ("3.12.1-rc1", TAG),
+                "linux",
+            ),
+            (
+                Archive::Rpm,
+                ("Tool", "1.0", "noarch"),
+                "a.rpm",
+                Some("nightly"),
+                ("tool", METADATA),
+                ("1.0", METADATA),
+                "linux",
+            ),
+            (
+                Archive::Rpm,
+                ("tool", "1.0", "armv7hl"),
+                "a.rpm",
+                None,
+                ("tool", METADATA),
+                ("1.0", METADATA),
+                "arm-linux",
+            ),
+            (
+                Archive::Msi,
+                ("Hello Tool 1.0 (x64)", "1.0.0", "x64"),
+                "hello-1.0-x64.msi",
+                None,
+                ("hello", FILE),
+                ("1.0.0", METADATA),
+                "x86_64-windows",
+            ),
+            (
+                Archive::Msi,
+                ("Hello Tool 1.0 (x64)", "1.0.0", "Intel"),
+                "Setup-1.0.msi",
+                None,
+                ("hello-tool", METADATA),
+                ("1.0.0", METADATA),
+                "x86-windows",
+            ),
+            (
+                Archive::Msix,
+                ("Publisher.Product", "1.2.3.0", "neutral"),
+                "download",
+                None,
+                ("publisher.product", METADATA),
+                ("1.2.3.0", METADATA),
+                "windows",
+            ),
+        ] {
+            let package = Metadata {
+                format,
+                name: about.0.to_owned(),
+                version: Some(about.1.to_owned()),
+                architecture: about.2.to_owned(),
+            };
+
+            let found = Identity::determine(&Evidence {
+                file,
+                tag,
+                package: Some(&package),
+                ..Evidence::default()
+            });
+
+            let pair = |f: &Option<super::Found>| f.clone().map(|f| (f.value, f.from));
+            let own = |(value, from): (&str, &'static str)| Some((value.to_owned(), from));
+            assert_eq!(pair(&found.name), own(name), "{package:?}");
+            assert_eq!(pair(&found.version), own(version), "{package:?}");
+            assert_eq!(found.platform.to_string(), platform, "{package:?}");
+            assert_eq!(found.package(), Some(found.platform));
         }
     }
 

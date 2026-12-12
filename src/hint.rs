@@ -112,7 +112,11 @@ pub fn install(install: &Install, host: &Host, same_file: bool) -> String {
     let last = segments.pop().unwrap_or_default();
     let file = install.asset.as_deref().unwrap_or(&last);
 
+    let package = Archive::split_name(file).is_some_and(|(_, archive)| archive.is_package());
+
     let source = match (&install.repo, &install.tag) {
+        // Packages are not picked from a release, so it has to be named.
+        _ if package && same_file => install.url.clone(),
         (Some(repo), Some(tag)) => format!("{repo}@{tag}"),
         _ => install.url.clone(),
     };
@@ -134,7 +138,8 @@ pub fn install(install: &Install, host: &Host, same_file: bool) -> String {
     let named = parsed.name.is_some() && identity.name.is_some_and(|n| n.value == install.name);
     let versioned = identity.version.is_some_and(|v| v.value == install.version);
 
-    if !named || !versioned {
+    // What a package says about itself goes before that.
+    if package || !named || !versioned {
         let name = format!("{}@{}", install.name, install.version);
         out.push_str(&format!(" --as {}", argument(&name)));
     }
@@ -145,6 +150,7 @@ pub fn install(install: &Install, host: &Host, same_file: bool) -> String {
 
     if same_file
         && variant
+        && !package
         && let Some(asset) = &install.asset
     {
         out.push_str(&format!(" --asset {}", argument(asset)));

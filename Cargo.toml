@@ -3,7 +3,7 @@ name = "stuva"
 version = "0.0.3"
 authors = ["John-John Tedro <udoprog@tedro.se>"]
 edition = "2024"
-rust-version = "1.95"
+rust-version = "1.100"
 description = "Install prebuilt release archives into your home directory, and keep track of them"
 documentation = "https://udoprog.github.io/stuva/#/manual/"
 readme = "README.md"
@@ -20,6 +20,7 @@ flate2 = "1.1.11"
 getrandom = "0.4.4"
 glob = "0.3.4"
 ico = "0.6.0"
+kolli = "0.2.0"
 lzma-rust2 = { version = "0.26.1", default-features = false, features = ["std", "xz"] }
 object = { version = "0.41.1", default-features = false, features = ["read_core", "pe", "unaligned"] }
 percent-encoding = "2.3.2"

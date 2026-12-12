@@ -300,7 +300,9 @@ impl Recipe {
         let mut release = release.clone();
 
         release.assets.retain(|asset| {
-            matches(&rules.asset, &asset.name) && Archive::split_name(&asset.name).is_some()
+            matches(&rules.asset, &asset.name)
+                && Archive::split_name(&asset.name)
+                    .is_some_and(|(_, archive)| !archive.is_package())
         });
 
         Some(release)

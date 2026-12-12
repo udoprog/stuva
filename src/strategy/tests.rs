@@ -89,6 +89,7 @@ fn check_for(host: &Host, name: &str, items: &[Item], strategy: &str, expected: 
         host,
         name,
         recipe: None,
+        package: None,
     };
 
     match decide(&cx) {
@@ -291,6 +292,7 @@ fn graphical_programs() {
         host: &HOST.with(Platform::WINDOWS),
         name: "vodka",
         recipe: None,
+        package: None,
     };
 
     let Outcome::Planned(_, mut plan) = decide(&cx) else {
@@ -347,6 +349,7 @@ fn rejects() {
             host: &HOST,
             name: "a",
             recipe: None,
+            package: None,
         };
 
         assert!(matches!(decide(&cx), Outcome::Rejected(reasons) if reasons.len() == 3));
