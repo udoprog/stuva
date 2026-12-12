@@ -7,16 +7,28 @@ Linux. A recipe fills in what is missing.
 
 A recipe is for a *kind* of project and never names a specific one. It says what
 the files of such a project are called, and stuva uses it for whatever has files
-like that. There are none built into stuva yet, but you can write your own.
+like that. You can also write your own.
+
+## Those which are built in
+
+* `wine-scripts` is for a program for Windows that comes with its own scripts to
+  run it on Linux: `linux/setup.sh`, which is run once, and `linux/run.sh`. They
+  are exposed as `<name>-setup` and `<name>`. If a release has both a
+  `-linux-FULL.zip` and a `-linux-UPDATE.zip`, the full one is installed. The
+  scripts choose what to run the program with, while stuva gives them [a Wine
+  prefix](windows.md#projects-with-their-own-scripts).
 
 ## Writing one
 
-Recipes are TOML files in `~/.config/stuva/recipes`, named after the recipe.
-This one could be `wine-scripts.toml`:
+Recipes are TOML files in `~/.config/stuva/recipes`, named after the recipe. One
+with the same name as one that is built in replaces it. This is
+`wine-scripts.toml`:
 
 ```toml
 description = "Program for Windows with its own scripts for Linux"
 notes = "Run {name}-setup once before the first start."
+platform = "linux"
+wine_prefix = true
 
 [release]
 detect = ["*-linux-FULL.zip", "*-linux-UPDATE.zip"]
@@ -32,7 +44,12 @@ detect = ["linux/run.sh", "linux/setup.sh", "bin/*.exe"]
 
 * `description` tells you what it is for when you have to choose.
 * `notes` is shown once something has been installed, with one note on each line.
-  It can be left out.
+  Updates only show it if it has changed. It can be left out.
+* `platform` is what the programs that it exposes run on, written like for
+  `--platform`. The recipe does not match when installing for anything else. It
+  can be left out if they run anywhere.
+* `wine_prefix` is for scripts that run something through Wine or Proton. With
+  `true` they get a `WINEPREFIX` that belongs to the project.
 * `[release]` is about the files of a release on GitHub. The recipe matches if
   there is a file for every pattern in `detect`, and `asset` is the one to
   download.
@@ -112,7 +129,7 @@ removing the recipe has an effect the next time.
 ## What goes first
 
 What you ask for goes before what a recipe says, so `--asset` still decides what
-to download, and you are still asked about [programs for Windows](windows.md)
+to download, `--platform windows` passes over recipes that are for Linux, and you are still asked about [programs for Windows](windows.md)
 unless the recipe exposes something that runs without Wine.
 
 If the latest release only has some of the files that a recipe looks for, and an

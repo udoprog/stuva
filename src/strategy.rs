@@ -24,7 +24,7 @@ use relative_path::{RelativePath, RelativePathBuf};
 
 use crate::format::Format;
 use crate::identify;
-use crate::platform::{Host, Os};
+use crate::platform::{Host, Os, Word};
 use crate::recipe::Recipe;
 use crate::tree::{NodeKind, Tree};
 
@@ -71,6 +71,9 @@ pub enum LinkKind {
     /// A script which runs it by its real path. Scripts tend to look for files
     /// relative to `$0`, which would be wrong through a symbolic link.
     Wrapper,
+    /// The same, for a script which runs something through Wine by itself. It
+    /// is told to use the prefix of the project.
+    WineWrapper,
     /// A script which runs a program for Windows through Wine.
     Wine,
     /// A desktop entry, rewritten to run the exposed program.
@@ -103,7 +106,7 @@ macro_rules! text {
 }
 
 text!(Area { Bin = "bin", Data = "data" });
-text!(LinkKind { Symlink = "symlink", Wrapper = "wrapper", Wine = "wine", Desktop = "desktop", Launcher = "launcher", Icon = "icon" });
+text!(LinkKind { Symlink = "symlink", Wrapper = "wrapper", WineWrapper = "wine-wrapper", Wine = "wine", Desktop = "desktop", Launcher = "launcher", Icon = "icon" });
 
 /// Something to expose.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,6 +125,8 @@ pub struct Plan {
     pub links: Vec<Link>,
     /// Things worth knowing about what was left out.
     pub notes: Vec<String>,
+    /// What the recipe has to say, which is only worth repeating if it changes.
+    pub advice: Vec<String>,
 }
 
 impl Plan {
@@ -185,8 +190,8 @@ pub fn decide(cx: &Context<'_>) -> Outcome {
     for strategy in strategies {
         match strategy.plan(cx) {
             Ok(mut plan) => {
-                let notes = cx.recipe.iter().flat_map(|recipe| recipe.notes(cx.name));
-                plan.notes.extend(notes);
+                let advice = cx.recipe.iter().flat_map(|recipe| recipe.notes(cx.name));
+                plan.advice.extend(advice);
                 return Outcome::Planned(strategy.name(), plan);
             }
             Err(reason) => rejections.push((strategy.name(), reason)),
@@ -246,6 +251,7 @@ impl Context<'_> {
         runnable: Runnable,
     ) {
         let kind = match runnable {
+            Runnable::Script if self.recipe.is_some_and(|r| r.wine_prefix) => LinkKind::WineWrapper,
             Runnable::Script => LinkKind::Wrapper,
             _ if self.host.os == Os::Windows => LinkKind::Wine,
             _ => LinkKind::Symlink,
@@ -269,13 +275,59 @@ impl Context<'_> {
             .collect()
     }
 
+    /// Scripts that are named after the platform, like `linux/run.sh`. With
+    /// nothing else that runs here, they are likely what does so for programs
+    /// that are for another one.
+    pub fn own_scripts(&self) -> Vec<&RelativePath> {
+        let is_for_host = |path: &RelativePath| {
+            path.as_str()
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|word| Word::parse(word) == Some(Word::Os(self.host.os)))
+        };
+
+        let mut scripts = self
+            .tree
+            .iter()
+            .map(|(path, _)| path)
+            .filter(|path| is_for_host(path) && self.runnable(path) == Runnable::Script)
+            .collect::<Vec<_>>();
+
+        // What is meant to be used is rarely the furthest down.
+        scripts.sort_by_key(|path| path.iter().count());
+        scripts
+    }
+
     /// Describe what the programs which can't be run here are for.
     fn foreign(&self) -> Option<String> {
+        const SHOWN: usize = 4;
+
+        let scripts = self.own_scripts();
+
         self.tree.iter().find_map(|(path, node)| match &node.kind {
             NodeKind::File(format @ Format::Program(os, arch)) if !format.runs_on(self.host) => {
-                let hint = match os {
-                    Os::Windows => ", use --platform windows to run it through Wine",
-                    _ => "",
+                let hint = match (os, scripts.as_slice()) {
+                    (Os::Windows, []) => {
+                        String::from(", use --platform windows to run it through Wine")
+                    }
+                    (Os::Windows, scripts) => {
+                        let list = scripts
+                            .iter()
+                            .take(SHOWN)
+                            .map(|path| path.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+
+                        let more = match scripts.len().saturating_sub(SHOWN) {
+                            0 => String::new(),
+                            n => format!(" and {n} more"),
+                        };
+
+                        format!(
+                            ", but there are scripts for {} which a recipe can expose: {list}{more}",
+                            self.host.os
+                        )
+                    }
+                    _ => String::new(),
                 };
 
                 Some(format!(

@@ -17,10 +17,11 @@ use crate::archive::Archive;
 use crate::fs::{Filesystem, Kind, optional};
 use crate::github::Release;
 use crate::identify;
+use crate::platform::{Host, Platform};
 use crate::tree::{NodeKind, Tree, confine};
 
 /// What is in the `recipes` directory, by name.
-const BUNDLED: &[(&str, &str)] = &[];
+const BUNDLED: &[(&str, &str)] = &[("wine-scripts", include_str!("../recipes/wine-scripts.toml"))];
 
 /// What to use to not use any recipe, so there can't be one by that name.
 const NONE: &str = "none";
@@ -67,6 +68,9 @@ struct File {
     description: String,
     #[serde(default)]
     notes: String,
+    platform: Option<String>,
+    #[serde(default)]
+    wine_prefix: bool,
     release: Option<ReleaseFile>,
     archive: Option<ArchiveFile>,
     #[serde(default)]
@@ -92,6 +96,11 @@ pub struct Recipe {
     pub name: String,
     pub description: String,
     notes: String,
+    /// The platform that what it exposes runs on, if it does not run on any.
+    platform: Option<Platform>,
+    /// Whether the scripts it exposes run something through Wine, and are to
+    /// use the prefix of the project for it.
+    pub wine_prefix: bool,
     release: Option<ReleaseRules>,
     /// Patterns of files which are in the archive.
     archive: Option<Vec<Pattern>>,
@@ -109,6 +118,8 @@ struct ReleaseRules {
 
 /// What a recipe might be for.
 pub struct Subject<'a> {
+    /// The platform to install it for.
+    pub host: &'a Host,
     /// The release it is from, if it is from one.
     pub release: Option<&'a Release>,
     /// The name of the archive.
@@ -202,10 +213,20 @@ impl Recipe {
             bail!("there has to be a [release] or an [archive] which tells what it is for");
         }
 
+        let platform = match &file.platform {
+            Some(text) => Some(
+                identify::parse_platform(text)
+                    .with_context(|| format!("{text:?} is not a platform"))?,
+            ),
+            None => None,
+        };
+
         let recipe = Self {
             name: name.to_owned(),
             description: file.description,
             notes: file.notes,
+            platform,
+            wine_prefix: file.wine_prefix,
             release,
             archive,
             programs: file.programs,
@@ -217,11 +238,26 @@ impl Recipe {
     }
 
     /// Compare with the files of a release. `None` if it does not go by those.
-    pub fn in_release(&self, release: &Release) -> Option<Fit> {
+    pub fn in_release(&self, release: &Release, host: &Host) -> Option<Fit> {
         let rules = self.release.as_ref()?;
-        let mut fit = Fit::default();
+        let mut fit = self.fit_platform(host);
         self.look_in_release(rules, release, &mut fit);
         Some(fit)
+    }
+
+    /// Compare with the platform to install something for.
+    fn fit_platform(&self, host: &Host) -> Fit {
+        let mut fit = Fit::default();
+
+        if let Some(platform) = &self.platform
+            && !(platform.os.is_none_or(|os| os == host.os)
+                && platform.arch.is_none_or(|arch| host.runs(arch)))
+        {
+            fit.missing
+                .push(format!("it is for {platform}, not {host}"));
+        }
+
+        fit
     }
 
     fn look_in_release(&self, rules: &ReleaseRules, release: &Release, fit: &mut Fit) {
@@ -253,7 +289,7 @@ impl Recipe {
 
     /// Compare with an archive, and the release that it is from.
     pub fn fit(&self, subject: &Subject<'_>) -> Fit {
-        let mut fit = Fit::default();
+        let mut fit = self.fit_platform(subject.host);
 
         match (&self.release, subject.release) {
             (Some(rules), Some(release)) => {

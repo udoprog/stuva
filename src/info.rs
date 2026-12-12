@@ -34,6 +34,7 @@ pub async fn describe(app: &App, packages: &[Package]) -> Result<String> {
         // of those which are being described.
         let mut in_menu = false;
         let mut uses_wine = false;
+        let mut scripts_use_wine = false;
 
         for package in app.db.versions(name).await? {
             let links = app.db.links(package.id).await?;
@@ -44,6 +45,7 @@ pub async fn describe(app: &App, packages: &[Package]) -> Result<String> {
             });
 
             uses_wine |= links.iter().any(|l| l.link.kind == LinkKind::Wine);
+            scripts_use_wine |= links.iter().any(|l| l.link.kind == LinkKind::WineWrapper);
 
             if packages.iter().any(|p| p.id == package.id) {
                 versions.push((package, links));
@@ -76,17 +78,25 @@ pub async fn describe(app: &App, packages: &[Package]) -> Result<String> {
             )?;
         }
 
-        let (prefix, [wine, proton]) = app.prefix(name).await?;
+        let (prefix, [wine, proton, scripts]) = app.prefix(name).await?;
 
         // These stay for as long as anything is installed, even if it has
         // something for this platform by now.
-        if uses_wine || wine || proton {
+        let uses_wine = uses_wine || wine || proton;
+        let scripts_use_wine = scripts_use_wine || scripts;
+
+        if uses_wine || scripts_use_wine {
             writeln!(out, "  prefixes")?;
 
-            for (what, path, there) in [
-                ("wine", &prefix.wine, wine),
-                ("proton", &prefix.proton, proton),
+            for (what, path, there, shown) in [
+                ("wine", &prefix.wine, wine, uses_wine),
+                ("proton", &prefix.proton, proton, uses_wine),
+                ("scripts", &prefix.scripts, scripts, scripts_use_wine),
             ] {
+                if !shown {
+                    continue;
+                }
+
                 let state = if there { "" } else { " (not used yet)" };
                 field(
                     &mut out,

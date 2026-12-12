@@ -357,6 +357,15 @@ impl App {
 
         let installed = self.db.versions(&name).await?;
 
+        let advice = plan.advice.join("\n");
+        let told = self.db.advice(&name).await? == advice;
+
+        let advise = || {
+            for advice in plan.advice.iter().filter(|_| !told) {
+                tracing::info!("{name}: {advice}");
+            }
+        };
+
         if let Some(other) = installed.iter().find(|p| p.repo != resolved.repo)
             && options.previous.is_none()
             && !options.force
@@ -393,12 +402,14 @@ impl App {
                     tag: resolved.tag,
                     asset: resolved.asset,
                     policy,
+                    advice: advice.clone(),
                     files: self.db.files(same.id).await?,
                     links: plan.links,
                 };
 
                 let _guard = self.commit.lock().await;
                 self.expose_again(package).await?;
+                advise();
                 task.done(format!(
                     "Changed how {name} {version} is exposed, which was already installed"
                 ));
@@ -474,6 +485,7 @@ impl App {
                 tag: resolved.tag,
                 asset: resolved.asset,
                 policy,
+                advice: advice.clone(),
                 files,
                 links: plan.links,
             };
@@ -529,6 +541,8 @@ impl App {
         for note in &plan.notes {
             tracing::info!("{name}: {note}");
         }
+
+        advise();
 
         let from = options
             .previous
@@ -656,7 +670,8 @@ impl App {
         platform: Option<Platform>,
         recipe: Option<&Choice>,
     ) -> Result<github::Release> {
-        let (fits, chosen) = self.fits(&latest, recipe).await?;
+        let target = self.target(platform);
+        let (fits, chosen) = self.fits(&latest, &target, recipe).await?;
 
         if fits.is_empty() || fits.iter().any(|(_, fit)| fit.is_match()) {
             return Ok(latest);
@@ -673,7 +688,7 @@ impl App {
         // project that the recipe is for, if an earlier release has the rest.
         let any = chosen
             || !(self.pick(&latest, options, platform).is_ok()
-                || github::only_for_windows(&latest, &self.target(platform), pick));
+                || github::only_for_windows(&latest, &target, pick));
 
         let wanted = fits
             .into_iter()
@@ -687,7 +702,10 @@ impl App {
         let releases = self.github.releases(repo).await?;
 
         for release in github::earlier(&releases, &latest) {
-            if let Some((recipe, fit)) = wanted.iter().find(|(r, _)| matches_release(r, release)) {
+            if let Some((recipe, fit)) = wanted
+                .iter()
+                .find(|(r, _)| matches_release(r, release, &target))
+            {
                 tracing::info!(
                     "using {} of {repo} by the recipe {}, since {}",
                     release.tag_name,
@@ -707,6 +725,7 @@ impl App {
     async fn fits(
         &self,
         release: &github::Release,
+        target: &Host,
         recipe: Option<&Choice>,
     ) -> Result<(Vec<(&Recipe, Fit)>, bool)> {
         let recipes = self.recipes().await?;
@@ -714,7 +733,7 @@ impl App {
         let compare = |recipes: Vec<_>| {
             recipes
                 .into_iter()
-                .filter_map(|recipe: &Recipe| Some((recipe, recipe.in_release(release)?)))
+                .filter_map(|recipe: &Recipe| Some((recipe, recipe.in_release(release, target)?)))
                 .collect::<Vec<_>>()
         };
 
@@ -811,7 +830,9 @@ impl App {
         let what = format!("{} of {repo}", release.tag_name);
         let mut picks = Vec::new();
 
-        let (fits, chosen) = self.fits(&release, recipe.as_ref()).await?;
+        let (fits, chosen) = self
+            .fits(&release, &self.target(platform), recipe.as_ref())
+            .await?;
 
         for (found, fit) in fits {
             if fit.is_match() {
@@ -1038,7 +1059,10 @@ impl App {
 
             let file = resolved.asset.as_deref().unwrap_or(&cached.row.name);
 
+            let host = self.target(resolved.platform.or(opened.before.platform));
+
             let subject = Subject {
+                host: &host,
                 release: resolved.release.as_ref(),
                 file,
                 tree,
@@ -1160,8 +1184,14 @@ impl App {
         let mut outcome = strategy::decide(&context(target));
 
         // Releases have been dealt with by the names of what is in them, but
-        // what is in anything else is not known until now.
-        if asks && resolved.platform.is_none() && matches!(outcome, Outcome::Rejected(..)) {
+        // what is in anything else is not known until now. Scripts of its own
+        // are there to be used instead of running it directly.
+        if asks
+            && resolved.platform.is_none()
+            && matches!(outcome, Outcome::Rejected(..))
+            && (recipe.is_some_and(Recipe::has_programs)
+                || context(target).own_scripts().is_empty())
+        {
             let other = strategy::decide(&context(&windows));
 
             if matches!(other, Outcome::Planned(..)) {
@@ -1544,14 +1574,15 @@ impl App {
         Ok(size)
     }
 
-    /// The prefixes of a project, and whether those of Wine and Proton are
-    /// there, which they are once they have been used.
-    pub async fn prefix(&self, name: &str) -> Result<(Prefix, [bool; 2])> {
+    /// The prefixes of a project, and whether those of Wine, Proton and its own
+    /// scripts are there, which they are once they have been used.
+    pub async fn prefix(&self, name: &str) -> Result<(Prefix, [bool; 3])> {
         let prefix = self.dirs.prefix(name);
         let fs = self.fs.clone();
 
         run_blocking(move || {
-            let there = [&prefix.wine, &prefix.proton].map(|path| fs.canonicalize(path).is_ok());
+            let there = [&prefix.wine, &prefix.proton, &prefix.scripts]
+                .map(|path| fs.canonicalize(path).is_ok());
             Ok((prefix, there))
         })
         .await
@@ -1701,6 +1732,7 @@ impl App {
         let releases = self.github.releases(repo).await?;
 
         let policy = self.db.policy(&package.name).await?;
+        let target = self.target(policy.platform);
         let mut unfit = None;
 
         let options = Options {
@@ -1710,7 +1742,7 @@ impl App {
 
         for release in github::newer(&releases, tag, &package.version, prereleases) {
             let what = format!("{} of {repo}", release.tag_name);
-            let (fits, chosen) = self.fits(release, policy.recipe.as_ref()).await?;
+            let (fits, chosen) = self.fits(release, &target, policy.recipe.as_ref()).await?;
 
             if !fits.iter().any(|(_, fit)| fit.is_match()) {
                 if chosen && let Some((recipe, fit)) = fits.first() {
@@ -1724,7 +1756,7 @@ impl App {
                     fit.is_close()
                         && github::earlier(&releases, release)
                             .into_iter()
-                            .any(|earlier| matches_release(recipe, earlier))
+                            .any(|earlier| matches_release(recipe, earlier, &target))
                 });
 
                 if let Some((recipe, fit)) = partial {
@@ -1843,8 +1875,10 @@ fn is_complete(identity: &Identity, tree: &Tree) -> bool {
     identity.name.is_some() && identity.version.is_some() && tree.rejected.is_empty()
 }
 
-fn matches_release(recipe: &Recipe, release: &github::Release) -> bool {
-    recipe.in_release(release).is_some_and(|fit| fit.is_match())
+fn matches_release(recipe: &Recipe, release: &github::Release, target: &Host) -> bool {
+    recipe
+        .in_release(release, target)
+        .is_some_and(|fit| fit.is_match())
 }
 
 /// A recipe which the user has chosen does not match.

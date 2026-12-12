@@ -123,6 +123,8 @@ pub struct NewPackage {
     pub tag: Option<String>,
     pub asset: Option<String>,
     pub policy: Policy,
+    /// What the user has been told by the recipe.
+    pub advice: String,
     pub files: Vec<FileRow>,
     pub links: Vec<Link>,
 }
@@ -138,6 +140,8 @@ struct Read {
     links: TypedStatement<(i64,), LinkRow>,
     #[sql = "SELECT platform, desktop, recipe FROM policies WHERE name = ?"]
     policy: TypedStatement<(String,), PolicyRow>,
+    #[sql = "SELECT advice FROM policies WHERE name = ?"]
+    advice: TypedStatement<(String,), (String,)>,
     #[sql = "SELECT p.name, p.version FROM links AS l JOIN packages AS p ON p.id = l.package_id WHERE l.path = ?"]
     owner: TypedStatement<(String,), (String, String)>,
     #[sql = "SELECT url, file, name, final_url, size, sha256, etag, last_modified FROM archives WHERE url = ?"]
@@ -167,8 +171,8 @@ struct Write {
     >,
     #[sql = "DELETE FROM packages WHERE name = ? AND version = ?"]
     delete_package: TypedStatement<(String, String), ()>,
-    #[sql = "INSERT OR REPLACE INTO policies (name, platform, desktop, recipe) VALUES (?, ?, ?, ?)"]
-    put_policy: TypedStatement<(String, Option<String>, Option<bool>, Option<String>), ()>,
+    #[sql = "INSERT OR REPLACE INTO policies (name, platform, desktop, recipe, advice) VALUES (?, ?, ?, ?, ?)"]
+    put_policy: TypedStatement<(String, Option<String>, Option<bool>, Option<String>, String), ()>,
     #[sql = "DELETE FROM policies WHERE name NOT IN (SELECT name FROM packages)"]
     delete_policies: TypedStatement<(), ()>,
     #[sql = "INSERT INTO files (package_id, path, size, executable, checksum, target) VALUES (?, ?, ?, ?, ?, ?)"]
@@ -376,6 +380,17 @@ impl Db {
         })
     }
 
+    /// What the user has last been told by the recipe of a project.
+    pub(crate) async fn advice(&self, name: &str) -> Result<String> {
+        let key = name.to_owned();
+
+        let row = self
+            .read(move |r| r.advice.bind((key,))?.next().transpose())
+            .await?;
+
+        Ok(row.map(|(advice,)| advice).unwrap_or_default())
+    }
+
     /// The name and version of the package which exposes something at `path`.
     pub(crate) async fn owner(&self, path: String) -> Result<Option<(String, String)>> {
         self.read(move |r| r.owner.bind((path,))?.next().transpose())
@@ -402,7 +417,7 @@ impl Db {
             let platform = p.policy.platform.map(|platform| platform.to_string());
             let recipe = p.policy.recipe.as_ref().map(Choice::as_str);
             w.put_policy
-                .execute((&p.name, platform, p.policy.desktop, recipe))?;
+                .execute((&p.name, platform, p.policy.desktop, recipe, &p.advice))?;
 
             for file in &p.files {
                 w.insert_file.execute((
@@ -534,6 +549,7 @@ mod tests {
             tag: None,
             asset: None,
             policy: Policy::default(),
+            advice: String::new(),
             files: vec![
                 FileRow {
                     path: String::from("a"),
@@ -613,6 +629,7 @@ mod tests {
         for version in ["1", "2"] {
             let package = NewPackage {
                 policy: policy.clone(),
+                advice: format!("told by {version}"),
                 ..package("a", version)
             };
             db.install(package, vec![]).await.unwrap();
@@ -621,6 +638,8 @@ mod tests {
         db.install(package("b", "1"), vec![]).await.unwrap();
         assert_eq!(db.policy("a").await.unwrap(), policy);
         assert_eq!(db.policy("b").await.unwrap(), Policy::default());
+        assert_eq!(db.advice("a").await.unwrap(), "told by 2");
+        assert_eq!(db.advice("b").await.unwrap(), "");
 
         // Kept for as long as there is any version left.
         let delete = |version: &str| db.delete_package(String::from("a"), version.to_owned());

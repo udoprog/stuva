@@ -100,6 +100,7 @@ fn check_for(host: &Host, name: &str, items: &[Item], strategy: &str, expected: 
                     let kind = match l.kind {
                         LinkKind::Symlink => "->",
                         LinkKind::Wrapper => "=>",
+                        LinkKind::WineWrapper => "W>",
                         LinkKind::Wine => "w>",
                         LinkKind::Desktop => "~>",
                         LinkKind::Launcher => "l>",

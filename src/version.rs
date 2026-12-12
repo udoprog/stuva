@@ -23,6 +23,16 @@ pub fn is_prerelease_word(word: &str) -> bool {
     PRERELEASE.contains(&word)
 }
 
+/// Test if a word marks a numbered pre-release, such as `rc.1`, or `rc` with
+/// `1` coming after it. Without a number it might just as well be a variant,
+/// such as the `dev` in `1.0-linux-dev`.
+pub fn is_numbered_prerelease(word: &str, next: Option<&str>) -> bool {
+    let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+
+    is_prerelease_word(word)
+        && (word.ends_with(|c: char| c.is_ascii_digit()) || next.is_some_and(digits))
+}
+
 /// Test if a version is a pre-release.
 pub fn is_prerelease(version: &str) -> bool {
     Key::parse(version).is_some_and(|key| key.stage == Stage::Pre)
@@ -33,7 +43,8 @@ pub fn is_prerelease(version: &str) -> bool {
 ///
 /// This deals with semantic versions, dates and anything else made up of
 /// numbers, optionally followed by a pre-release or a suffix: `1.1.1 <
-/// 1.1.1w`, `2.0-rc.2 < 2.0` and `2026-11-28 < 2026-11-28-1`.
+/// 1.1.1w`, `2.0-rc.2 < 2.0` and `2026-11-28 < 2026-11-28-1`. The variant in
+/// `2.0-linux-rc.2` makes no difference.
 pub fn compare(a: &str, b: &str) -> Option<Ordering> {
     Some(Key::parse(a)?.cmp(&Key::parse(b)?))
 }
@@ -89,6 +100,7 @@ impl<'a> Key<'a> {
 
         // Build metadata does not affect precedence.
         let rest = rest.split_once('+').map_or(rest, |(rest, _)| rest);
+        let rest = without_variant(rest);
         let rest = rest.trim_start_matches(['.', '-', '_']);
 
         let word = rest
@@ -110,6 +122,25 @@ impl<'a> Key<'a> {
             rest: parts(rest),
         })
     }
+}
+
+/// Remove a word between a version and its pre-release, like in `-linux-rc.1`.
+fn without_variant(rest: &str) -> &str {
+    let separators = ['-', '_'];
+
+    let pre = rest
+        .strip_prefix(separators)
+        .and_then(|rest| rest.split_once(separators))
+        .filter(|(variant, _)| !is_prerelease_word(variant))
+        .map(|(_, pre)| pre)
+        .filter(|pre| {
+            let mut words = pre.split(separators);
+            words
+                .next()
+                .is_some_and(|word| is_numbered_prerelease(word, words.next()))
+        });
+
+    pre.unwrap_or(rest)
 }
 
 fn split_digits(s: &str) -> (&str, &str) {
@@ -169,12 +200,23 @@ mod tests {
             ("2026-05-04", "2026-11-28"),
             ("2026-11-28", "2026-11-28-1"),
             ("25.01", "25.07.1"),
+            ("1.3.1-linux-rc.3", "1.3.1-linux-rc.4"),
+            ("1.3.1-linux-rc.4", "1.3.1-linux-rc.10"),
+            ("1.3.1-linux-rc.4", "1.3.1"),
+            ("1.3.1-linux-rc-4", "1.3.1"),
+            ("1.3.1-linux-rc.4", "1.3.1-rc.5"),
+            ("1.3.0", "1.3.1-linux-rc.1"),
         ] {
             assert_eq!(compare(a, b), Some(Ordering::Less), "{a} < {b}");
             assert_eq!(compare(b, a), Some(Ordering::Greater), "{b} > {a}");
         }
 
-        for (a, b) in [("1.0", "1.0.0"), ("v1.2.3", "1.2.3"), ("1.0+a", "1.0+b")] {
+        for (a, b) in [
+            ("1.0", "1.0.0"),
+            ("v1.2.3", "1.2.3"),
+            ("1.0+a", "1.0+b"),
+            ("1.0-linux-rc.1", "1.0-amd-rc.1"),
+        ] {
             assert_eq!(compare(a, b), Some(Ordering::Equal), "{a} = {b}");
         }
 
@@ -183,11 +225,25 @@ mod tests {
 
     #[test]
     fn prereleases() {
-        for v in ["1.0-rc1", "1.0.0-beta.2", "1.0rc2", "1.0.0-dev"] {
+        for v in [
+            "1.0-rc1",
+            "1.0.0-beta.2",
+            "1.0rc2",
+            "1.0.0-dev",
+            "1.0-linux-rc.1",
+            "1.0-linux-rc-1",
+        ] {
             assert!(is_prerelease(v), "{v}");
         }
 
-        for v in ["1.0", "1.0.0-1", "1.1.1w", "nightly", "1.0.0+dev"] {
+        for v in [
+            "1.0",
+            "1.0.0-1",
+            "1.1.1w",
+            "nightly",
+            "1.0.0+dev",
+            "1.0-linux-dev",
+        ] {
             assert!(!is_prerelease(v), "{v}");
         }
     }

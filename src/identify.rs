@@ -2,7 +2,7 @@
 
 use crate::archive::Archive;
 use crate::platform::{Platform, Word};
-use crate::version::is_prerelease_word;
+use crate::version::{is_numbered_prerelease, is_prerelease_word};
 
 /// Words which describe the packaging rather than the project.
 const NOISE: &[&str] = &[
@@ -64,16 +64,21 @@ impl<'a> Tag<'a> {
 /// the archive.
 pub fn parse(stem: &str) -> Parsed {
     // Such as archives of source code, which might only be named after a tag.
+    let tokens = tokenize(stem);
+    let platform_at = |i: usize| tokens.get(i).and_then(|t| platform_word(t.text));
+
     if let Some(version) = parse_version_only(stem) {
+        let mut platform = Platform::default();
+        (0..tokens.len())
+            .filter_map(platform_at)
+            .for_each(|word| platform.add(word));
+
         return Parsed {
             version: Some(version),
+            platform,
             ..Parsed::default()
         };
     }
-
-    let tokens = tokenize(stem);
-
-    let platform_at = |i: usize| tokens.get(i).and_then(|t| platform_word(t.text));
 
     let mut parsed = Parsed::default();
 
@@ -89,11 +94,13 @@ pub fn parse(stem: &str) -> Parsed {
         });
 
     let mut consumed = 0..0;
+    let mut variant = None;
     let mut glued = None;
 
     if let Some((at, version)) = version {
         parsed.version = Some(version.text);
         consumed = at..at + version.tokens;
+        variant = version.variant.map(|n| at + n);
     } else if let Some((name, version, platform)) = tokens.first().and_then(|t| split_glued(t.text))
     {
         // A name directly followed by its version, like `go1.23.4`.
@@ -110,7 +117,7 @@ pub fn parse(stem: &str) -> Parsed {
     let mut name_over = glued.is_some();
 
     for (i, token) in tokens.iter().enumerate() {
-        if consumed.contains(&i) {
+        if consumed.contains(&i) && variant != Some(i) {
             name_over = true;
             continue;
         }
@@ -297,6 +304,9 @@ struct Token<'a> {
 struct Version {
     text: String,
     tokens: usize,
+    /// Which of the tokens is a variant rather than a part of the version, like
+    /// the `linux` in `1.0-linux-rc.1`.
+    variant: Option<usize>,
 }
 
 /// Split on separators, while keeping `x86_64` and `x86-64` in one piece.
@@ -373,6 +383,7 @@ fn version_at(tokens: &[Token<'_>], at: usize, plain: bool) -> Option<Version> {
     let mut version = Version {
         text: number.to_owned(),
         tokens: 1,
+        variant: None,
     };
 
     extend(&mut version, tokens, at);
@@ -381,6 +392,21 @@ fn version_at(tokens: &[Token<'_>], at: usize, plain: bool) -> Option<Version> {
 
 /// Include pre-releases and revisions which come after a version.
 fn extend(version: &mut Version, tokens: &[Token<'_>], at: usize) {
+    let word = |i: usize| tokens.get(at + version.tokens + i).map(|token| token.text);
+
+    // Pre-releases of a variant, like `1.0-linux-rc.1`. The variant is kept,
+    // since that is how the project writes its version.
+    if let (Some(variant), Some(pre)) = (word(0), word(1))
+        && variant.starts_with(|c: char| c.is_ascii_alphabetic())
+        && !is_prerelease_word(variant)
+        && !platform_word(variant).is_some_and(is_arch)
+        && is_numbered_prerelease(pre, word(2))
+    {
+        version.text.push_str(&format!("-{variant}-{pre}"));
+        version.variant = Some(version.tokens);
+        version.tokens += 2;
+    }
+
     while let Some(token) = tokens.get(at + version.tokens) {
         let revision = token.text.len() <= 3 && token.text.bytes().all(|b| b.is_ascii_digit());
 
@@ -417,6 +443,7 @@ fn date_at(tokens: &[Token<'_>], at: usize) -> Option<Version> {
     let mut version = Version {
         text: format!("{year:04}-{month:02}-{day:02}"),
         tokens: 3,
+        variant: None,
     };
 
     extend(&mut version, tokens, at);
@@ -678,6 +705,50 @@ mod tests {
                 "arm-linux",
                 "",
             ),
+            (
+                "larp-v1.3.1-linux-rc.4-linux-FULL",
+                Some("larp"),
+                Some("1.3.1-linux-rc.4"),
+                "linux",
+                "FULL",
+            ),
+            (
+                "larp-v1.3.1-amd-rc.4-windows-amd-FULL",
+                Some("larp"),
+                Some("1.3.1-amd-rc.4"),
+                "windows",
+                "amd amd FULL",
+            ),
+            (
+                "larp-v1.3.1-linux-linux-FULL",
+                Some("larp"),
+                Some("1.3.1"),
+                "linux",
+                "FULL",
+            ),
+            (
+                "tool-1.0-linux-rc-2-x64",
+                Some("tool"),
+                Some("1.0-linux-rc-2"),
+                "x86_64-linux",
+                "",
+            ),
+            (
+                "tool-1.0-x86_64-rc1",
+                Some("tool"),
+                Some("1.0"),
+                "x86_64",
+                "rc1",
+            ),
+            // Headers and the like, rather than a pre-release.
+            (
+                "tool-1.0-linux-dev",
+                Some("tool"),
+                Some("1.0"),
+                "linux",
+                "dev",
+            ),
+            ("v1.0-linux-rc.2", None, Some("1.0-linux-rc.2"), "linux", ""),
             ("linux-amd64", None, None, "x86_64-linux", ""),
             ("i3-4.23", Some("i3"), Some("4.23"), "unknown", ""),
             ("7zip-24.09", Some("7zip"), Some("24.09"), "unknown", ""),
@@ -708,6 +779,8 @@ mod tests {
             ("bun-v1.1.0", "bun-", "1.1.0", true),
             ("2026-11-28", "", "2026-11-28", true),
             ("v2.0.0-rc.1", "", "2.0.0-rc.1", true),
+            ("v1.3.1-linux-rc.4", "", "1.3.1-linux-rc.4", true),
+            ("v1.2.4-linux", "", "1.2.4", true),
             ("r42", "r42", "r42", false),
             ("20240107", "", "20240107", true),
             ("nightly", "nightly", "nightly", false),

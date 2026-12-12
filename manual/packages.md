@@ -134,7 +134,8 @@ ripgrep  14.1.0  ->  16.0.0
 ```
 
 Both take the names of packages to limit what they look at. Pre-releases are
-ignored unless you use `--pre`. Packages which were not installed from GitHub
+ignored unless you use `--pre`, including those of a variant such as
+`1.3.1-linux-rc.4`, which comes before `1.3.1`. Packages which were not installed from GitHub
 can't be updated this way.
 
 If a release does not have a file for your platform yet, stuva goes with the

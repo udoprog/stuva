@@ -5,6 +5,7 @@ use super::{BUNDLED, Recipe, Recipes, Subject};
 use crate::fs::MemoryFs;
 use crate::github::Release;
 use crate::github::tests::release;
+use crate::platform::Platform;
 use crate::strategy::tests::{HOST, Item, tree};
 use crate::strategy::{self, Context, Outcome};
 
@@ -46,6 +47,7 @@ fn fit(recipe: &Recipe, release: Option<&Release>, file: &str, items: &[Item]) -
     let tree = tree(items);
 
     let fit = recipe.fit(&Subject {
+        host: &HOST,
         release,
         file,
         tree: &tree,
@@ -100,7 +102,7 @@ fn matches_releases() {
 
     let recipe = Recipe::parse("a", text).unwrap();
     let full = release("v1", &["a-FULL.zip", "a-FULL.zip.sig", "a.zip"]);
-    assert!(recipe.in_release(&full).unwrap().is_match());
+    assert!(recipe.in_release(&full, &HOST).unwrap().is_match());
 
     // Only archives can be installed.
     let files = recipe.files(&full).unwrap().assets;
@@ -108,7 +110,7 @@ fn matches_releases() {
     assert_eq!(names, ["a-FULL.zip"]);
 
     let none = release("v1", &["a-FULL.exe", "a-FULL.exe.sig"]);
-    let fit_release = recipe.in_release(&none).unwrap();
+    let fit_release = recipe.in_release(&none, &HOST).unwrap();
     assert_eq!(fit_release.reason(), "v1 has no archive like *-FULL.*");
 
     // There is nothing else to go by.
@@ -126,7 +128,7 @@ fn matches_releases() {
 
     let text = "description = 'a'\n[archive]\ndetect = ['a']";
     let recipe = Recipe::parse("a", text).unwrap();
-    assert!(recipe.in_release(&full).is_none());
+    assert!(recipe.in_release(&full, &HOST).is_none());
 }
 
 /// Ordinary projects, with the files of a release and some of those inside of
@@ -203,11 +205,75 @@ fn ordinary_projects_match_nothing() {
 
             assert!(
                 !recipe
-                    .in_release(&release)
+                    .in_release(&release, &HOST)
                     .is_some_and(|fit| fit.is_match())
             );
         }
     }
+}
+
+#[test]
+fn only_for_its_platform() {
+    let archive = "[archive]\ndetect = ['linux/run.sh']";
+
+    for (platform, other, reason) in [
+        ("linux", None, ""),
+        ("x86_64", None, ""),
+        ("macos", None, "it is for macos, not x86_64-linux"),
+        ("aarch64", None, "it is for aarch64, not x86_64-linux"),
+        (
+            "linux",
+            Some(Platform::WINDOWS),
+            "it is for linux, not x86_64-windows",
+        ),
+    ] {
+        let text = format!("description = 'a'\nplatform = '{platform}'\n{archive}");
+        let recipe = Recipe::parse("a", &text).unwrap();
+        let host = other.map_or(HOST, |other| HOST.with(other));
+
+        let fit = recipe.fit(&Subject {
+            host: &host,
+            release: None,
+            file: "a.zip",
+            tree: &tree(ARCHIVE),
+        });
+
+        assert_eq!(fit.reason(), reason);
+    }
+}
+
+/// The files for Linux, and those that are there for others.
+#[test]
+fn wine_scripts() {
+    let recipes = Recipes::load(&MemoryFs::new(), Path::new("/recipes")).unwrap();
+    let recipe = recipes.get("wine-scripts").unwrap();
+
+    let all = release(
+        "v1.3.1",
+        &[
+            "larp-v1.3.1-amd-windows-amd-FULL.zip",
+            "larp-v1.3.1-amd-windows-amd-UPDATE.zip",
+            "larp-v1.3.1-linux-linux-FULL.zip",
+            "larp-v1.3.1-linux-linux-UPDATE.zip",
+            "larp-v1.3.1-windows-FULL.zip",
+            "larp-v1.3.1-windows-UPDATE.zip",
+            "SHA256SUMS.txt",
+        ],
+    );
+    assert!(recipe.in_release(&all, &HOST).unwrap().is_match());
+    let files = recipe.files(&all).unwrap().assets;
+    let names = files.iter().map(|a| a.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(names, ["larp-v1.3.1-linux-linux-FULL.zip"]);
+
+    let windows = release(
+        "v1.3.1-rc.4",
+        &[
+            "larp-v1.3.1-rc.4-windows-FULL.zip",
+            "larp-v1.3.1-rc.4-windows-UPDATE.zip",
+        ],
+    );
+    let fit = recipe.in_release(&windows, &HOST).unwrap();
+    assert!(!fit.is_match() && !fit.is_close());
 }
 
 #[test]
@@ -278,6 +344,7 @@ fn rejects_what_does_not_work() {
             "never matches",
         ),
         (format!("repo = 'a/b'\n{ARCHIVE}"), "unknown field"),
+        (format!("platform = 'x'\n{ARCHIVE}"), "not a platform"),
         (format!("{ARCHIVE}\n[programs]\na = '../b'"), "not the path"),
         (format!("{ARCHIVE}\n[programs]\na = '/b'"), "not the path"),
         (format!("{ARCHIVE}\n[programs]\na = ''"), "not the path"),
@@ -320,7 +387,7 @@ fn decide(recipe: &str, items: &[Item]) -> Result<(Vec<String>, Vec<String>), St
                 .iter()
                 .map(|l| format!("{} {} {}", l.dest, l.kind.as_str(), l.source))
                 .collect(),
-            plan.notes,
+            [plan.notes, plan.advice].concat(),
         )),
         Outcome::Rejected(reasons) => Err(reasons
             .into_iter()

@@ -125,6 +125,22 @@ Proton is in `pfx` inside of its directory:
 WINEPREFIX=~/.local/share/stuva/prefixes/vodka/wine winecfg
 ```
 
+### Projects with their own scripts
+
+Some programs for Windows come with scripts that run them on Linux, which stuva
+exposes instead of the program itself if there is a [recipe](recipes.md) for it.
+Those scripts choose which Wine or Proton to use, so `STUVA_WINE` does not affect
+them. They get a prefix of their own through `WINEPREFIX`, which `stuva info`
+shows as `scripts`. `STUVA_PREFIX` works for them as well.
+
+Such scripts can also keep files elsewhere, such as saves in a directory of
+their own in `~/.local/share`. stuva does not know about those, and never removes
+them.
+
+If there are scripts like that but no recipe for them, stuva does not offer to
+run the program through Wine directly, since it might depend on what they set
+up. You can still ask for it with `--platform windows`.
+
 ### Removing them
 
 The prefixes are removed along with the last version of a project, and **so is

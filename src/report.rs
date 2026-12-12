@@ -102,10 +102,10 @@ impl Inspection {
                     )?;
                 }
 
-                if !plan.notes.is_empty() {
+                if !(plan.notes.is_empty() && plan.advice.is_empty()) {
                     writeln!(out, "\nnotes:")?;
 
-                    for note in &plan.notes {
+                    for note in plan.notes.iter().chain(&plan.advice) {
                         writeln!(out, "  {}", sanitize(note))?;
                     }
                 }
@@ -197,7 +197,7 @@ impl Inspection {
 pub fn how(kind: LinkKind) -> &'static str {
     match kind {
         LinkKind::Symlink => "links to",
-        LinkKind::Wrapper => "runs",
+        LinkKind::Wrapper | LinkKind::WineWrapper => "runs",
         LinkKind::Wine => "uses Wine to run",
         LinkKind::Desktop => "adapted from",
         LinkKind::Launcher => "starts",

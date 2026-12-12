@@ -1,0 +1,15 @@
+description = "Program for Windows with its own scripts for Linux"
+notes = "Run {name}-setup once before the first start."
+platform = "linux"
+wine_prefix = true
+
+[release]
+detect = ["*-linux-FULL.zip", "*-linux-UPDATE.zip"]
+asset = "*-linux-FULL.zip"
+
+[archive]
+detect = ["linux/run.sh", "linux/setup.sh", "bin/*.exe"]
+
+[programs]
+"{name}" = "linux/run.sh"
+"{name}-setup" = "linux/setup.sh"

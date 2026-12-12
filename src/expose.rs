@@ -22,6 +22,13 @@ const MARKER: &str = "# stuva-package: ";
 /// with `$wine_prefix` or `$proton_prefix`.
 const WINE: &str = include_str!("expose/wine.sh");
 
+/// Sets `WINEPREFIX` to `$wine_prefix`.
+const WINE_WRAPPER: &str = r#"# Any WINEPREFIX which already is set is for something else, so only
+# STUVA_PREFIX changes which prefix is used.
+export WINEPREFIX="${STUVA_PREFIX:-$wine_prefix}"
+mkdir -p "$WINEPREFIX" || exit
+"#;
+
 /// Something which is ready to be put in place.
 pub struct Ready {
     pub link: Link,
@@ -87,6 +94,10 @@ pub fn prepare(
             LinkKind::Symlink => Content::Symlink(source),
             LinkKind::Wrapper => Content::File {
                 data: wrapper(name, &source)?.into_bytes(),
+                executable: true,
+            },
+            LinkKind::WineWrapper => Content::File {
+                data: wine_wrapper(name, &source, &dirs.prefix(name))?.into_bytes(),
                 executable: true,
             },
             LinkKind::Wine => {
@@ -290,6 +301,18 @@ pub fn intact(fs: &dyn Filesystem, package: &Path, placed: &Placed) -> bool {
 fn wrapper(name: &str, path: &Path) -> Result<String> {
     let path = quote_path(path)?;
     Ok(format!("{}exec {path} \"$@\"\n", script(name)))
+}
+
+/// A script which runs the one at `path` by its real path, with the prefix that
+/// it is to use for what it runs through Wine.
+fn wine_wrapper(name: &str, path: &Path, prefix: &Prefix) -> Result<String> {
+    let path = quote_path(path)?;
+    let prefix = quote_path(&prefix.scripts)?;
+
+    Ok(format!(
+        "{}wine_prefix={prefix}\n\n{WINE_WRAPPER}exec {path} \"$@\"\n",
+        script(name)
+    ))
 }
 
 /// A script which runs the program for Windows at `path` through Wine.
@@ -544,6 +567,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             Prefix {
                 wine: dir.join("wine"),
                 proton: dir.join("proton"),
+                scripts: dir.join("scripts"),
                 dir,
             }
         }
@@ -674,6 +698,44 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
                 );
                 assert!(chosen.is_dir());
             }
+        }
+
+        assert!(!scripts.path("other").exists());
+    }
+
+    #[test]
+    fn tells_scripts_which_prefix_to_use() {
+        let scripts = Scripts::new();
+        let prefix = scripts.prefix();
+        let chosen = scripts.path("chosen/by me");
+
+        let target = scripts.path("it's/run.sh");
+        fake(&target, "$0 $WINEPREFIX:");
+
+        let text = super::wine_wrapper("a", &target, &prefix).unwrap();
+        assert!(text.contains("\n# stuva-package: a\n"), "{text}");
+        let path = scripts.path("script");
+        fs::write(&path, text).unwrap();
+
+        for (own, expected) in [(None, &prefix.scripts), (Some(&chosen), &chosen)] {
+            let mut command = Command::new("/bin/sh");
+            command
+                .arg(&path)
+                .args(["1 2", "3"])
+                .env_clear()
+                .env("PATH", scripts.path("bin"))
+                .env("WINEPREFIX", scripts.path("other"));
+
+            if let Some(own) = own {
+                command.env("STUVA_PREFIX", own);
+            }
+
+            let output = command.output().unwrap();
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                format!("{} {}: 1 2 3\n", target.display(), expected.display())
+            );
+            assert!(expected.is_dir());
         }
 
         assert!(!scripts.path("other").exists());

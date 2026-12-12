@@ -15,11 +15,11 @@ detect = ["*-FULL.zip", "*-UPDATE.zip"]
 asset = "*-FULL.zip"
 
 [archive]
-detect = ["linux/run.sh", "bin/*.exe"]
+detect = ["scripts/run.sh", "win/*.exe"]
 
 [programs]
-"{name}" = "linux/run.sh"
-"{name}-setup" = "linux/setup.sh"
+"{name}" = "scripts/run.sh"
+"{name}-setup" = "scripts/setup.sh"
 "#;
 
 /// Goes by the archive only.
@@ -27,10 +27,10 @@ const PLAIN: &str = r#"
 description = "Program with a script to start it"
 
 [archive]
-detect = ["linux/run.sh"]
+detect = ["scripts/run.sh"]
 
 [programs]
-"{name}-start" = "linux/run.sh"
+"{name}-start" = "scripts/run.sh"
 "#;
 
 /// Goes by the release only, and wants something else from it.
@@ -42,11 +42,57 @@ detect = ["*-FULL.zip", "*-UPDATE.zip"]
 asset = "*-UPDATE.zip"
 "#;
 
+/// The same files as a program for Windows which has its own scripts for Linux.
+#[cfg(target_os = "linux")]
+fn larp(version: &str) -> Vec<u8> {
+    zip(&[
+        Item::File("Larp/README-LINUX.txt", version.as_bytes()),
+        Item::File("Larp/bin/D3D12/D3D12Core.dll", b"dll"),
+        Item::File("Larp/bin/larp.exe", &windows_program(true, None, &[])),
+        Item::File("Larp/configure.cmd", b"@echo off"),
+        Item::Script("Larp/linux/build.sh", b"#!/usr/bin/env bash\n"),
+        Item::Script("Larp/linux/common.sh", b"# Shared helpers\n"),
+        Item::File("Larp/linux/config.example.env", b"# Settings\n"),
+        Item::Script("Larp/linux/run.sh", b"#!/usr/bin/env bash\n"),
+        Item::Script("Larp/linux/setup.sh", b"#!/usr/bin/env bash\n"),
+        Item::Script("Larp/linux/tests/a.sh", b"#!/usr/bin/env bash\n"),
+    ])
+}
+
+/// What is only meant to go on top of the rest.
+#[cfg(target_os = "linux")]
+fn larp_update(version: &str) -> Vec<u8> {
+    zip(&[
+        Item::File("INSTALL-UPDATE.txt", version.as_bytes()),
+        Item::File("Larp/bin/larp.exe", &windows_program(true, None, &[])),
+        Item::Script("Larp/linux/run.sh", b"#!/usr/bin/env bash\n"),
+        Item::Script("Larp/linux/setup.sh", b"#!/usr/bin/env bash\n"),
+    ])
+}
+
+/// Release it for each of the given platforms, as they are in file names.
+#[cfg(target_os = "linux")]
+fn release_larp(env: &Env, tag: &str, platforms: &[&str]) {
+    let mut assets = Vec::new();
+
+    for platform in platforms {
+        for (kind, data) in [("FULL", larp(tag)), ("UPDATE", larp_update(tag))] {
+            assets.push(Asset::new(
+                &format!("larp-{tag}-{platform}-{kind}.zip"),
+                data,
+            ));
+        }
+    }
+
+    let pre = tag.contains("-rc.");
+    env.server.release_with("owner/larp", tag, pre, assets);
+}
+
 fn app(version: &str) -> Vec<u8> {
     zip(&[
-        Item::Script("game/linux/run.sh", b"#!/bin/sh\n"),
-        Item::Script("game/linux/setup.sh", b"#!/bin/sh\n"),
-        Item::File("game/bin/app.exe", &windows_program(false, None, &[])),
+        Item::Script("game/scripts/run.sh", b"#!/bin/sh\n"),
+        Item::Script("game/scripts/setup.sh", b"#!/bin/sh\n"),
+        Item::File("game/win/app.exe", &windows_program(false, None, &[])),
         Item::File("game/version", version.as_bytes()),
     ])
 }
@@ -95,7 +141,7 @@ async fn one_that_matches_is_used() {
     assert!(!output.stderr.contains("tool: using"), "{output:#?}");
     assert_eq!(env.commands(), ["game", "game-setup", "tool"]);
     let script = env.text("bin/game");
-    let path = env.package("game/1.0/linux/run.sh");
+    let path = env.package("game/1.0/scripts/run.sh");
     assert!(
         script.contains(&format!("exec '{}'", path.display())),
         "{script}"
@@ -112,7 +158,7 @@ async fn one_that_matches_is_used() {
         "skipping v1.2 of owner/game by the recipe scripts, since v1.2 has no file like *-FULL.zip";
     assert!(output.stderr.contains(expected), "{output:#?}");
     env.ok(&["update"]).await;
-    assert!(env.text("bin/game").contains("game/1.1/linux/run.sh"));
+    assert!(env.text("bin/game").contains("game/1.1/scripts/run.sh"));
     assert_eq!(env.ok(&["outdated"]).await.stdout, "");
 
     // And for installing it without any of it being there.
@@ -136,7 +182,7 @@ async fn archive_narrows_it_down() {
     let env = Env::new().await;
     env.recipe("scripts", SCRIPTS);
     let other = SCRIPTS
-        .replace("bin/*.exe", "bin/*.dll")
+        .replace("win/*.exe", "win/*.dll")
         .replace("its own", "other");
     env.recipe("other", &other);
     env.app("v1.0", vec![full("1.0"), update("1.0")]);
@@ -148,9 +194,9 @@ async fn archive_narrows_it_down() {
     let output = env.ok(&["inspect", "owner/game"]).await;
     for expected in [
         "recipe    scripts (Program with its own scripts)\n  strategy  recipe\n",
-        "bin/game runs linux/run.sh",
+        "bin/game runs scripts/run.sh",
         "Run game-setup once",
-        "\nrecipes:\n  scripts matches, and is used\n  other does not match: the archive has no file like bin/*.dll\n",
+        "\nrecipes:\n  scripts matches, and is used\n  other does not match: the archive has no file like win/*.dll\n",
     ] {
         assert!(output.stdout.contains(expected), "{expected}: {output:#?}");
     }
@@ -254,7 +300,7 @@ async fn none_can_be_used() {
     let release = |version: &str| {
         let data = tar_gz(&[
             Item::Program("tool", program(version)),
-            Item::Script("linux/run.sh", b"#!/bin/sh\n"),
+            Item::Script("scripts/run.sh", b"#!/bin/sh\n"),
         ]);
         let asset = Asset::new(&format!("tool-{version}-{}.tar.gz", target()), data);
         env.server.release("owner/tool", version, vec![asset]);
@@ -306,23 +352,23 @@ async fn failing_leaves_what_is_installed() {
 
     // What is in the archive is no longer the same.
     let data = zip(&[
-        Item::Script("linux/run.sh", b"#!/bin/sh\n"),
+        Item::Script("scripts/run.sh", b"#!/bin/sh\n"),
         Item::File("README.md", b"readme"),
     ]);
     let changed = Asset::new("game-1.2-FULL.zip", data);
     env.app("v1.2", vec![changed, update("1.2")]);
-    let expected = "the recipe scripts does not match game-1.2-FULL.zip, since the archive has no file like bin/*.exe";
+    let expected = "the recipe scripts does not match game-1.2-FULL.zip, since the archive has no file like win/*.exe";
     env.fails(&["update"], expected).await;
 
     // It still matches, but one of the programs is gone.
     let data = zip(&[
-        Item::Script("linux/run.sh", b"#!/bin/sh\n"),
-        Item::File("bin/app.exe", &windows_program(false, None, &[])),
+        Item::Script("scripts/run.sh", b"#!/bin/sh\n"),
+        Item::File("win/app.exe", &windows_program(false, None, &[])),
     ]);
     let changed = Asset::new("game-1.3-FULL.zip", data);
     env.app("v1.3", vec![changed, update("1.3")]);
     let output = env.fails(&["update"], "the recipe scripts does not").await;
-    let expected = "linux/setup.sh is missing";
+    let expected = "scripts/setup.sh is missing";
     assert!(output.stderr.contains(expected), "{output:#?}");
 
     // The recipe itself is gone.
@@ -331,7 +377,7 @@ async fn failing_leaves_what_is_installed() {
         .await;
 
     assert_eq!(env.ok(&["list"]).await.stdout.lines().count(), 1);
-    assert!(env.text("bin/game").contains("game/1.0/linux/run.sh"));
+    assert!(env.text("bin/game").contains("game/1.0/scripts/run.sh"));
     assert_eq!(env.ok(&["verify"]).await.stdout, "game 1.0: ok\n");
 }
 
@@ -411,7 +457,7 @@ async fn windows_is_still_asked_about() {
     const QUESTION: &str = "Install it to be run through Wine?";
 
     let env = Env::new().await;
-    let exe = PLAIN.replace("linux/run.sh", "bin/app.exe");
+    let exe = PLAIN.replace("scripts/run.sh", "win/app.exe");
     env.recipe("exe", &exe);
 
     let path = env.path("game-1.0.zip");
@@ -431,7 +477,7 @@ async fn windows_is_still_asked_about() {
     let output = env.answer(&["install", path], "y\n").await;
     assert!(output.ok && output.stderr.contains(QUESTION), "{output:#?}");
     assert_eq!(env.commands(), ["game-start"]);
-    assert!(env.text("bin/game-start").contains("bin/app.exe"));
+    assert!(env.text("bin/game-start").contains("win/app.exe"));
 
     // There is no reason to for something that runs here.
     env.ok(&["remove", "game"]).await;
@@ -466,4 +512,159 @@ async fn invalid_ones_are_named() {
         assert!(text.contains("[31mProgram"), "{output:#?}");
         assert!(!text.contains('\u{1b}'), "{output:#?}");
     }
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn windows_program_with_scripts_for_linux() {
+    const NOTE: &str = "larp: Run larp-setup once before the first start.";
+
+    let env = Env::new().await;
+    release_larp(&env, "v1.3.1-linux-rc.3", &["linux"]);
+    release_larp(&env, "v1.3.1-linux-rc.4", &["linux"]);
+    release_larp(&env, "v1.3.1-rc.4", &["windows"]);
+
+    let output = env.ok(&["install", "owner/larp@v1.3.1-linux-rc.3"]).await;
+    let expected = "Installed larp 1.3.1-linux-rc.3 (larp, larp-setup)";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+    assert!(output.stderr.contains(NOTE), "{output:#?}");
+
+    // Release candidates are told apart, and those for Windows passed over.
+    assert_eq!(env.ok(&["outdated"]).await.stdout, "");
+    let output = env.ok(&["update", "--pre"]).await;
+    let expected = "Installed larp 1.3.1-linux-rc.4, up from 1.3.1-linux-rc.3";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+    assert!(!output.stderr.contains(NOTE), "{output:#?}");
+
+    release_larp(
+        &env,
+        "v1.3.1",
+        &[
+            "amd-windows-amd",
+            "arc-windows-arc",
+            "linux-linux",
+            "windows",
+        ],
+    );
+    let output = env.ok(&["update"]).await;
+    let expected = "Installed larp 1.3.1, up from 1.3.1-linux-rc.4";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+    assert!(!output.stderr.contains(NOTE), "{output:#?}");
+
+    let prefix = env.path("share/stuva/prefixes/larp");
+
+    for (program, script) in [("larp", "run.sh"), ("larp-setup", "setup.sh")] {
+        let text = env.text(&format!("bin/{program}"));
+        let path = env.package("larp/1.3.1/linux").join(script);
+        for expected in [
+            format!("\nwine_prefix='{}/scripts'\n", prefix.display()),
+            format!("\nexec '{}' \"$@\"\n", path.display()),
+        ] {
+            assert!(text.contains(&expected), "{text}");
+        }
+    }
+
+    // Only that prefix is of any use here.
+    let output = env.ok(&["info", "larp"]).await;
+    let expected = format!(
+        "  prefixes\n    scripts   {}/scripts (not used yet)\n\n",
+        prefix.display()
+    );
+    assert!(output.stdout.contains(&expected), "{output:#?}");
+
+    env.put(prefix.join("scripts/pfx/system.reg"), b"");
+    env.put(env.path("share/larp/data/save"), b"saved");
+    let output = env.ok(&["info", "larp"]).await;
+    let expected = expected.replace(" (not used yet)", "");
+    assert!(output.stdout.contains(&expected), "{output:#?}");
+
+    // What the scripts keep elsewhere is not up to stuva.
+    env.ok(&["remove", "larp"]).await;
+    assert!(!env.exists(&prefix));
+    assert!(env.exists(env.path("share/larp/data/save")));
+
+    let output = env.ok(&["install", "owner/larp"]).await;
+    assert!(output.stderr.contains(NOTE), "{output:#?}");
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn scripts_go_before_running_it_directly() {
+    let env = Env::new().await;
+    let put = |name: &str, data: Vec<u8>| {
+        let path = env.path(name);
+        env.put(&path, data);
+        path.to_str().unwrap().to_owned()
+    };
+
+    let full = put("larp-v1.3.1-linux-rc.4-linux-FULL.zip", larp("1"));
+    let update = put("larp-v1.3.1-linux-rc.4-linux-UPDATE.zip", larp_update("1"));
+
+    let output = env.ok(&["inspect", &full]).await;
+    for expected in [
+        "  version   1.3.1-linux-rc.4 (from the name of the archive)\n",
+        "bin/larp runs linux/run.sh\n",
+        "notes:\n  Run larp-setup once before the first start.\n",
+    ] {
+        assert!(output.stdout.contains(expected), "{output:#?}");
+    }
+
+    // Neither asked about nor suggested without the recipe.
+    for args in [
+        &["install", &full, "--recipe", "none"][..],
+        &["install", &update],
+    ] {
+        let output = env.answer(args, "y\n").await;
+        assert!(!output.ok, "{output:#?}");
+        assert!(!output.stderr.contains("through Wine"), "{output:#?}");
+        let expected = "there are scripts for linux which a recipe can expose: ";
+        assert!(output.stderr.contains(expected), "{output:#?}");
+    }
+
+    // It is still there for those who ask for it.
+    let windows = ["install", &full, "--platform", "windows"];
+    let output = env.ok(&windows).await;
+    assert!(!output.stderr.contains("recipe"), "{output:#?}");
+    assert!(env.text("bin/larp").contains("bin/larp.exe"));
+
+    let output = env
+        .fails(
+            &[&windows[..], &["--recipe", "wine-scripts"]].concat(),
+            "the recipe wine-scripts does not match",
+        )
+        .await;
+    let expected = "it is for linux, not x86_64-windows";
+    assert!(
+        cfg!(not(target_arch = "x86_64")) || output.stderr.contains(expected),
+        "{output:#?}"
+    );
+}
+
+#[tokio::test]
+async fn notes_are_repeated_when_they_change() {
+    let env = Env::new().await;
+    env.recipe("scripts", SCRIPTS);
+    env.app("v1.0", vec![full("1.0"), update("1.0")]);
+
+    let output = env.ok(&["install", "owner/game"]).await;
+    assert!(output.stderr.contains("Run game-setup"), "{output:#?}");
+    let output = env.ok(&["install", "owner/game", "--force"]).await;
+    assert!(!output.stderr.contains("Run game-setup"), "{output:#?}");
+
+    env.recipe("scripts", &SCRIPTS.replace("once before", "again before"));
+    env.app("v1.1", vec![full("1.1"), update("1.1")]);
+    let output = env.ok(&["update"]).await;
+    let expected = "game: Run game-setup again before the first start.";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+
+    // Choosing another recipe is also a change.
+    env.recipe(
+        "other",
+        &SCRIPTS.replace("Run {name}-setup", "Do not run it"),
+    );
+    let args = ["install", "owner/game", "--recipe", "other"];
+    let output = env.ok(&args).await;
+    assert!(output.stderr.contains("Changed how"), "{output:#?}");
+    let expected = "game: Do not run it once before the first start.";
+    assert!(output.stderr.contains(expected), "{output:#?}");
 }
