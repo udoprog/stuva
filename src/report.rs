@@ -193,7 +193,7 @@ impl Inspection {
         } else if self.is_complete() && !self.is_installable() {
             writeln!(
                 out,
-                "\nuse --stow to only unpack it, and `stuva entry add` to name what to run in it"
+                "\nuse --stow to only unpack it, and --entry or `stuva entry add` to name what to run in it"
             )?;
         }
 

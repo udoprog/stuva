@@ -22,6 +22,7 @@ use crate::db::{Changes, Db, NewPackage, Package, Placed, Policy, Sha256};
 use crate::dirs::{Dirs, Prefix};
 use crate::entry::{
     self, Choices, Entrypoint, Entrypoints, Exposure, File, Missing, Modified, Names, Origin,
+    Wanted,
 };
 use crate::expose::{self, Occupant, Ready};
 use crate::fs::{Filesystem, Kind, Lock, optional};
@@ -33,7 +34,7 @@ use crate::report::{self, Inspection};
 use crate::source::{self, Source};
 use crate::strategy::{self, Area, Link, Outcome, Plan};
 use crate::system::System;
-use crate::tree::{Tree, confine};
+use crate::tree::{NodeKind, Tree, confine};
 use crate::ui::{self, Task, Ui};
 use crate::unpack::{self, Change};
 use crate::version;
@@ -59,6 +60,8 @@ pub struct Options {
     pub recipe: Option<Choice>,
     /// Whether to only unpack it, without exposing anything on its own.
     pub stow: Option<bool>,
+    /// What to name in it.
+    pub entries: Vec<Wanted>,
     /// The names of what the user has decided on which is allowed to disappear.
     pub allow_missing: Vec<String>,
     /// Replace what is in the way.
@@ -111,6 +114,32 @@ struct Inspected {
     policies: (Policy, Policy),
     /// Whether its scripts are to use the Wine prefix of the project.
     wine_prefix: bool,
+}
+
+/// A version of a project that something to run is looked for in.
+struct Place<'a> {
+    name: &'a str,
+    version: &'a str,
+    policy: &'a Policy,
+    contents: Contents<'a>,
+}
+
+/// Where the files of a package are.
+enum Contents<'a> {
+    Installed(&'a Package),
+    /// In an archive, for what is being installed.
+    Archive(&'a Tree),
+}
+
+/// What something that the user wants to name turned out to be.
+enum Named {
+    New {
+        entry: Entrypoint,
+        /// Whether it has to be decided if it is in the menu of applications.
+        ask: bool,
+    },
+    /// There already is one like it, by this name.
+    Same(String),
 }
 
 /// How to add an entrypoint.
@@ -393,7 +422,7 @@ impl App {
                 },
             outcome,
             recipes,
-            exposure,
+            mut exposure,
             ..
         } = inspection
         else {
@@ -443,17 +472,65 @@ impl App {
             );
         }
 
-        if let Some(same) = installed.iter().find(|p| p.version == version)
-            && !options.force
-        {
-            if same.sha256 != cached.row.sha256 {
-                bail!(
-                    "{name} {version} is already installed from a different archive, use --force to replace it"
-                );
+        let same = installed
+            .iter()
+            .find(|p| p.version == version && !options.force);
+
+        if same.is_some_and(|same| same.sha256 != cached.row.sha256) {
+            bail!(
+                "{name} {version} is already installed from a different archive, use --force to replace it"
+            );
+        }
+
+        let place = Place {
+            name: &name,
+            version: &version,
+            policy: &policy,
+            contents: Contents::Archive(&tree),
+        };
+
+        let added = self
+            .add_wanted(
+                &place,
+                &plan.links,
+                wine_prefix,
+                options,
+                &mut exposure,
+                task,
+            )
+            .await?;
+
+        if let Some(same) = same {
+            // This is not where to find out that somebody has removed it.
+            for Entrypoint { path, .. } in &added {
+                if self.file(same, path).await?.is_none() {
+                    bail!("{path} is missing from {name} {version}, install it again with --force");
+                }
             }
 
-            if policy != before {
-                let changes = agreed(&name, &version, &exposure.missing, &options.allow_missing)?;
+            let names = added
+                .iter()
+                .map(|entry| entry.name.clone())
+                .collect::<Vec<_>>();
+
+            if policy != before || !added.is_empty() {
+                let mut changes =
+                    agreed(&name, &version, &exposure.missing, &options.allow_missing)?;
+                changes.add = added;
+
+                let done = if policy != before {
+                    format!("Changed how {name} {version} is exposed, which was already installed")
+                } else if same.active {
+                    format!(
+                        "Added {} to {name} {version}, which was already installed",
+                        summarize(&names)
+                    )
+                } else {
+                    format!(
+                        "Switched to {name} {version}, which was already installed, and added {}",
+                        summarize(&names)
+                    )
+                };
 
                 let package = NewPackage {
                     name: name.clone(),
@@ -476,9 +553,7 @@ impl App {
                 self.expose_again(package, &exposure).await?;
                 forgotten(&name, &exposure.missing);
                 advise();
-                task.done(format!(
-                    "Changed how {name} {version} is exposed, which was already installed"
-                ));
+                task.done(done);
                 return Ok(());
             }
 
@@ -495,7 +570,8 @@ impl App {
             return Ok(());
         }
 
-        let changes = agreed(&name, &version, &exposure.missing, &options.allow_missing)?;
+        let mut changes = agreed(&name, &version, &exposure.missing, &options.allow_missing)?;
+        changes.add = added;
 
         let n = self.staged.fetch_add(1, Ordering::Relaxed);
         let staging = self.dirs.packages.join(STAGING).join(n.to_string());
@@ -655,6 +731,100 @@ impl App {
         }
 
         Ok(())
+    }
+
+    /// Decide on what the user wants to name in something that is about to be
+    /// installed, and expose it along with the rest. Returns what is new.
+    ///
+    /// What is allowed to disappear is gone by then, so it can be named again
+    /// when it has moved.
+    async fn add_wanted(
+        &self,
+        place: &Place<'_>,
+        planned: &[Link],
+        wine_prefix: bool,
+        options: &Options,
+        exposure: &mut Exposure,
+        task: &Task,
+    ) -> Result<Vec<Entrypoint>> {
+        let Contents::Archive(tree) = place.contents else {
+            return Ok(Vec::new());
+        };
+
+        if options.entries.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let gone = agreed(
+            place.name,
+            place.version,
+            &exposure.missing,
+            &options.allow_missing,
+        )?;
+
+        let mut entrypoints = self.db.entrypoints(place.name).await?;
+
+        entrypoints
+            .explicit
+            .retain(|entry| !gone.forget.contains(&entry.name));
+        entrypoints
+            .modified
+            .retain(|entry| !gone.reset.contains(&entry.automatic));
+
+        let mut added = Vec::<(Entrypoint, bool)>::new();
+
+        for wanted in &options.entries {
+            let named = self
+                .name_entrypoint(place, &entrypoints, planned, wanted.clone())
+                .await?;
+
+            let Named::New { entry, ask } = named else {
+                continue;
+            };
+
+            match added.iter().find(|(other, _)| other.name == entry.name) {
+                Some((other, _)) if other.path == entry.path => {}
+                Some((other, _)) => bail!(
+                    "both {} and {} would be run by {}, use --entry <name>=<path> to tell them apart",
+                    other.path,
+                    entry.path,
+                    entry.name
+                ),
+                None => added.push((entry, ask)),
+            }
+        }
+
+        if added.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        // Nothing is asked until all of them are known to work.
+        for (entry, ask) in &mut added {
+            if *ask {
+                self.ask_for_menu(entry, task).await?;
+            }
+        }
+
+        let added = added
+            .into_iter()
+            .map(|(entry, _)| entry)
+            .collect::<Vec<_>>();
+
+        entrypoints.explicit.extend(added.iter().cloned());
+
+        let with_added = entrypoints.expose(
+            &entry::Target {
+                host: &self.host,
+                policy: place.policy,
+                planned,
+                wine_prefix,
+            },
+            &|path| Ok(File::in_tree(tree, path)),
+        )?;
+
+        let missing = std::mem::replace(exposure, with_added).missing;
+        exposure.missing.extend(missing);
+        Ok(added)
     }
 
     /// Look at an archive without installing it.
@@ -1696,13 +1866,8 @@ impl App {
     }
 
     /// Find a file to run in a package by what the user calls it.
-    async fn runnable(
-        &self,
-        package: &Package,
-        policy: &Policy,
-        text: &str,
-    ) -> Result<(RelativePathBuf, File)> {
-        let what = format!("{} {}", package.name, package.version);
+    async fn runnable(&self, place: &Place<'_>, text: &str) -> Result<(RelativePathBuf, File)> {
+        let what = format!("{} {}", place.name, place.version);
 
         let path = confine(RelativePath::new(""), text)
             .filter(|path| !path.as_str().is_empty())
@@ -1710,13 +1875,105 @@ impl App {
                 format!("{text} has to be the path of a file inside of {what}, relative to it")
             })?;
 
-        match self.file(package, &path).await? {
+        let file = match place.contents {
+            Contents::Installed(package) => self.file(package, &path).await?,
+            Contents::Archive(tree) => File::in_tree(tree, &path),
+        };
+
+        match file {
             Some(file) => Ok((path, file)),
             None => {
-                let programs = self.programs(package, policy).await?;
+                let programs = self.programs(place).await?;
                 bail!("there is no file at {path} in {what}{programs}");
             }
         }
+    }
+
+    /// Work out what to run something by and how, out of what the user has told
+    /// about it.
+    async fn name_entrypoint(
+        &self,
+        place: &Place<'_>,
+        entrypoints: &Entrypoints,
+        planned: &[Link],
+        wanted: Wanted,
+    ) -> Result<Named> {
+        let project = place.name;
+        let policy = place.policy;
+        let installing = matches!(place.contents, Contents::Archive(..));
+        let (path, file) = self.runnable(place, &wanted.path).await?;
+
+        let name = match wanted.name {
+            Some(name) => name,
+            None => path
+                .file_name()
+                .and_then(|name| identify::clean(strategy::without_exe(name)))
+                .with_context(|| {
+                    if installing {
+                        format!("use --entry <name>={path} to tell what to run it by")
+                    } else {
+                        format!("use --as to tell what to run {path} by")
+                    }
+                })?,
+        };
+
+        check_name(&name, if installing { "--entry" } else { "--as" })?;
+
+        if let Some((existing, before)) = entrypoints.get(&name, planned) {
+            let mut after = before.clone();
+            after.apply(wanted.choices);
+
+            if existing == Some(&path) && after == *before {
+                return Ok(Named::Same(name));
+            }
+
+            let runs = existing
+                .map(|path| format!(" which runs {path}"))
+                .unwrap_or_default();
+
+            bail!(
+                "{name} already is an entrypoint of {project}{runs}, use `stuva entry edit {project} {name}` to change it"
+            );
+        }
+
+        let kind = match (wanted.choices.kind, file.kind(&self.host, policy.platform)) {
+            (Some(kind), _) | (None, Ok(kind)) => kind,
+            (None, Err(reason)) if installing => {
+                let programs = self.programs(place).await?;
+                bail!(
+                    "{path} {reason}, use `stuva entry add --kind` once it is installed to run it anyway{programs}"
+                );
+            }
+            (None, Err(reason)) => {
+                bail!("{path} {reason}, use --kind to tell how to run it anyway")
+            }
+        };
+
+        let ask = kind == entry::Kind::Wine
+            && file.graphical
+            && wanted.choices.desktop.or(policy.desktop).is_none();
+
+        Ok(Named::New {
+            entry: Entrypoint {
+                name,
+                path,
+                choices: wanted.choices,
+            },
+            ask,
+        })
+    }
+
+    /// Ask whether something that the user has named is in the menu.
+    async fn ask_for_menu(&self, entry: &mut Entrypoint, task: &Task) -> Result<()> {
+        let name = &entry.name;
+        let question = format!("Add {name} to the menu of applications?");
+        entry.choices.desktop = self.ask(question, task).await?;
+
+        if entry.choices.desktop.is_none() {
+            tracing::info!("use --desktop to add {name} to the menu of applications");
+        }
+
+        Ok(())
     }
 
     async fn file(&self, package: &Package, path: &RelativePath) -> Result<Option<File>> {
@@ -1741,71 +1998,46 @@ impl App {
         let policy = self.db.policy(&package.name).await?;
         let mut entrypoints = self.db.entrypoints(&package.name).await?;
 
-        let Some(text) = path else {
-            let programs = self.programs(&package, &policy).await?;
+        let place = Place {
+            name: &package.name,
+            version: &package.version,
+            policy: &policy,
+            contents: Contents::Installed(&package),
+        };
+
+        let Some(path) = path else {
+            let programs = self.programs(&place).await?;
             bail!("tell which file in {what} to run{programs}");
         };
 
-        let (path, file) = self.runnable(&package, &policy, text).await?;
-
-        let name = match options.name {
-            Some(name) => name,
-            None => path
-                .file_name()
-                .and_then(|name| identify::clean(strategy::without_exe(name)))
-                .with_context(|| format!("use --as to tell what to run {path} by"))?,
+        let wanted = Wanted {
+            name: options.name,
+            path: path.to_owned(),
+            choices: options.choices,
         };
 
-        check_name(&name)?;
-
-        let project = &package.name;
         let planned = self.db.links(package.id).await?;
-        let mut choices = options.choices;
 
-        if let Some((existing, before)) = entrypoints.get(&name, &planned) {
-            let mut after = before.clone();
-            after.apply(choices);
-
-            if existing == Some(&path) && after == *before {
-                task.done(format!("{name} already is an entrypoint of {project}"));
+        let (mut entry, ask) = match self
+            .name_entrypoint(&place, &entrypoints, &planned, wanted)
+            .await?
+        {
+            Named::New { entry, ask } => (entry, ask),
+            Named::Same(name) => {
+                task.done(format!(
+                    "{name} already is an entrypoint of {}",
+                    package.name
+                ));
                 return Ok(());
             }
-
-            let runs = existing
-                .map(|path| format!(" which runs {path}"))
-                .unwrap_or_default();
-
-            bail!(
-                "{name} already is an entrypoint of {project}{runs}, use `stuva entry edit {project} {name}` to change it"
-            );
-        }
-
-        let kind = match choices.kind {
-            Some(kind) => kind,
-            None => file.kind(&self.host, policy.platform).map_err(|reason| {
-                anyhow!("{path} {reason}, use --kind to tell how to run it anyway")
-            })?,
         };
 
-        if kind == entry::Kind::Wine
-            && file.graphical
-            && choices.desktop.or(policy.desktop).is_none()
-        {
-            let question = format!("Add {name} to the menu of applications?");
-            choices.desktop = self.ask(question, &task).await?;
-
-            if choices.desktop.is_none() {
-                tracing::info!("use --desktop to add {name} to the menu of applications");
-            }
+        if ask {
+            self.ask_for_menu(&mut entry, &task).await?;
         }
 
         task.phase("Adding");
-
-        let entry = Entrypoint {
-            name: name.clone(),
-            path,
-            choices,
-        };
+        let name = entry.name.clone();
 
         let instead = self
             .db
@@ -1817,7 +2049,7 @@ impl App {
         entrypoints.explicit.push(entry.clone());
 
         let changes = Changes {
-            add: Some(entry.clone()),
+            add: vec![entry.clone()],
             ..Changes::default()
         };
 
@@ -1858,8 +2090,15 @@ impl App {
         let before = self.db.entrypoints(project).await?;
         let mut after = before.clone();
 
+        let place = Place {
+            name: project,
+            version: &package.version,
+            policy: &policy,
+            contents: Contents::Installed(&package),
+        };
+
         let path = match &options.path {
-            Some(text) => Some(self.runnable(&package, &policy, text).await?.0),
+            Some(text) => Some(self.runnable(&place, text).await?.0),
             None => None,
         };
 
@@ -1878,7 +2117,7 @@ impl App {
                 entry.choices.apply(options.choices);
 
                 changes.forget.push(name.to_owned());
-                changes.add = Some(entry.clone());
+                changes.add.push(entry.clone());
                 after.explicit.insert(i, entry.clone());
                 (entry.name, entry.choices)
             } else {
@@ -1930,7 +2169,7 @@ impl App {
         }
 
         if target != name {
-            check_name(&target)?;
+            check_name(&target, "--as")?;
 
             if before.get(&target, &planned).is_some()
                 || is_automatic(&before, &policy, &planned, &target)
@@ -2053,41 +2292,62 @@ impl App {
     }
 
     /// List what looks like programs in a package, to choose from.
-    async fn programs(&self, package: &Package, policy: &Policy) -> Result<String> {
+    async fn programs(&self, place: &Place<'_>) -> Result<String> {
         const SHOWN: usize = 20;
 
-        let files = self.db.files(package.id).await?;
-        let dir = self.dirs.package(&package.name, &package.version);
-        let (fs, host, platform) = (self.fs.clone(), self.host, policy.platform);
+        let (host, platform) = (self.host, place.policy.platform);
 
-        run_blocking(move || {
-            let mut found = Vec::new();
+        let found = match place.contents {
+            Contents::Archive(tree) => tree
+                .iter()
+                .filter(|(path, node)| {
+                    matches!(node.kind, NodeKind::File(..) | NodeKind::Hardlink(..))
+                        && node.executable
+                        && File::in_tree(tree, path)
+                            .is_some_and(|file| file.kind(&host, platform).is_ok())
+                })
+                .map(|(path, _)| path.to_string())
+                .collect::<Vec<_>>(),
+            Contents::Installed(package) => {
+                let files = self.db.files(package.id).await?;
+                let dir = self.dirs.package(&package.name, &package.version);
+                let fs = self.fs.clone();
 
-            for file in files.iter().filter(|file| file.executable) {
-                let path = RelativePath::new(&file.path);
+                run_blocking(move || {
+                    let mut found = Vec::new();
 
-                if let Some(file) = File::on_disk(&*fs, &dir, path)?
-                    && file.kind(&host, platform).is_ok()
-                {
-                    found.push(format!("\n  {path}"));
-                }
+                    for file in files.iter().filter(|file| file.executable) {
+                        let path = RelativePath::new(&file.path);
+
+                        if let Some(file) = File::on_disk(&*fs, &dir, path)?
+                            && file.kind(&host, platform).is_ok()
+                        {
+                            found.push(path.to_string());
+                        }
+                    }
+
+                    Ok(found)
+                })
+                .await?
             }
+        };
 
-            if found.is_empty() {
-                return Ok(String::from(", and nothing in it looks like a program"));
-            }
+        if found.is_empty() {
+            return Ok(String::from(", and nothing in it looks like a program"));
+        }
 
-            let more = found.len().saturating_sub(SHOWN);
-            let mut out = String::from(", these look like programs:");
-            out.extend(found.into_iter().take(SHOWN));
+        let more = found.len().saturating_sub(SHOWN);
+        let mut out = String::from(", these look like programs:");
 
-            if more > 0 {
-                out.push_str(&format!("\n  … and {more} more"));
-            }
+        for path in found.iter().take(SHOWN) {
+            out.push_str(&format!("\n  {path}"));
+        }
 
-            Ok(out)
-        })
-        .await
+        if more > 0 {
+            out.push_str(&format!("\n  … and {more} more"));
+        }
+
+        Ok(out)
     }
 
     /// Remove something that a package is run by.
@@ -2651,9 +2911,9 @@ fn mismatch(recipe: &Recipe, what: &str, fit: &Fit) -> anyhow::Error {
 }
 
 /// Make sure that something can be run by a name.
-fn check_name(name: &str) -> Result<()> {
+fn check_name(name: &str, option: &str) -> Result<()> {
     if identify::clean(name).as_deref() != Some(name) {
-        bail!("{name} can't be the name of a program, use --as with another one");
+        bail!("{name} can't be the name of a program, use {option} with another one");
     }
 
     Ok(())
@@ -2743,19 +3003,30 @@ fn swap(fs: &dyn Filesystem, new: &Path, to: &Path, aside: &Path) -> Result<bool
         fs.create_dir_all(parent).with_context(context)?;
     }
 
-    let replaced = optional(fs.rename(to, aside))
-        .with_context(|| format!("moving {}", to.display()))?
-        .is_some();
+    let result = optional(fs.rename(to, aside))
+        .with_context(|| format!("moving {}", to.display()))
+        .and_then(|replaced| {
+            let replaced = replaced.is_some();
 
-    if let Err(e) = fs.rename(new, to) {
-        if replaced {
-            _ = fs.rename(aside, to);
-        }
+            if let Err(e) = fs.rename(new, to) {
+                if replaced {
+                    _ = fs.rename(aside, to);
+                }
 
-        return Err(e).with_context(context);
+                return Err(e).with_context(context);
+            }
+
+            Ok(replaced)
+        });
+
+    // Only succeeds if there are no other versions.
+    if result.is_err()
+        && let Some(parent) = to.parent()
+    {
+        _ = fs.remove_dir(parent);
     }
 
-    Ok(replaced)
+    result
 }
 
 /// Remove a directory, which might not be there.

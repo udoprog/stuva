@@ -26,6 +26,10 @@ This is remembered, so updates don't start to expose anything on their own. Use
 `stuva install --no-stow` to change your mind, which does not unpack it again if
 that version is already installed.
 
+What to run in it can be named at any time after that, [as
+described below](#naming-something-to-run). If you already know what you want,
+`--entry` does it [while installing](#while-installing).
+
 ## Naming something to run
 
 Leave out the path to see what looks like a program:
@@ -76,6 +80,31 @@ This works for every package, and not only for those that are just stowed. An
 entrypoint that you name goes before an automatic one with the same name. One
 that belongs to another package is never replaced, and other files that are in
 the way only are with `--force`.
+
+### While installing
+
+`--entry` is a shortcut for adding entrypoints with the same command that
+installs the package, which is of use if you know what is in it:
+
+```text
+> stuva install acme/workbench --stow --entry engine/workbench --entry workbench-export=scripts/export.sh
+✓ Downloaded workbench-1.0-x86_64-linux.tar.gz (15.1 KiB in 0ms)
+✓ Stowed workbench 1.0 (workbench, workbench-export)
+```
+
+It takes `[NAME=]PATH` and can be repeated. It works the same as `stuva entry
+add` does without any other options, with or without `--stow`:
+
+* If any of them can't be run nothing is installed, and you are shown what looks
+  like programs instead.
+* If that version is already installed, they are added to it.
+* Updates need nothing more, since they are remembered like any other.
+* If something you have named is somewhere else in the version that you are
+  installing, name it again along with `--allow-missing`.
+
+It does not make stuva install something that it does not know how to, which
+still takes `--stow`. Only one thing can be installed at a time with it. If there
+is a `=` in the first part of a path, put `./` before it.
 
 ## Changing how something is run
 

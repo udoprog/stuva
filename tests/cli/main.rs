@@ -5,6 +5,7 @@ mod editing;
 mod entrypoints;
 mod fixtures;
 mod info;
+mod naming;
 mod prefixes;
 mod recipes;
 mod server;

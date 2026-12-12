@@ -138,8 +138,8 @@ pub struct Placed {
 pub struct Changes {
     /// The names of explicit entrypoints to forget about.
     pub forget: Vec<String>,
-    /// An explicit entrypoint to add, or to replace by its name.
-    pub add: Option<Entrypoint>,
+    /// Explicit entrypoints to add, or to replace by their names.
+    pub add: Vec<Entrypoint>,
     /// The names of automatic entrypoints to forget what was decided about,
     /// which comes before anything else that is decided about them.
     pub reset: Vec<String>,
@@ -363,7 +363,7 @@ impl Write {
             self.delete_entrypoint.execute((name, forget))?;
         }
 
-        if let Some(entry) = &changes.add {
+        for entry in &changes.add {
             self.put_entrypoint.execute((
                 name,
                 &entry.name,
@@ -968,7 +968,7 @@ mod tests {
         };
 
         let add = |entry| Changes {
-            add: Some(entry),
+            add: vec![entry],
             ..Changes::default()
         };
 

@@ -101,6 +101,33 @@ pub struct Entrypoint {
     pub choices: Choices,
 }
 
+/// Something that the user wants to name, before it is known what it is.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Wanted {
+    /// What to run it by, rather than the name of the file.
+    pub name: Option<String>,
+    /// What to run, relative to the root of the package.
+    pub path: String,
+    pub choices: Choices,
+}
+
+impl Wanted {
+    /// Parse `[<name>=]<path>`. Names have no `/` in them, so a path with a `=`
+    /// in it can be told apart by putting `./` first.
+    pub fn parse(text: &str) -> Self {
+        let (name, path) = match text.split_once('=') {
+            Some((name, path)) if !name.contains('/') => (Some(name.to_owned()), path),
+            _ => (None, text),
+        };
+
+        Self {
+            name,
+            path: path.to_owned(),
+            choices: Choices::default(),
+        }
+    }
+}
+
 /// What the user has changed about an automatic entrypoint.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Modified {
@@ -677,7 +704,7 @@ mod tests {
 
     use relative_path::RelativePath;
 
-    use super::{File, Kind};
+    use super::{File, Kind, Wanted};
     use crate::format::Format;
     use crate::fs::{Filesystem, MemoryFs};
     use crate::platform::{Arch, Host, Libc, Os, Platform};
@@ -726,6 +753,23 @@ mod tests {
         let format = program(Os::Linux, Arch::Aarch64);
         assert!(kind(format.clone(), true, None).is_err());
         assert_eq!(kind(format, true, Some(arm)), Ok(Kind::Link));
+    }
+
+    #[test]
+    fn wanted() {
+        for (text, name, path) in [
+            ("a", None, "a"),
+            ("bin/a", None, "bin/a"),
+            ("b=bin/a", Some("b"), "bin/a"),
+            ("b=bin/a=c", Some("b"), "bin/a=c"),
+            ("bin/a=c", None, "bin/a=c"),
+            ("./a=c", None, "./a=c"),
+            ("=a", Some(""), "a"),
+            ("a=", Some("a"), ""),
+        ] {
+            let wanted = Wanted::parse(text);
+            assert_eq!((wanted.name.as_deref(), &*wanted.path), (name, path));
+        }
     }
 
     #[test]

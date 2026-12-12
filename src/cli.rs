@@ -10,7 +10,7 @@ use crate::blocking::run_blocking;
 use crate::config::Config;
 use crate::db::Package;
 use crate::dirs::Dirs;
-use crate::entry::{Choices, Kind};
+use crate::entry::{Choices, Kind, Wanted};
 use crate::identify;
 use crate::info;
 use crate::platform::Platform;
@@ -59,6 +59,14 @@ enum Command {
         /// Expose what is in it after all, if it was only stowed before.
         #[arg(long)]
         no_stow: bool,
+        /// Name something to run in it, like `stuva entry add` does for what is
+        /// installed. Can be repeated.
+        ///
+        /// The path is relative to the directory of the package. Without a name
+        /// it is run by that of the file. Put `./` before a path if there is a
+        /// `=` in the first part of it.
+        #[arg(long = "entry", value_name = "[NAME=]PATH")]
+        entries: Vec<String>,
         #[command(flatten)]
         missing: MissingArgs,
         /// Replace the same version if it is already installed, and files
@@ -378,18 +386,26 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             identity,
             stow,
             no_stow,
+            entries,
             missing,
             force,
         } => {
+            let nothing = stow && entries.is_empty();
+
             let options = Options {
                 ask: true,
                 stow: (stow || no_stow).then_some(stow),
+                entries: entries.iter().map(|text| Wanted::parse(text)).collect(),
                 allow_missing: missing.allow_missing,
                 ..identity.options(force)?
             };
 
             if options.name.is_some() && sources.len() > 1 {
                 bail!("--as can only be used with a single source");
+            }
+
+            if !options.entries.is_empty() && sources.len() > 1 {
+                bail!("--entry can only be used with a single source");
             }
 
             let sources = sources
@@ -405,7 +421,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             let any = results.iter().any(Result::is_ok);
             let ok = finish(ui, results);
 
-            if any && !stow {
+            if any && !nothing {
                 check_path(&app, system);
             }
 
