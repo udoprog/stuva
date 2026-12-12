@@ -26,7 +26,7 @@ use relative_path::{RelativePath, RelativePathBuf};
 use crate::db::FileRow;
 use crate::entry::File;
 use crate::expose::quote_shell;
-use crate::fs::{Filesystem, Kind, optional};
+use crate::fs::{Filesystem, Kind};
 use crate::tree::confine;
 use crate::unpack::{self, Change};
 
@@ -35,7 +35,7 @@ use crate::unpack::{self, Change};
 const DEFAULT: &str = ".stuva-default";
 
 /// Added to the name of what there turned out to be two of.
-const OTHER: &str = ".stuva-other";
+pub const OTHER: &str = ".stuva-other";
 
 /// Programs for Windows do not care about case, and neither do those who tell
 /// what they write.
@@ -149,19 +149,16 @@ impl Difference {
     }
 }
 
-/// Find what is not the way it was unpacked. `unpacked_at` is like it is for
-/// [`unpack::compare`].
-pub fn differences(
+/// Sort out what is not the way it was unpacked by what has been decided about
+/// it. `dirs` are where it can be, the first of which goes before the others.
+pub fn decided(
     fs: &dyn Filesystem,
-    dir: &Path,
+    dirs: &[&Path],
+    changes: Vec<(String, Change)>,
     rows: &[FileRow],
     rules: &Rules,
     active: bool,
-    unpacked_at: Option<i64>,
-    progress: &dyn Fn(u64),
 ) -> Result<Vec<Difference>> {
-    let changes = unpack::compare(fs, dir, rows, unpacked_at, progress)?;
-
     let rows = rows
         .iter()
         .map(|row| (row.path.as_str(), row))
@@ -178,7 +175,7 @@ pub fn differences(
             // Only has another name for now.
             Change::Added
                 if let Some(row) = path.strip_suffix(DEFAULT).and_then(|path| rows.get(path))
-                    && unpack::is_unpacked(fs, &at(dir, &path), row)? =>
+                    && is_default(fs, dirs, &path, row)? =>
             {
                 continue;
             }
@@ -193,6 +190,18 @@ pub fn differences(
     }
 
     Ok(out)
+}
+
+fn is_default(fs: &dyn Filesystem, dirs: &[&Path], path: &str, row: &FileRow) -> Result<bool> {
+    for dir in dirs {
+        let path = at(dir, path);
+
+        if find(fs, &path)?.is_some() {
+            return unpack::is_unpacked(fs, &path, row);
+        }
+    }
+
+    Ok(false)
 }
 
 /// A few paths, as either a directory which all of them are in or a file.
@@ -318,8 +327,15 @@ pub enum Conflict {
 }
 
 enum Step {
-    Created(PathBuf),
-    Renamed { from: PathBuf, to: PathBuf },
+    /// There is the same at `path` as at `from`.
+    Created {
+        from: PathBuf,
+        path: PathBuf,
+    },
+    Renamed {
+        from: PathBuf,
+        to: PathBuf,
+    },
 }
 
 /// What has been carried over from one install to another, where it still is.
@@ -349,16 +365,15 @@ impl Carried {
         Self { to, ..self }
     }
 
-    /// Undo all of it, which leaves what it came from as it was.
+    /// Undo all of it, which leaves what it came from as it was. Something that
+    /// has been saved to in the meantime stays where it is.
     pub fn undo(self, fs: &dyn Filesystem) -> Result<()> {
         let mut result = Ok(());
 
         for step in self.steps.into_iter().rev() {
             let undone = match &step {
-                Step::Created(path) => fs.remove_file(path).with_context(|| removing(path)),
-                Step::Renamed { from, to } => fs
-                    .rename(to, from)
-                    .with_context(|| format!("moving {} back", to.display())),
+                Step::Created { from, path } => undo_created(fs, from, path),
+                Step::Renamed { from, to } => undo_renamed(fs, from, to),
             };
 
             result = result.and(undone);
@@ -395,6 +410,38 @@ impl Carried {
 
         errors
     }
+}
+
+fn undo_created(fs: &dyn Filesystem, from: &Path, path: &Path) -> Result<()> {
+    if find(fs, path)?.is_none() {
+        return Ok(());
+    }
+
+    let is_same = unpack::is_same(fs, from, path)
+        .with_context(|| format!("comparing {} to {}", path.display(), from.display()))?;
+
+    if !is_same {
+        bail!(
+            "{} has changed since it was carried over from {}, so both are still there",
+            path.display(),
+            from.display()
+        );
+    }
+
+    fs.remove_file(path).with_context(|| removing(path))
+}
+
+fn undo_renamed(fs: &dyn Filesystem, from: &Path, to: &Path) -> Result<()> {
+    if find(fs, from)?.is_some() {
+        bail!(
+            "{} is still there, since there is something else at {}",
+            to.display(),
+            from.display()
+        );
+    }
+
+    fs.rename(to, from)
+        .with_context(|| format!("moving {} back", to.display()))
 }
 
 fn removing(path: &Path) -> String {
@@ -538,7 +585,7 @@ fn carry_one(
     }
 
     place(fs, &from, &to)?;
-    carried.steps.push(Step::Created(to));
+    carried.steps.push(Step::Created { from, path: to });
     carried.moved.push((path.to_owned(), name));
     carried.defaults.extend(from_row.cloned());
     Ok(())
@@ -680,7 +727,10 @@ pub fn fill(
             let (source, dest) = (at(from.dir, &row.path), at(to.dir, &row.path));
             create_parent(fs, to.dir, &row.path)?;
             copy(fs, &source, &dest)?;
-            carried.steps.push(Step::Created(dest));
+            carried.steps.push(Step::Created {
+                from: source,
+                path: dest,
+            });
         }
     }
 
@@ -733,14 +783,39 @@ fn rename(fs: &dyn Filesystem, from: &Path, to: &Path, carried: &mut Carried) ->
     Ok(())
 }
 
+/// Whether something has been carried over already, by any of the names that it
+/// can have got.
+pub fn is_carried(fs: &dyn Filesystem, path: &str, from: &Path, to: &Path) -> Result<bool> {
+    let from = at(from, path);
+
+    for name in [path.to_owned()].into_iter().chain(names(path, OTHER)) {
+        let to = at(to, &name);
+
+        if find(fs, &to)?.is_none() {
+            break;
+        }
+
+        if unpack::is_same(fs, &from, &to)
+            .with_context(|| format!("comparing {} to {}", from.display(), to.display()))?
+        {
+            return Ok(true);
+        }
+    }
+
+    Ok(false)
+}
+
+/// The names to use instead of one that something else has.
+fn names(path: &str, suffix: &str) -> impl Iterator<Item = String> {
+    (1..100).map(move |n| match n {
+        1 => format!("{path}{suffix}"),
+        n => format!("{path}{suffix}-{n}"),
+    })
+}
+
 /// Find a name that nothing has.
 fn vacant(fs: &dyn Filesystem, dir: &Path, path: &str, suffix: &str) -> Result<String> {
-    for n in 1..100 {
-        let name = match n {
-            1 => format!("{path}{suffix}"),
-            n => format!("{path}{suffix}-{n}"),
-        };
-
+    for name in names(path, suffix) {
         if find(fs, &at(dir, &name))?.is_none() {
             return Ok(name);
         }
@@ -770,7 +845,7 @@ fn create_parent(fs: &dyn Filesystem, dir: &Path, path: &str) -> Result<()> {
 
 /// Give something another name. This way what a program writes to it until it
 /// loses the one it had is not lost, unlike with a copy.
-fn place(fs: &dyn Filesystem, from: &Path, to: &Path) -> Result<()> {
+pub fn place(fs: &dyn Filesystem, from: &Path, to: &Path) -> Result<()> {
     let context = || format!("creating {}", to.display());
 
     if fs.metadata(from).with_context(context)?.kind == Kind::Symlink {
@@ -787,20 +862,8 @@ fn place(fs: &dyn Filesystem, from: &Path, to: &Path) -> Result<()> {
 }
 
 fn copy(fs: &dyn Filesystem, from: &Path, to: &Path) -> Result<()> {
-    let context = || format!("copying {} to {}", from.display(), to.display());
-
-    let executable = fs.metadata(from).with_context(context)?.executable;
-    let mut reader = fs.open(from).with_context(context)?;
-    let mut writer = fs.create(to, executable).with_context(context)?;
-
-    let result = io::copy(&mut reader, &mut writer).and_then(|_| writer.flush());
-
-    if result.is_err() {
-        // There is no use for only a part of it.
-        _ = optional(fs.remove_file(to));
-    }
-
-    result.with_context(context)
+    fs.copy(from, to)
+        .with_context(|| format!("copying {} to {}", from.display(), to.display()))
 }
 
 #[cfg(test)]

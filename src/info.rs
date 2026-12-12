@@ -1,10 +1,12 @@
 //! Describing what is installed.
 
 use std::fmt::Write;
+use std::path::PathBuf;
 
 use anyhow::Result;
 
 use crate::app::App;
+use crate::current::How;
 use crate::db::{Install, Placed};
 use crate::entry::{Entrypoints, Origin};
 use crate::kept::Group;
@@ -149,7 +151,8 @@ pub async fn describe(app: &App, installs: &[Install]) -> Result<String> {
         }
 
         for (install, exposed) in &described {
-            version(&mut out, app, install, exposed, &entrypoints)?;
+            let current = app.current(install).await?;
+            version(&mut out, app, install, exposed, &entrypoints, current)?;
 
             let [kept, ignored, undecided] = app.grouped(install).await?;
 
@@ -175,6 +178,7 @@ fn version(
     install: &Install,
     exposed: &[Placed],
     entrypoints: &Entrypoints,
+    current: Option<(PathBuf, How, bool)>,
 ) -> Result<()> {
     let state = if install.active { " (in use)" } else { "" };
     writeln!(out, "\n  {}{state}", sanitize(&install.version))?;
@@ -198,6 +202,14 @@ fn version(
 
     let dir = app.dirs.install(&install.name, &install.version);
     put("location", &dir.to_string_lossy())?;
+
+    if let Some((path, how, in_place)) = current {
+        let state = if in_place { "" } else { ", which is not there" };
+        put(
+            "current",
+            &format!("{} ({}{state})", path.display(), how.as_str()),
+        )?;
+    }
 
     // Other installs are not exposed until they are switched to.
     if !install.active {

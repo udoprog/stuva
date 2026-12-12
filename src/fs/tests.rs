@@ -103,6 +103,7 @@ tests!(
     directories,
     links,
     renaming,
+    exchanging,
     removing,
     removing_links,
     locking
@@ -374,6 +375,39 @@ fn renaming(env: Env) {
     assert_eq!(env.read("y/z/b/c").as_deref(), Ok("c"));
 }
 
+fn exchanging(env: Env) {
+    let id = |path: &str| env.fs.metadata(&env.path(path)).unwrap().id;
+    let exchange = |a: &str, b: &str| {
+        let result = env.fs.exchange(&env.path(a), &env.path(b));
+        result.map_err(|e| e.kind())
+    };
+
+    env.mkdir("a/b").unwrap();
+    env.write("a/b/c", "c");
+    env.write("a.txt", "txt");
+    env.mkdir("x/y").unwrap();
+    env.write("x/y/d", "d");
+    env.symlink("a", "link");
+    let before = ["a", "x/y", "link"].map(id);
+
+    exchange("a", "x/y").unwrap();
+    assert_eq!(env.read("a/d").as_deref(), Ok("d"));
+    assert_eq!(env.read("x/y/b/c").as_deref(), Ok("c"));
+    assert_eq!(env.kind("a/b"), Err(NotFound));
+    assert_eq!(env.read("a.txt").as_deref(), Ok("txt"));
+    assert_eq!(["x/y", "a", "link"].map(id), before);
+
+    // They do not have to be the same kind of thing, and links are not followed.
+    exchange("link", "x/y").unwrap();
+    assert_eq!(env.kind("x/y"), Ok(Kind::Symlink));
+    assert_eq!(env.read("link/b/c").as_deref(), Ok("c"));
+    assert_eq!(["link", "a", "x/y"].map(id), before);
+
+    assert_eq!(exchange("a", "nope"), Err(NotFound));
+    assert_eq!(exchange("nope", "a"), Err(NotFound));
+    assert_eq!(env.read("a/d").as_deref(), Ok("d"));
+}
+
 fn removing(env: Env) {
     env.mkdir("a/b").unwrap();
     env.write("a/b/c", "c");
@@ -472,15 +506,18 @@ fn waits_for_lock() {
 }
 
 #[test]
-fn without_hard_links() {
+fn basic() {
     let fs = MemoryFs::new();
     fs.put("/a", b"a").unwrap();
-    fs.no_hard_links(true);
+    fs.basic(true);
 
     let error = fs.hard_link(Path::new("/a"), Path::new("/b")).unwrap_err();
     assert_eq!(error.kind(), Unsupported);
     fs.copy(Path::new("/a"), Path::new("/b")).unwrap();
     assert_eq!(fs.list("/"), [Path::new("/a"), Path::new("/b")]);
+
+    let error = fs.exchange(Path::new("/a"), Path::new("/b")).unwrap_err();
+    assert_eq!(error.kind(), Unsupported);
 }
 
 #[test]

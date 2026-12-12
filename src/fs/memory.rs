@@ -30,14 +30,23 @@ struct State {
     /// How many more changes can be made before they start to fail, and how
     /// many are going to.
     failing: (usize, usize),
-    /// Whether hard links can't be made.
-    no_hard_links: bool,
+    /// Whether any have failed since that was set.
+    failed: bool,
+    /// What is to happen once this many more changes have been made.
+    later: Option<(usize, Later)>,
+    /// Every file that has been opened to read it.
+    opened: Vec<PathBuf>,
+    /// Whether hard links can't be made, and things can't be exchanged.
+    basic: bool,
 }
+
+type Later = Box<dyn FnOnce(&MemoryFs) + Send>;
 
 #[derive(Clone)]
 enum Node {
-    Dir,
-    Symlink(PathBuf),
+    /// Has an identifier, just as the others.
+    Dir(u64),
+    Symlink(u64, PathBuf),
     /// Shared between every name that the file has.
     File(Arc<Mutex<File>>),
 }
@@ -52,11 +61,10 @@ struct File {
 
 impl File {
     fn new(data: Vec<u8>, executable: bool) -> Self {
-        static COUNT: AtomicU64 = AtomicU64::new(1);
         let now = now();
 
         Self {
-            id: COUNT.fetch_add(1, Ordering::Relaxed),
+            id: next_id(),
             data,
             executable,
             changed: now,
@@ -69,6 +77,11 @@ impl File {
         self.modified = now();
         self.changed = self.modified;
     }
+}
+
+fn next_id() -> u64 {
+    static COUNT: AtomicU64 = AtomicU64::new(1);
+    COUNT.fetch_add(1, Ordering::Relaxed)
 }
 
 /// The time in nanoseconds since the Unix epoch.
@@ -101,7 +114,7 @@ impl Node {
 impl State {
     fn get(&self, path: &Path) -> Option<&Node> {
         if path.parent().is_none() {
-            return Some(&Node::Dir);
+            return Some(&Node::Dir(0));
         }
 
         self.nodes.get(path)
@@ -130,7 +143,7 @@ impl State {
 
         while let Some(part) = rest.pop() {
             match self.get(&out) {
-                Some(Node::Dir) => {}
+                Some(Node::Dir(..)) => {}
                 Some(..) => return error(ErrorKind::NotADirectory),
                 None => return error(ErrorKind::NotFound),
             }
@@ -142,7 +155,7 @@ impl State {
 
             out.push(part);
 
-            if let Some(Node::Symlink(target)) = self.get(&out)
+            if let Some(Node::Symlink(_, target)) = self.get(&out)
                 && (follow || !rest.is_empty())
             {
                 followed += 1;
@@ -256,29 +269,65 @@ impl MemoryFs {
     pub fn list(&self, dir: impl AsRef<Path>) -> Vec<PathBuf> {
         guard(&self.state)
             .inside(dir.as_ref())
-            .filter(|(_, node)| !matches!(node, Node::Dir))
+            .filter(|(_, node)| !matches!(node, Node::Dir(..)))
             .map(|(path, _)| path.clone())
             .collect()
     }
 
-    /// Whether making hard links fails, like on a filesystem without them.
-    pub fn no_hard_links(&self, yes: bool) {
-        guard(&self.state).no_hard_links = yes;
+    /// Whether making hard links and exchanging things fails, like on a
+    /// filesystem that does not know of such things.
+    pub fn basic(&self, yes: bool) {
+        guard(&self.state).basic = yes;
     }
 
     /// Make `times` changes to the filesystem fail as if it was full, once
     /// `after` more of them have been made. This replaces what was previously
-    /// set, so zero `times` makes everything work again.
-    pub fn fail(&self, after: usize, times: usize) {
-        guard(&self.state).failing = (after, times);
+    /// set, so zero `times` makes everything work again. Returns whether any
+    /// have failed since then.
+    pub fn fail(&self, after: usize, times: usize) -> bool {
+        let mut state = guard(&self.state);
+        state.failing = (after, times);
+        std::mem::take(&mut state.failed)
+    }
+
+    /// Do something once `after` more changes have been made, like a program
+    /// that is running at the same time.
+    pub fn later(&self, after: usize, f: impl FnOnce(&Self) + Send + 'static) {
+        guard(&self.state).later = Some((after, Box::new(f)));
+    }
+
+    /// Every file that has been read since the last time.
+    pub fn opened(&self) -> Vec<PathBuf> {
+        std::mem::take(&mut guard(&self.state).opened)
     }
 
     /// Has to come before anything is changed.
     fn change(&self) -> io::Result<()> {
-        match &mut guard(&self.state).failing {
+        let later = {
+            let mut state = guard(&self.state);
+
+            match state.later.take() {
+                Some((0, later)) => Some(later),
+                Some((after, later)) => {
+                    state.later = Some((after.saturating_sub(1), later));
+                    None
+                }
+                None => None,
+            }
+        };
+
+        if let Some(later) = later {
+            later(self);
+        }
+
+        let mut state = guard(&self.state);
+        let state = &mut *state;
+
+        match &mut state.failing {
             (_, 0) => Ok(()),
             (0, times) => {
                 *times -= 1;
+                state.failed = true;
                 error(ErrorKind::StorageFull)
             }
             (after, _) => {
@@ -300,21 +349,21 @@ impl Filesystem for MemoryFs {
         let state = guard(&self.state);
 
         Ok(match state.find(&state.resolve(path, false)?)? {
-            Node::Dir => Metadata {
+            Node::Dir(id) => Metadata {
                 kind: Kind::Dir,
                 size: 0,
                 executable: true,
                 changed: 0,
                 modified: 0,
-                id: (0, 0),
+                id: (0, *id),
             },
-            Node::Symlink(target) => Metadata {
+            Node::Symlink(id, target) => Metadata {
                 kind: Kind::Symlink,
                 size: target.as_os_str().len() as u64,
                 executable: true,
                 changed: 0,
                 modified: 0,
-                id: (0, 0),
+                id: (0, *id),
             },
             Node::File(file) => {
                 let file = guard(file);
@@ -335,7 +384,7 @@ impl Filesystem for MemoryFs {
         let state = guard(&self.state);
 
         match state.find(&state.resolve(path, false)?)? {
-            Node::Symlink(target) => Ok(target.clone()),
+            Node::Symlink(_, target) => Ok(target.clone()),
             _ => error(ErrorKind::InvalidInput),
         }
     }
@@ -351,7 +400,7 @@ impl Filesystem for MemoryFs {
         let state = guard(&self.state);
         let real = state.resolve(path, true)?;
 
-        if !matches!(state.find(&real)?, Node::Dir) {
+        if !matches!(state.find(&real)?, Node::Dir(..)) {
             return error(ErrorKind::NotADirectory);
         }
 
@@ -362,7 +411,7 @@ impl Filesystem for MemoryFs {
                 Some(DirEntry {
                     path: path.join(found.file_name()?),
                     kind: match node {
-                        Node::Dir => Kind::Dir,
+                        Node::Dir(..) => Kind::Dir,
                         Node::Symlink(..) => Kind::Symlink,
                         Node::File(..) => Kind::File,
                     },
@@ -381,11 +430,11 @@ impl Filesystem for MemoryFs {
             let real = state.resolve(&at, true)?;
 
             match state.get(&real) {
-                Some(Node::Dir) => {}
+                Some(Node::Dir(..)) => {}
                 Some(..) if at == path => return error(ErrorKind::AlreadyExists),
                 Some(..) => return error(ErrorKind::NotADirectory),
                 None => {
-                    state.nodes.insert(real, Node::Dir);
+                    state.nodes.insert(real, Node::Dir(next_id()));
                 }
             }
         }
@@ -394,12 +443,16 @@ impl Filesystem for MemoryFs {
     }
 
     fn open(&self, path: &Path) -> io::Result<Box<dyn ReadFile>> {
-        let state = guard(&self.state);
+        let mut state = guard(&self.state);
+        let path = state.resolve(path, true)?;
 
-        match state.find(&state.resolve(path, true)?)? {
-            Node::File(file) => Ok(Box::new(Cursor::new(guard(file).data.clone()))),
-            _ => error(ErrorKind::IsADirectory),
-        }
+        let data = match state.find(&path)? {
+            Node::File(file) => guard(file).data.clone(),
+            _ => return error(ErrorKind::IsADirectory),
+        };
+
+        state.opened.push(path);
+        Ok(Box::new(Cursor::new(data)))
     }
 
     fn create(&self, path: &Path, executable: bool) -> io::Result<Box<dyn WriteFile>> {
@@ -419,7 +472,9 @@ impl Filesystem for MemoryFs {
         self.change()?;
         let mut state = guard(&self.state);
         let path = state.vacant(path)?;
-        state.nodes.insert(path, Node::Symlink(target.to_owned()));
+        state
+            .nodes
+            .insert(path, Node::Symlink(next_id(), target.to_owned()));
         Ok(())
     }
 
@@ -427,13 +482,13 @@ impl Filesystem for MemoryFs {
         self.change()?;
         let mut state = guard(&self.state);
 
-        if state.no_hard_links {
+        if state.basic {
             return error(ErrorKind::Unsupported);
         }
 
         let node = state.find(&state.resolve(original, false)?)?.clone();
 
-        if matches!(node, Node::Dir) {
+        if matches!(node, Node::Dir(..)) {
             return error(ErrorKind::PermissionDenied);
         }
 
@@ -475,7 +530,7 @@ impl Filesystem for MemoryFs {
         let from = state.resolve(from, false)?;
         let to = state.resolve(to, false)?;
 
-        let dir = matches!(state.find(&from)?, Node::Dir);
+        let dir = matches!(state.find(&from)?, Node::Dir(..));
 
         if from == to {
             return Ok(());
@@ -487,8 +542,8 @@ impl Filesystem for MemoryFs {
 
         match (dir, state.get(&to)) {
             (_, None) => {}
-            (false, Some(Node::Dir)) => return error(ErrorKind::IsADirectory),
-            (true, Some(Node::Dir)) if !state.is_empty(&to) => {
+            (false, Some(Node::Dir(..))) => return error(ErrorKind::IsADirectory),
+            (true, Some(Node::Dir(..))) if !state.is_empty(&to) => {
                 return error(ErrorKind::DirectoryNotEmpty);
             }
             (true, Some(Node::File(..) | Node::Symlink(..))) => {
@@ -518,13 +573,56 @@ impl Filesystem for MemoryFs {
         Ok(())
     }
 
+    fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {
+        self.change()?;
+        let mut state = guard(&self.state);
+        let a = state.resolve(a, false)?;
+        let b = state.resolve(b, false)?;
+        state.find(&a)?.renamed();
+        state.find(&b)?.renamed();
+
+        if state.basic {
+            return error(ErrorKind::Unsupported);
+        }
+
+        if a == b {
+            return Ok(());
+        }
+
+        if a.starts_with(&b) || b.starts_with(&a) {
+            return error(ErrorKind::InvalidInput);
+        }
+
+        let mut moved = Vec::new();
+
+        for (from, to) in [(&a, &b), (&b, &a)] {
+            let inside = state.inside(from).map(|(path, _)| path);
+
+            for path in inside.chain([from]) {
+                if let (Some(node), Ok(rest)) = (state.get(path), path.strip_prefix(from)) {
+                    // Joining nothing would add a separator.
+                    let to = to.components().chain(rest.components()).collect();
+                    moved.push((path.clone(), to, node.clone()));
+                }
+            }
+        }
+
+        for (from, _, _) in &moved {
+            state.nodes.remove(from);
+        }
+
+        let moved = moved.into_iter().map(|(_, to, node)| (to, node));
+        state.nodes.extend::<Vec<(PathBuf, Node)>>(moved.collect());
+        Ok(())
+    }
+
     fn remove_file(&self, path: &Path) -> io::Result<()> {
         self.change()?;
         let mut state = guard(&self.state);
         let path = state.resolve(path, false)?;
 
         match state.find(&path)? {
-            Node::Dir => return error(ErrorKind::IsADirectory),
+            Node::Dir(..) => return error(ErrorKind::IsADirectory),
             node => node.renamed(),
         }
 
@@ -537,7 +635,7 @@ impl Filesystem for MemoryFs {
         let mut state = guard(&self.state);
         let path = state.resolve(path, false)?;
 
-        if !matches!(state.find(&path)?, Node::Dir) {
+        if !matches!(state.find(&path)?, Node::Dir(..)) {
             return error(ErrorKind::NotADirectory);
         }
 
@@ -557,7 +655,7 @@ impl Filesystem for MemoryFs {
         // A symbolic link is removed rather than what it leads to.
         match state.find(&path)? {
             Node::File(..) => return error(ErrorKind::NotADirectory),
-            Node::Dir | Node::Symlink(..) => {}
+            Node::Dir(..) | Node::Symlink(..) => {}
         }
 
         state.nodes.retain(|other, node| {

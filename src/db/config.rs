@@ -9,8 +9,10 @@
 use std::marker::PhantomData;
 
 use anyhow::{Context, Result};
+use serde::Deserialize;
 use serde_json::{Map, Value as Json};
 
+use crate::current::{How, Seen};
 use crate::entry::Kind;
 use crate::icon::Icon;
 use crate::identify;
@@ -41,6 +43,8 @@ pub const RECIPE: ConfigKey<Choice> = key("recipe");
 pub const ADVICE: ConfigKey<String> = key("advice");
 /// Whether a package is only unpacked.
 pub const STOW: ConfigKey<bool> = key("stow");
+/// What the directory of the install in use is made of.
+pub const CURRENT: ConfigKey<How> = key("current");
 
 /// What the user keeps of what was added or changed in a package.
 pub const KEEP: ConfigKey<Vec<String>> = key("keep");
@@ -61,6 +65,12 @@ pub const ASSET: ConfigKey<String> = key("asset");
 pub const WINE_PREFIX: ConfigKey<bool> = key("wine_prefix");
 /// When the last of its files was unpacked, in nanoseconds since the Unix epoch.
 pub const UNPACKED_AT: ConfigKey<i64> = key("unpacked_at");
+/// What else is known about its files. This can be large, so it is not read
+/// along with the rest.
+pub const SEEN: ConfigKey<Seen> = key("seen");
+/// Whether what it exposes goes through `current`, unlike that of what an
+/// earlier version of stuva has switched to.
+pub const THROUGH_CURRENT: ConfigKey<bool> = key("through_current");
 
 /// How to run an entrypoint.
 pub const KIND: ConfigKey<Kind> = key("kind");
@@ -115,6 +125,17 @@ impl Value for Vec<String> {
     }
 }
 
+impl Value for Seen {
+    fn encode(&self) -> Json {
+        // There is nothing in it that can fail.
+        serde_json::to_value(self).unwrap_or_default()
+    }
+
+    fn decode(json: &Json) -> Option<Self> {
+        Self::deserialize(json).ok()
+    }
+}
+
 macro_rules! text {
     ($($ty:ty { $encode:expr, $decode:expr })*) => {
         $(
@@ -139,6 +160,7 @@ text! {
     Choice { |choice| choice.as_str().to_owned(), |text| Some(Self::from(text)) }
     Kind { |kind| kind.as_str().to_owned(), Self::from_text }
     Icon { Self::to_string, Self::from_text }
+    How { |how| how.as_str().to_owned(), Self::from_text }
 }
 
 /// What a key is to be set to, or `None` to go back to the default.

@@ -6,6 +6,27 @@ directory of its own](strategies.md), so what is saved in one is not in the
 next. stuva tells you about such files, and you decide what to do with them:
 they are either kept or ignored.
 
+## Where they are
+
+Programs are run from [`current`](strategies.md#the-version-in-use), so that is
+where they save things and where you put your own. It looks the same whichever
+version is in use, and has what is kept in it.
+
+Before it is replaced, such as by an update, anything that was added, changed or
+removed in there is put back in the directory of the version that it was saved
+in. From then on that is where it is, and the rest of this page is about what
+happens to it. The commands below look in both places, and tell you about
+everything once.
+
+Close a program before you update it or switch to another version. One that is
+still running finds the files of the new version from then on, and what it saves
+goes there.
+
+If a file in `current` and the same one in the directory of the version have
+both been changed, the one in `current` is used. The other is next to it with
+`.stuva-other` added to its name. That is rare, unless you
+change things in the directory of a version yourself.
+
 ## When there is a new version
 
 Say that a game writes its settings to `game.ini`, has its mods in `mods` and
@@ -116,7 +137,8 @@ that is in use. Nothing is replaced to make room for it:
   are, and can move the one that you want yourself.
 
 If switching to another version fails, what is kept is still in the one that you
-had.
+had. If stuva is killed halfway, the next command that changes something puts
+things in order first, along with anything that was saved in the meantime.
 
 ## When removing
 

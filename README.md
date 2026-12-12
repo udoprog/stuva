@@ -67,6 +67,9 @@ packages, see [Installing stuva][installing].
   own, so programs still find their libraries and data. Only what the rest of
   your system looks for is exposed, in the [XDG directories]: programs, manual
   pages, shell completions, icons and desktop entries.
+* **Paths stay the same.** Programs are run from one directory whichever version
+  is in use, so what a program remembers about where it is still works after an
+  update.
 * **There is a way back.** Updating keeps the previous version, and `stuva use`
   switches between them.
 * **What you saved is yours.** If a program saves something next to itself, stuva

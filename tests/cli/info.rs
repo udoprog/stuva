@@ -22,7 +22,8 @@ async fn versions_and_where_they_are_from() {
     let unused = "    exposes   nothing while it is not in use\n";
 
     let used = format!(
-        "    exposes\n      {} links to tool\n      {} links to doc/tool.1\n",
+        "    current   {} (hardlink)\n    exposes\n      {} links to tool\n      {} links to doc/tool.1\n",
+        env.unpacked("tool/current").display(),
         env.path("bin/tool").display(),
         env.path("share/man/man1/tool.1").display()
     );

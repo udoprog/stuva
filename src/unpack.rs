@@ -10,7 +10,7 @@ use xxhash_rust::xxh3::Xxh3;
 
 use crate::archive::Archive;
 use crate::db::{Checksum, FileRow};
-use crate::fs::{Filesystem, Kind, optional};
+use crate::fs::{Filesystem, Kind};
 use crate::tree::{NodeKind, Tree};
 
 /// Unpack an archive into `dest`, which must not exist.
@@ -215,64 +215,35 @@ pub fn unpacked_at(fs: &dyn Filesystem, dir: &Path, rows: &[FileRow]) -> Result<
     Ok(last)
 }
 
-/// Compare what is in a directory to what was unpacked to it.
-///
-/// Files which have not been touched since `unpacked_at` are not read, so this
-/// is fast but goes by the clock. Without it, all of them are.
-pub fn compare(
-    fs: &dyn Filesystem,
-    dir: &Path,
-    rows: &[FileRow],
-    unpacked_at: Option<i64>,
-    progress: &dyn Fn(u64),
-) -> Result<Vec<(String, Change)>> {
-    let mut changes = Vec::new();
-
-    for row in rows {
-        let path = RelativePath::new(&row.path).to_path(dir);
-
-        if let Some(change) = compare_one(fs, &path, row, unpacked_at)
-            .with_context(|| format!("reading {}", path.display()))?
-        {
-            changes.push((row.path.clone(), change));
-        }
-
-        progress(u64::try_from(row.size).unwrap_or_default());
-    }
-
-    let known = rows
-        .iter()
-        .map(|row| RelativePath::new(&row.path).to_path(dir))
-        .collect::<std::collections::HashSet<_>>();
-
-    let mut queue = vec![dir.to_owned()];
-
-    while let Some(next) = queue.pop() {
-        let entries = optional(fs.read_dir(&next))
-            .with_context(|| format!("reading {}", next.display()))?
-            .unwrap_or_default();
-
-        for entry in entries {
-            // Does not follow links.
-            if entry.kind == Kind::Dir {
-                queue.push(entry.path);
-            } else if !known.contains(&entry.path) {
-                let path = entry.path.strip_prefix(dir).unwrap_or(&entry.path);
-                changes.push((path.to_string_lossy().into_owned(), Change::Added));
-            }
-        }
-    }
-
-    changes.sort_by(|(a, _), (b, _)| a.cmp(b));
-    Ok(changes)
-}
-
 /// Whether what is at a path is the same as something that was unpacked.
 pub fn is_unpacked(fs: &dyn Filesystem, path: &Path, row: &FileRow) -> Result<bool> {
-    let change =
-        compare_one(fs, path, row, None).with_context(|| format!("reading {}", path.display()))?;
+    is_row(fs, path, row).with_context(|| format!("reading {}", path.display()))
+}
 
-    Ok(change.is_none())
+fn is_row(fs: &dyn Filesystem, path: &Path, row: &FileRow) -> std::io::Result<bool> {
+    let metadata = match fs.metadata(path) {
+        Ok(metadata) => metadata,
+        // The latter is when a directory was replaced with something else.
+        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+            return Ok(false);
+        }
+        Err(e) => return Err(e),
+    };
+
+    if let Some(target) = &row.target {
+        return Ok(metadata.kind == Kind::Symlink && fs.read_link(path)? == Path::new(target));
+    }
+
+    // Calculating the checksum is the expensive part, so leave it for last.
+    Ok(metadata.kind == Kind::File
+        && i64::try_from(metadata.size) == Ok(row.size)
+        && metadata.executable == row.executable
+        && Some(read(fs, path)?.1) == row.checksum)
+}
+
+/// Get the size and the checksum of a file.
+pub fn read(fs: &dyn Filesystem, path: &Path) -> std::io::Result<(u64, Checksum)> {
+    copy(&mut fs.open(path)?, &mut std::io::sink(), &|_| {})
 }
 
 /// Whether there is the same thing at both paths.
@@ -282,88 +253,8 @@ pub fn is_same(fs: &dyn Filesystem, a: &Path, b: &Path) -> std::io::Result<bool>
     Ok(match (x.kind, y.kind) {
         (Kind::Symlink, Kind::Symlink) => fs.read_link(a)? == fs.read_link(b)?,
         (Kind::File, Kind::File) => {
-            x.size == y.size
-                && copy(&mut fs.open(a)?, &mut std::io::sink(), &|_| {})?
-                    == copy(&mut fs.open(b)?, &mut std::io::sink(), &|_| {})?
+            x.id == y.id || (x.size == y.size && read(fs, a)? == read(fs, b)?)
         }
         _ => false,
     })
-}
-
-fn compare_one(
-    fs: &dyn Filesystem,
-    path: &Path,
-    row: &FileRow,
-    unpacked_at: Option<i64>,
-) -> std::io::Result<Option<Change>> {
-    let metadata = match fs.metadata(path) {
-        Ok(metadata) => metadata,
-        // The latter is when a directory was replaced with something else.
-        Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
-            return Ok(Some(Change::Missing));
-        }
-        Err(e) => return Err(e),
-    };
-
-    let same = if let Some(target) = &row.target {
-        metadata.kind == Kind::Symlink && fs.read_link(path)? == Path::new(target)
-    } else {
-        // Calculating the checksum is the expensive part, so leave it for
-        // last.
-        metadata.kind == Kind::File
-            && i64::try_from(metadata.size) == Ok(row.size)
-            && metadata.executable == row.executable
-            && (unpacked_at.is_some_and(|at| metadata.changed < at)
-                || Some(copy(&mut fs.open(path)?, &mut std::io::sink(), &|_| {})?.1)
-                    == row.checksum)
-    };
-
-    Ok((!same).then_some(Change::Modified))
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::Path;
-
-    use super::{Change, checksum, compare, unpacked_at};
-    use crate::db::FileRow;
-    use crate::fs::MemoryFs;
-
-    #[test]
-    fn only_reads_what_was_touched() {
-        let fs = MemoryFs::new();
-        let dir = Path::new("/dir");
-
-        let rows = ["a", "b"].map(|path| {
-            fs.put(dir.join(path), b"one").unwrap();
-
-            FileRow {
-                path: path.to_owned(),
-                size: 3,
-                executable: false,
-                checksum: Some(checksum(b"one")),
-                target: None,
-            }
-        });
-
-        let at = unpacked_at(&fs, dir, &rows).unwrap();
-        let changes = |at| compare(&fs, dir, &rows, at, &|_| {}).unwrap();
-        assert_eq!(changes(Some(at)), []);
-
-        fs.put(dir.join("a"), b"two").unwrap();
-        fs.put(dir.join("b"), b"three").unwrap();
-        fs.put(dir.join("c"), b"new").unwrap();
-
-        let all = [
-            (String::from("a"), Change::Modified),
-            (String::from("b"), Change::Modified),
-            (String::from("c"), Change::Added),
-        ];
-
-        assert_eq!(changes(None), all);
-        assert_eq!(changes(Some(at)), all);
-
-        // The size tells without having to read it.
-        assert_eq!(changes(Some(i64::MAX)), all[1..]);
-    }
 }

@@ -137,7 +137,7 @@ async fn kinds_are_worked_out() {
     let output = env.ok(&args).await;
     assert!(output.stderr.contains("which runs"), "{output:#?}");
     let script = env.text("bin/go");
-    let path = env.package("kit/1.0/tools/go.sh");
+    let path = env.unpacked("kit/1.0/tools/go.sh");
     assert!(script.contains(&format!("exec '{}'", path.display())));
 
     // Which is asked about the menu, like it is when it is installed.

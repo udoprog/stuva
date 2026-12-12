@@ -131,6 +131,20 @@ Updating it or switching to another version keeps your saves and settings. This
 is not so for what a program saves next to itself rather than on the `C:` drive,
 which you can [have stuva keep](files.md).
 
+Programs are run from [a directory that stays the same](strategies.md#the-version-in-use)
+between versions, so paths that they save to themselves still work after an
+update. This was not so in earlier versions of stuva. If you have picked a
+program in a launcher before that, such as `vodka.exe` in the one that comes
+with vodka, pick it once more after the next update:
+
+```text
+/home/you/.local/share/stuva/packages/vodka/current/vodka.exe
+```
+
+Close programs before you update them. One that is running finds the files of
+the new version from then on, which might not work with those it has already
+loaded.
+
 To change something in a prefix, tell the tools of Wine which one to use. That of
 Proton is in `pfx` inside of its directory:
 

@@ -110,6 +110,7 @@ ripgrep
     tag       16.0.0
     file      ripgrep-16.0.0-x86_64-unknown-linux-gnu.tar.gz
     location  /home/you/.local/share/stuva/packages/ripgrep/16.0.0
+    current   /home/you/.local/share/stuva/packages/ripgrep/current (hardlink)
     exposes
       /home/you/.local/bin/rg links to rg
       /home/you/.local/share/bash-completion/completions/rg links to complete/rg.bash
@@ -121,9 +122,10 @@ ripgrep
 The platform, whether it is in the menu of applications and any
 [recipe](recipes.md) that you have chosen are about the package as a whole, and
 so is [what to keep or ignore](files.md), while the rest is told for each
-install. What you have [named yourself](entrypoints.md) is marked as explicit,
-and what you have changed as modified. `<name>@<version>` limits it to one of
-them. Something which was not installed from GitHub is shown with the URL that
+install. `current` is [where programs are run
+from](strategies.md#the-version-in-use). What you have [named
+yourself](entrypoints.md) is marked as explicit, and what you have changed as
+modified. `<name>@<version>` limits it to one of them. Something which was not installed from GitHub is shown with the URL that
 it came from, and programs for Windows with [where they keep their
 files](windows.md#where-they-keep-their-files).
 
@@ -220,6 +222,20 @@ ripgrep 16.0.0: ok
 Files can be `modified`, `missing` or `added`. What is exposed can be `missing`
 as well if it has been removed, or `replaced` if it is no longer what stuva put
 there. Use `stuva install --force` to restore it.
+
+The same goes for [the directory that programs are run
+from](strategies.md#the-version-in-use). If all of that is gone, switching to the
+version that you have is enough to get it back:
+
+```text
+> stuva verify fd
+· fd: use `stuva use fd@10.5.2` to restore what it is run from
+fd 10.5.2: changed
+  missing  /home/you/.local/share/stuva/packages/fd/current
+
+> stuva use fd@10.5.2
+· using fd 10.5.2
+```
 
 Files that you have decided to [keep or ignore](files.md) are supposed to be
 different, so they are listed without it being an error.

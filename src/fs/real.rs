@@ -29,6 +29,28 @@ fn lock_file(path: &Path) -> io::Result<File> {
         .open(path)
 }
 
+#[cfg(any(target_os = "linux", target_os = "android", target_vendor = "apple"))]
+fn exchange(a: &Path, b: &Path) -> io::Result<()> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    use rustix::io::Errno;
+
+    // Which one it is depends on if it is the kernel or the filesystem.
+    const UNSUPPORTED: &[Errno] = &[Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP];
+
+    renameat_with(CWD, a, CWD, b, RenameFlags::EXCHANGE).map_err(|e| {
+        if UNSUPPORTED.contains(&e) {
+            io::ErrorKind::Unsupported.into()
+        } else {
+            e.into()
+        }
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+fn exchange(_: &Path, _: &Path) -> io::Result<()> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 impl Filesystem for RealFs {
     fn metadata(&self, path: &Path) -> io::Result<Metadata> {
         let metadata = fs::symlink_metadata(path)?;
@@ -123,6 +145,10 @@ impl Filesystem for RealFs {
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         fs::rename(from, to)
+    }
+
+    fn exchange(&self, a: &Path, b: &Path) -> io::Result<()> {
+        exchange(a, b)
     }
 
     fn remove_file(&self, path: &Path) -> io::Result<()> {

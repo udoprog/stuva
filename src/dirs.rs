@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::config::Config;
+use crate::current::CURRENT;
 use crate::fs::Filesystem;
 use crate::strategy::Area;
 use crate::system::Env;
@@ -158,8 +159,23 @@ impl Dirs {
     }
 
     /// The directory an install is unpacked in.
+    ///
+    /// One can be called the same as [`Self::current`], so that has a character
+    /// in front of it that no version has. Not every file system tells upper and
+    /// lower case apart.
     pub fn install(&self, name: &str, version: &str) -> PathBuf {
-        self.packages.join(name).join(version)
+        let package = self.packages.join(name);
+
+        if version.eq_ignore_ascii_case(CURRENT) {
+            package.join(format!("@{version}"))
+        } else {
+            package.join(version)
+        }
+    }
+
+    /// The directory which has what is in the install in use of a package.
+    pub fn current(&self, name: &str) -> PathBuf {
+        self.packages.join(name).join(CURRENT)
     }
 
     /// The prefixes of a package, which all of its installs share.

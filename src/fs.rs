@@ -108,6 +108,12 @@ pub trait Filesystem: Send + Sync + 'static {
     /// Move something, replacing a file or a symbolic link at `to`.
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
 
+    /// Swap what is at two paths in one go. This is [`Unsupported`] if the
+    /// filesystem can't.
+    ///
+    /// [`Unsupported`]: io::ErrorKind::Unsupported
+    fn exchange(&self, a: &Path, b: &Path) -> io::Result<()>;
+
     /// Remove a file or a symbolic link.
     fn remove_file(&self, path: &Path) -> io::Result<()>;
 

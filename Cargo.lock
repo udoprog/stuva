@@ -2620,6 +2620,7 @@ dependencies = [
  "reqwest",
  "roxmltree",
  "rust-embed",
+ "rustix",
  "ruzstd",
  "serde",
  "serde_json",

@@ -9,6 +9,7 @@ use clap::{ArgAction, Args, Parser, Subcommand};
 use crate::app::{self, AddOptions, App, EditOptions, Options};
 use crate::blocking::run_blocking;
 use crate::config::Config;
+use crate::current::How;
 use crate::db::Install;
 use crate::dirs::Dirs;
 use crate::entry::{Choices, Kind, Wanted};
@@ -70,6 +71,13 @@ enum Command {
         /// `=` in the first part of it.
         #[arg(long = "entry", value_name = "[NAME=]PATH")]
         entries: Vec<String>,
+        /// How to make the directory that the version in use is run from.
+        ///
+        /// It is called `current` and stays in the same place between versions.
+        /// This is remembered for when the same thing is updated or installed
+        /// again.
+        #[arg(long, value_name = "HOW")]
+        current: Option<How>,
         #[command(flatten)]
         missing: MissingArgs,
         /// Replace the same version if it is already installed, and files
@@ -462,6 +470,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             stow,
             no_stow,
             entries,
+            current,
             missing,
             force,
         } => {
@@ -471,6 +480,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                 ask: true,
                 stow: (stow || no_stow).then_some(stow),
                 entries: entries.iter().map(|text| Wanted::parse(text)).collect(),
+                current,
                 allow_missing: missing.allow_missing,
                 ..identity.options(force)?
             };

@@ -469,13 +469,13 @@ pub fn intact(fs: &dyn Filesystem, install: &Path, placed: &Placed) -> bool {
     }
 }
 
-/// A script which runs the program at `path` by its real path.
+/// A script which runs the program at `path` by that path, and not by that of a link.
 fn wrapper(name: &str, path: &Path) -> Result<String> {
     let path = quote_path(path)?;
     Ok(format!("{}exec {path} \"$@\"\n", script(name)))
 }
 
-/// A script which runs the one at `path` by its real path, with the prefix that
+/// A script which runs the one at `path` in the same way, with the prefix that
 /// it is to use for what it runs through Wine.
 fn wine_wrapper(name: &str, path: &Path, prefix: &Prefix) -> Result<String> {
     let path = quote_path(path)?;

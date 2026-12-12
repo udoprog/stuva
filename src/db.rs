@@ -20,6 +20,7 @@ use self::config::{Config, Setting};
 pub use self::id::InstallId;
 use self::id::{EntrypointId, HistoryId};
 use crate::blocking::run_blocking;
+use crate::current::{How, Snapshot};
 use crate::entry::{Choices, Entrypoint, Entrypoints, Modified};
 use crate::kept::Rules;
 use crate::platform::Platform;
@@ -95,9 +96,9 @@ pub struct Install {
     pub asset: Option<String>,
     /// Whether its scripts are to use the Wine prefix of the package.
     pub wine_prefix: bool,
-    /// When the last of its files was unpacked, which is not known for what an
-    /// earlier version of stuva has installed.
-    pub unpacked_at: Option<i64>,
+    /// Whether what it exposes goes through `current`, unlike that of what an
+    /// earlier version of stuva has switched to.
+    pub through_current: bool,
 }
 
 /// What has been decided about how to install a package.
@@ -112,6 +113,8 @@ pub struct Policy {
     /// Whether to only unpack it, and expose nothing but what the user has
     /// named.
     pub stow: bool,
+    /// What the directory of the install in use is made of.
+    pub current: How,
 }
 
 #[derive(Debug, Clone, Row)]
@@ -224,7 +227,7 @@ pub struct NewInstall {
     /// What the recipe keeps of what is added or changed.
     pub keep: Vec<String>,
     pub files: Vec<FileRow>,
-    pub unpacked_at: Option<i64>,
+    pub snapshot: Snapshot,
     /// What was planned to be exposed, regardless of what the user has decided.
     pub links: Vec<Link>,
     pub changes: Changes,
@@ -233,8 +236,10 @@ pub struct NewInstall {
 #[derive(Statements)]
 #[sql(read_only)]
 struct Read {
-    #[sql = "SELECT i.id, i.package, i.version, i.active, i.activated, i.url, i.sha256, (SELECT json_group_object(c.key, json(c.value)) FROM install_config AS c WHERE c.install_id = i.id) FROM installs AS i ORDER BY i.package, i.sequence"]
+    #[sql = "SELECT i.id, i.package, i.version, i.active, i.activated, i.url, i.sha256, (SELECT json_group_object(c.key, json(c.value)) FROM install_config AS c WHERE c.install_id = i.id AND c.key != 'seen') FROM installs AS i ORDER BY i.package, i.sequence"]
     installs: TypedStatement<(), InstallRow>,
+    #[sql = "SELECT json_group_object(key, json(value)) FROM install_config WHERE install_id = ?"]
+    install: TypedStatement<(InstallId,), (String,)>,
     #[sql = "SELECT path, size, executable, checksum, target FROM files WHERE install_id = ? ORDER BY path"]
     files: TypedStatement<(InstallId,), FileRow>,
     #[sql = "SELECT area, dest, source, kind FROM links WHERE install_id = ? ORDER BY area, dest"]
@@ -276,8 +281,12 @@ struct Write {
     insert_install: TypedStatement<(InstallId, String, String, String, Sha256), ()>,
     #[sql = "DELETE FROM installs WHERE package = ? AND version = ?"]
     delete_install: TypedStatement<(String, String), ()>,
-    #[sql = "INSERT INTO install_config (install_id, key, value) VALUES (?, ?, ?)"]
-    insert_install_config: TypedStatement<(InstallId, String, String), ()>,
+    #[sql = "INSERT OR REPLACE INTO install_config (install_id, key, value) VALUES (?, ?, ?)"]
+    put_install_config: TypedStatement<(InstallId, String, String), ()>,
+    #[sql = "DELETE FROM install_config WHERE install_id = ? AND key = ?"]
+    delete_install_config: TypedStatement<(InstallId, String), ()>,
+    #[sql = "DELETE FROM install_config WHERE key IN ('seen', 'through_current')"]
+    forget_newer: TypedStatement<(), ()>,
     #[sql = "INSERT INTO entrypoints (id, package, explicit, name, path) VALUES (?, ?, ?, ?, ?) ON CONFLICT (package, explicit, name) DO UPDATE SET path = excluded.path RETURNING id"]
     put_entrypoint:
         TypedStatement<(EntrypointId, String, bool, String, Option<String>), (EntrypointId,)>,
@@ -355,6 +364,7 @@ impl Write {
         self.unplace.execute((name,))?;
         self.deactivate.execute((name,))?;
         self.set_active.execute((id,))?;
+        self.configure_install(id, [config::THROUGH_CURRENT.flag(true)])?;
 
         for Placed {
             link,
@@ -448,6 +458,22 @@ impl Write {
         Ok(())
     }
 
+    /// Add or replace what is known about an install.
+    fn configure_install(
+        &mut self,
+        id: InstallId,
+        settings: impl IntoIterator<Item = Setting>,
+    ) -> Result<(), Error> {
+        for Setting { key, value } in settings {
+            match value {
+                Some(value) => self.put_install_config.execute((id, key, value))?,
+                None => self.delete_install_config.execute((id, key))?,
+            };
+        }
+
+        Ok(())
+    }
+
     /// Add or replace what has been decided about a package.
     fn configure_package(
         &mut self,
@@ -484,6 +510,16 @@ fn chosen(choices: &Choices) -> [Setting; 4] {
     ]
 }
 
+/// What to store about the files of an install.
+fn seen(snapshot: &Snapshot) -> [Setting; 2] {
+    let Snapshot { at, seen } = snapshot;
+
+    [
+        config::UNPACKED_AT.set(at.as_ref()),
+        config::SEEN.set(Some(seen).filter(|seen| !seen.is_empty())),
+    ]
+}
+
 /// A handle to the database.
 #[derive(Clone)]
 pub struct Db {
@@ -497,6 +533,11 @@ impl Db {
         let mut options = OpenOptions::new();
         options.journal_mode(JournalMode::Wal);
         Self::open_with(options, path.to_owned()).await
+    }
+
+    /// Forget what versions of stuva up to 0.0.2 did not know, for use in tests.
+    pub async fn like_earlier(&self) -> Result<()> {
+        self.write(|w| w.forget_newer.execute(()).map(drop)).await
     }
 
     /// Construct a database in memory, for use in tests. It is there for as
@@ -585,7 +626,7 @@ impl Db {
                     tag: config.get(config::TAG)?,
                     asset: config.get(config::ASSET)?,
                     wine_prefix: config.is(config::WINE_PREFIX)?,
-                    unpacked_at: config.get(config::UNPACKED_AT)?,
+                    through_current: config.is(config::THROUGH_CURRENT)?,
                 })
             })
             .collect()
@@ -596,6 +637,28 @@ impl Db {
         let mut installs = self.installs().await?;
         installs.retain(|i| i.name == name);
         Ok(installs)
+    }
+
+    /// What was known about the files of an install the last time that something
+    /// was done to all of them.
+    pub(crate) async fn snapshot(&self, id: InstallId) -> Result<Snapshot> {
+        let (config,) = self
+            .read(move |r| r.install.bind((id,))?.next().transpose())
+            .await?
+            .with_context(|| format!("reading what is known about the install {id}"))?;
+
+        let config = Config::parse(&format!("the install {id}"), &config)?;
+
+        Ok(Snapshot {
+            at: config.get(config::UNPACKED_AT)?,
+            seen: config.get(config::SEEN)?.unwrap_or_default(),
+        })
+    }
+
+    /// Replace what is known about the files of an install.
+    pub(crate) async fn put_snapshot(&self, id: InstallId, snapshot: Snapshot) -> Result<()> {
+        self.write(move |w| w.configure_install(id, seen(&snapshot)))
+            .await
     }
 
     /// What was unpacked for an install.
@@ -702,6 +765,7 @@ impl Db {
             desktop: config.get(config::DESKTOP)?,
             recipe: config.get(config::RECIPE)?,
             stow: config.is(config::STOW)?,
+            current: config.get(config::CURRENT)?.unwrap_or_default(),
         })
     }
 
@@ -758,6 +822,7 @@ impl Db {
                 desktop,
                 recipe,
                 stow,
+                current,
             } = &i.policy;
 
             w.configure_package(
@@ -767,6 +832,7 @@ impl Db {
                     config::DESKTOP.set(desktop.as_ref()),
                     config::RECIPE.set(recipe.as_ref()),
                     config::STOW.flag(*stow),
+                    config::CURRENT.set(Some(current).filter(|how| **how != How::default())),
                     config::ADVICE.set(Some(&i.advice).filter(|advice| !advice.is_empty())),
                     config::RECIPE_KEEP.list(&i.keep),
                 ],
@@ -779,18 +845,15 @@ impl Db {
             w.insert_install
                 .execute((id, &i.name, &i.version, &i.url, &i.sha256))?;
 
-            for Setting { key, value } in [
+            let settings = [
                 config::STRATEGY.set(Some(&i.strategy.to_owned())),
                 config::REPO.set(i.repo.as_ref()),
                 config::TAG.set(i.tag.as_ref()),
                 config::ASSET.set(i.asset.as_ref()),
                 config::WINE_PREFIX.flag(i.wine_prefix),
-                config::UNPACKED_AT.set(i.unpacked_at.as_ref()),
-            ] {
-                if let Some(value) = value {
-                    w.insert_install_config.execute((id, key, value))?;
-                }
-            }
+            ];
+
+            w.configure_install(id, settings.into_iter().chain(seen(&i.snapshot)))?;
 
             for file in &i.files {
                 w.insert_file.execute((
@@ -824,16 +887,21 @@ impl Db {
     }
 
     /// Make an install the active one of its package, which exposes what it
-    /// does at the given paths.
+    /// does at the given paths. `snapshot` is what is known about its files, if
+    /// that has changed.
     pub(crate) async fn activate(
         &self,
         name: String,
         id: InstallId,
         placed: Vec<Placed>,
         changes: Changes,
+        snapshot: Option<Snapshot>,
     ) -> Result<()> {
-        self.write(move |w| w.activate(&name, id, &placed, &changes))
-            .await
+        self.write(move |w| {
+            w.configure_install(id, snapshot.iter().flat_map(seen))?;
+            w.activate(&name, id, &placed, &changes)
+        })
+        .await
     }
 
     /// Forget about an install, and what was decided about the package if it
@@ -927,6 +995,7 @@ mod tests {
     use sqll::{Connection, Migrations};
 
     use super::{ArchiveRow, Changes, Db, FileRow, NewInstall, Placed, Policy, Schema};
+    use crate::current::{How, Snapshot};
     use crate::entry::{Choices, Entrypoint, Entrypoints, Kind, Modified};
     use crate::icon::Icon;
     use crate::platform::Platform;
@@ -947,7 +1016,7 @@ mod tests {
             advice: String::new(),
             wine_prefix: false,
             keep: Vec::new(),
-            unpacked_at: None,
+            snapshot: Snapshot::default(),
             files: vec![
                 FileRow {
                     path: String::from("a"),
@@ -992,7 +1061,15 @@ mod tests {
             path: path(),
             checksum: None,
         };
-        let activate = |id| db.activate(String::from("a"), id, vec![placed()], Changes::default());
+        let activate = |id| {
+            db.activate(
+                String::from("a"),
+                id,
+                vec![placed()],
+                Changes::default(),
+                None,
+            )
+        };
 
         activate(a1).await.unwrap();
         assert_eq!(db.owner(path()).await.unwrap().unwrap().1, "1");
@@ -1033,6 +1110,7 @@ mod tests {
             desktop: Some(false),
             recipe: Some(Choice::Named(String::from("c"))),
             stow: true,
+            current: How::Symlink,
         };
 
         for version in ["1", "2"] {
@@ -1118,7 +1196,7 @@ mod tests {
             modify: Some(modified("d", Some("h"))),
             ..Changes::default()
         };
-        db.activate(String::from("a"), a2, vec![], changes)
+        db.activate(String::from("a"), a2, vec![], changes, None)
             .await
             .unwrap();
         expected.explicit = vec![entry("g", None)];
@@ -1131,7 +1209,7 @@ mod tests {
             modify: Some(modified("d", None)),
             ..Changes::default()
         };
-        db.activate(String::from("a"), a2, vec![], changes)
+        db.activate(String::from("a"), a2, vec![], changes, None)
             .await
             .unwrap();
         expected.modified.remove(0);
@@ -1647,7 +1725,8 @@ mod tests {
                  UNION ALL SELECT name || ' entrypoint' FROM entrypoints ORDER BY 1",
             )
         };
-        assert_eq!(stored(), [r#"strategy "flat""#]);
+        let least = [r#"strategy "flat""#, "through_current true"];
+        assert_eq!(stored(), least);
 
         let all = NewInstall {
             repo: Some(String::from("o/a")),
@@ -1658,6 +1737,7 @@ mod tests {
                 desktop: Some(false),
                 recipe: Some(Choice::None),
                 stow: true,
+                current: How::Copy,
             },
             changes: Changes {
                 remove: Some(String::from("d")),
@@ -1670,6 +1750,7 @@ mod tests {
             stored(),
             [
                 r#"advice "b\nc""#,
+                r#"current "copy""#,
                 "d entrypoint",
                 "desktop false",
                 r#"platform "windows""#,
@@ -1678,6 +1759,7 @@ mod tests {
                 r#"repo "o/a""#,
                 "stow true",
                 r#"strategy "flat""#,
+                "through_current true",
                 "wine_prefix true",
             ]
         );
@@ -1690,7 +1772,7 @@ mod tests {
             ..install("a", "1")
         };
         db.install(reset, vec![]).await.unwrap();
-        assert_eq!(stored(), [r#"strategy "flat""#]);
+        assert_eq!(stored(), least);
 
         db.delete_install(String::from("a"), String::from("1"))
             .await
@@ -1747,7 +1829,7 @@ mod tests {
             modify: Some(Modified::new("e")),
             ..Changes::default()
         };
-        db.activate(String::from("a"), id, vec![], changes)
+        db.activate(String::from("a"), id, vec![], changes, None)
             .await
             .unwrap();
         assert_eq!(
@@ -1837,7 +1919,7 @@ mod tests {
         db.install(install("b", "1"), vec![]).await.unwrap();
         assert_eq!(recent(&db).await, ["2", "1"]);
 
-        db.activate(String::from("a"), a1, vec![], Changes::default())
+        db.activate(String::from("a"), a1, vec![], Changes::default(), None)
             .await
             .unwrap();
         assert_eq!(recent(&db).await, ["1", "2"]);

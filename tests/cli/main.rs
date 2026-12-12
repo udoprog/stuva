@@ -1,6 +1,7 @@
 //! Runs stuva in memory against a local server which pretends to be GitHub.
 //! Nothing in here touches the actual filesystem.
 
+mod current;
 mod editing;
 mod entrypoints;
 mod files;
@@ -38,6 +39,19 @@ struct Env {
     fs: MemoryFs,
     db: Db,
     server: Server,
+    way: Way,
+}
+
+/// How the install in use is run from `current`, and how programs save things
+/// in it.
+#[derive(Debug, Default, Clone, Copy)]
+struct Way {
+    /// What to install with, which is nothing for the default.
+    current: Option<&'static str>,
+    /// Whether files are replaced rather than written to.
+    replaces: bool,
+    /// Whether the file system is one without hard links.
+    basic: bool,
 }
 
 #[derive(Debug)]
@@ -70,11 +84,18 @@ impl Buffer {
 
 impl Env {
     async fn new() -> Self {
+        Self::with(Way::default()).await
+    }
+
+    async fn with(way: Way) -> Self {
         let env = Self {
             fs: MemoryFs::new(),
             db: Db::memory().await.unwrap(),
             server: Server::start(),
+            way,
         };
+
+        env.fs.basic(way.basic);
 
         env.fs.create_dir_all(Path::new(ROOT)).unwrap();
         env.configure("");
@@ -90,12 +111,99 @@ impl Env {
         Path::new(ROOT).join(path)
     }
 
+    /// Where something is. If that is in the install which is in use, then it
+    /// is where its programs look for it.
     fn package(&self, path: &str) -> PathBuf {
+        let mut parts = path.splitn(3, '/');
+
+        if let (Some(name), Some(version), Some(rest)) = (parts.next(), parts.next(), parts.next())
+            && self.in_use(name).as_deref() == Some(version)
+        {
+            return self.unpacked(&format!("{name}/current/{rest}"));
+        }
+
+        self.unpacked(path)
+    }
+
+    /// Where something was unpacked to, regardless of what is in use.
+    fn unpacked(&self, path: &str) -> PathBuf {
         self.path("share/stuva/packages").join(path)
     }
 
+    /// The version that `current` is made from, going by what is in it.
+    fn in_use(&self, name: &str) -> Option<String> {
+        let package = self.unpacked(name);
+        let current = package.join("current");
+
+        if let Ok(target) = self.fs.read_link(&current) {
+            return Some(target.to_str().unwrap().to_owned());
+        }
+
+        let fs: &dyn Filesystem = &self.fs;
+
+        fs.read_dir(&package)
+            .ok()?
+            .into_iter()
+            .map(|entry| entry.path)
+            .filter(|dir| *dir != current)
+            .map(|dir| {
+                let others = |path: &PathBuf| current.join(path.strip_prefix(&dir).unwrap());
+                let id = |path: &Path| fs.metadata(path).ok().map(|m| m.id);
+                let files = self.fs.list(&dir);
+
+                // The program of the version goes before other files, which can
+                // have been carried over. The same files go before those that
+                // only have the same in them.
+                let program = files.iter().filter(|path| {
+                    let file = path.file_name().and_then(|file| file.to_str());
+                    let is_program = file.map(|file| file.trim_end_matches(".exe")) == Some(name);
+                    is_program && fs.read(path).ok() == fs.read(&others(path)).ok()
+                });
+
+                let linked = files.iter().filter(|path| id(path) == id(&others(path)));
+
+                let same = files.iter().filter(|path| {
+                    let other = others(path);
+                    id(&other).is_some() && fs.read(path).ok() == fs.read(&other).ok()
+                });
+
+                ([program.count(), linked.count(), same.count()], dir)
+            })
+            .filter(|([.., same], _)| *same > 0)
+            .max()
+            .map(|(_, dir)| dir.file_name().unwrap().to_str().unwrap().to_owned())
+    }
+
+    /// Tell which version something in `current` is from, where `text` is after
+    /// the directory which packages are in. What does not go through there is
+    /// told apart.
+    fn versioned(&self, text: &str) -> String {
+        let Some((name, rest)) = text.split_once('/') else {
+            return text.to_owned();
+        };
+
+        match (self.in_use(name), rest.strip_prefix("current")) {
+            (Some(version), Some(rest)) => format!("{name}/{version}{rest}"),
+            (Some(..), None) => format!("{name}/directly/{rest}"),
+            (None, _) => text.to_owned(),
+        }
+    }
+
+    /// Write a file like programs do.
     fn put(&self, path: impl AsRef<Path>, data: impl AsRef<[u8]>) {
-        self.fs.put(path, data.as_ref()).unwrap();
+        let path = path.as_ref();
+
+        if !self.way.replaces {
+            self.fs.put(path, data.as_ref()).unwrap();
+            return;
+        }
+
+        let executable = self.fs.metadata(path).is_ok_and(|m| m.executable);
+        let path = self.fs.canonicalize(path).unwrap_or(path.to_owned());
+        let temporary = path.with_extension("saving");
+        self.fs.put(&temporary, data.as_ref()).unwrap();
+        self.fs.set_executable(&temporary, executable).unwrap();
+        self.fs.rename(&temporary, &path).unwrap();
     }
 
     fn read(&self, path: impl AsRef<Path>) -> Vec<u8> {
@@ -136,7 +244,15 @@ impl Env {
             proxy: false,
         };
 
-        let args = ["stuva"].iter().chain(args);
+        let mut args = args.to_vec();
+
+        if let (Some("install"), Some(how)) = (args.first().copied(), self.way.current)
+            && !args.contains(&"--current")
+        {
+            args.extend(["--current", how]);
+        }
+
+        let args = ["stuva"].iter().chain(&args);
         let opts = Opts::try_parse_from(args).unwrap();
         let (stdout, stderr) = (Buffer::default(), Buffer::default());
 
@@ -173,17 +289,22 @@ impl Env {
 
     /// What is exposed in `bin`, and what those are links to.
     fn bin(&self) -> Vec<(String, String)> {
-        let packages = self.package("");
+        let packages = self.unpacked("");
 
         self.fs
             .list(self.path("bin"))
             .into_iter()
             .map(|path| {
                 let target = self.fs.read_link(&path).unwrap_or_default();
-                let target = target.strip_prefix(&packages).unwrap_or(&target);
+
+                let target = match target.strip_prefix(&packages) {
+                    Ok(target) => self.versioned(target.to_str().unwrap()),
+                    Err(..) => target.to_str().unwrap().to_owned(),
+                };
+
                 (
                     path.file_name().unwrap().to_str().unwrap().to_owned(),
-                    target.to_str().unwrap().to_owned(),
+                    target,
                 )
             })
             .collect()
@@ -318,8 +439,8 @@ async fn detects_changes() {
     let dir = env.package("tool/1.0");
 
     // The same size, so only the checksum tells.
-    env.put(dir.join("README.md"), b"README");
-    env.put(dir.join("doc/new"), b"");
+    env.put(env.package("tool/1.0/README.md"), b"README");
+    env.put(env.package("tool/1.0/doc/new"), b"");
     env.remove(env.path("share/man/man1/tool.1"));
 
     let output = env.run(&["verify"]).await;
@@ -338,9 +459,11 @@ async fn detects_changes() {
     // Restores everything.
     env.ok(&["install", "owner/tool", "--force"]).await;
     assert_eq!(env.ok(&["verify"]).await.stdout, "tool 1.0: ok\n");
-    assert!(!env.exists(dir.join("doc/new")));
+    assert!(!env.exists(env.package("tool/1.0/doc/new")));
 
-    env.fs.set_executable(dir.join("tool"), false).unwrap();
+    env.fs
+        .set_executable(env.package("tool/1.0/tool"), false)
+        .unwrap();
     assert!(!env.run(&["verify"]).await.ok);
     env.ok(&["remove", "tool", "--force"]).await;
     assert!(!env.exists(&dir));
@@ -641,7 +764,7 @@ async fn prefix_with_scripts() {
     for name in ["tool", "alias"] {
         let path = env.path("bin").join(name);
         let text = String::from_utf8(env.read(&path)).unwrap();
-        let real = env.package("tool/1.0/bin").join(name);
+        let real = env.unpacked("tool/current/bin").join(name);
         let exec = format!("\nexec '{}' \"$@\"\n", real.display());
         assert!(text.starts_with("#!/bin/sh\n"), "{text}");
         assert!(text.ends_with(&exec), "{text}");
@@ -981,6 +1104,7 @@ impl Env {
                 let path = path.strip_prefix(self.package(name)).ok()?.to_owned();
                 Some(path.iter().next()?.to_str()?.to_owned())
             })
+            .filter(|version| version != "current")
             .collect::<Vec<_>>();
 
         on_disk.sort();
@@ -1229,8 +1353,20 @@ fn release_vodka(env: &Env, version: &str, color: u8) {
 }
 
 impl Env {
+    /// What is in a file that is exposed, where paths are to the version in use
+    /// if they go through `current`.
     fn text(&self, path: &str) -> String {
-        String::from_utf8(self.read(self.path(path))).unwrap()
+        let text = String::from_utf8(self.read(self.path(path))).unwrap();
+        let packages = self.unpacked("").to_str().unwrap().to_owned();
+        let mut parts = text.split(&packages);
+        let mut out = parts.next().unwrap().to_owned();
+
+        for part in parts {
+            out.push_str(&packages);
+            out.push_str(&self.versioned(part));
+        }
+
+        out
     }
 
     /// The names of what is exposed in `bin`.
@@ -1269,7 +1405,7 @@ async fn windows_is_asked_about_once() {
     assert_eq!(env.commands(), ["vodka", "vodka-launcher"]);
 
     let script = env.text("bin/vodka");
-    let exe = env.package("vodka/0.6.1/vodka.exe");
+    let exe = env.unpacked("vodka/0.6.1/vodka.exe");
     let program = format!("\nprogram='{}'\n", exe.display());
     assert!(script.starts_with("#!/bin/sh\n"), "{script}");
     assert!(script.contains(&program), "{script}");
@@ -1443,7 +1579,7 @@ async fn menu_entries_are_tracked() {
 
     // It can be changed without unpacking anything again, so what programs
     // have put next to themselves is left alone.
-    env.put(dir.join("settings.ini"), b"mine");
+    env.put(env.package("vodka/0.6.1/settings.ini"), b"mine");
     env.ok(&["install", "owner/vodka", "--no-desktop"]).await;
     assert!(!env.exists(env.path(DESKTOP)));
     assert!(!env.exists(env.path(ICON)));
@@ -1452,7 +1588,7 @@ async fn menu_entries_are_tracked() {
     env.ok(&["install", "owner/vodka", "--desktop"]).await;
     assert!(env.exists(env.path(DESKTOP)));
     assert!(env.exists(env.path(ICON)));
-    assert_eq!(env.read(dir.join("settings.ini")), b"mine");
+    assert_eq!(env.read(env.package("vodka/0.6.1/settings.ini")), b"mine");
 
     // Switching versions takes them along.
     release_vodka(&env, "0.7.0", 8);

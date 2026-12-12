@@ -9,9 +9,51 @@ just as it is. Only what the rest of the system needs to find is then exposed:
 
 ```text
 ~/.local/share/stuva/packages/fd/10.5.2/    the archive
-~/.local/bin/fd                             links to the program in it
-~/.local/share/man/man1/fd.1                links to the manual page in it
+~/.local/share/stuva/packages/fd/current/   the version in use
+~/.local/bin/fd                             links to the program in current
+~/.local/share/man/man1/fd.1                links to the manual page in current
 ```
+
+## The version in use
+
+Programs are always run from `current`, which has what is in the install that is
+in use. It stays in the same place when you update or switch to another version,
+so a program that saves the path to itself still finds itself afterwards. That
+is common for launchers, shortcuts and anything that starts together with your
+desktop.
+
+There are three ways to make it, which you choose with `--current` when
+installing something:
+
+| `--current` | What it is | Use it |
+|-|-|-|
+| `hardlink` | A directory with a hard link to every file, so it takes up next to no space. | For nearly everything. This is the default. |
+| `copy` | A directory with a copy of every file. The copies share their data on file systems that can, such as Btrfs and XFS, and otherwise take up as much space as the install. | For programs that write to the files they came with, if those in the install should be left as they were until you switch. |
+| `symlink` | A symbolic link to the directory of the install. | For packages with a great many files, since switching takes no longer than for a small one. |
+
+With a symbolic link, programs that look up where they really are get the path
+of the version instead. Programs for Linux tend to do that, so the path they
+save stops working once that version is removed. Those for Windows see the path
+that they were run by.
+
+To change how it is made, install the version that you have again. Nothing is
+unpacked, and nothing that has been saved is lost:
+
+```text
+> stuva install sharkdp/fd --current symlink
+✓ Changed how fd 10.5.2 is exposed, which was already installed
+```
+
+It is remembered for the package until the last install of it is removed, and
+`stuva info` shows it. If a file system does not have hard links, the files are
+copied instead.
+
+Programs also save things in there. What happens to that is in [Files that
+programs save](files.md#where-they-are).
+
+What was installed by a version of stuva without `current` keeps working as it
+is, and is run from there once you update it, switch versions or change how it
+is exposed.
 
 ## What is exposed
 
@@ -28,8 +70,8 @@ just as it is. Only what the rest of the system needs to find is then exposed:
 Most of it is exposed through symbolic links, apart from:
 
 * **Scripts**, which tend to look for things relative to the path they were run
-  by. These are exposed through a small script that runs them by their real
-  path.
+  by. These are exposed through a small script that runs them by their path in
+  `current`.
 * **Desktop entries**, which are copied with the programs they run changed to
   full paths, since `~/.local/bin` is not always in the `PATH` of desktops. Those
   without an icon are [given one](entrypoints.md#icons).

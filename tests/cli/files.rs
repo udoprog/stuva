@@ -7,7 +7,74 @@ use stuva::fs::Filesystem;
 
 use crate::fixtures::{Item, program, tar_gz, target};
 use crate::server::Asset;
-use crate::{Env, pairs};
+use crate::{Env, Way, pairs};
+
+/// Every way to have what is in use that there is a difference between.
+macro_rules! ways {
+    ($tests:tt: $($way:ident($current:expr, $replaces:literal, $basic:literal),)*) => {
+        $(
+            mod $way {
+                use crate::Way;
+
+                const WAY: Way = Way {
+                    current: $current,
+                    replaces: $replaces,
+                    basic: $basic,
+                };
+
+                ways!(@tests $tests);
+            }
+        )*
+    };
+    (@tests { $($name:ident,)* }) => {
+        $(
+            #[tokio::test]
+            async fn $name() {
+                super::$name(WAY).await;
+            }
+        )*
+    };
+}
+
+/// Run each of these in every way.
+macro_rules! in_every_way {
+    ($($name:ident,)*) => {
+        ways!({ $($name,)* }:
+            linked(None, false, false),
+            linked_and_replaced(None, true, false),
+            without_links(Some("hardlink"), false, true),
+            copied(Some("copy"), false, false),
+            copied_and_replaced(Some("copy"), true, false),
+            symlinked(Some("symlink"), true, false),
+        );
+    };
+}
+
+in_every_way!(
+    kept_along_with_the_version_in_use,
+    warned_about_when_left_behind,
+    limits_what_is_warned_about,
+    both_are_there_if_there_are_two,
+    changed_by_both,
+    removing_the_only_copy,
+    removing_every_version_or_none,
+    undecided_in_one_version_holds_up_the_others,
+    shows_what_was_decided,
+    links_are_kept_as_they_are,
+    what_is_in_the_way_changes_nothing,
+    failing_to_update_loses_nothing,
+    failing_to_switch_loses_nothing,
+    failing_to_install_another_version_loses_nothing,
+    failing_to_bring_along_loses_nothing,
+    failing_to_replace_loses_nothing,
+    interrupted_replacements_are_put_back,
+    entrypoints_on_what_is_kept,
+    entrypoints_on_links_that_are_kept,
+    entrypoints_that_are_read_once_they_are_carried_over,
+    entrypoints_on_what_is_the_same_again,
+    failing_to_carry_over_an_entrypoint,
+    conflicts_do_not_move_what_is_kept,
+);
 
 /// What each version comes with, other than the program.
 const COMMON: &[(&str, &str)] = &[("app.ini", "default"), ("data/info", "info")];
@@ -37,11 +104,11 @@ impl Env {
 
     /// Save something like the program in a version would.
     fn save(&self, path: &str, text: &str) {
-        self.put(self.package("app").join(path), text);
+        self.put(self.package(&format!("app/{path}")), text);
     }
 
     fn content(&self, path: &str) -> Option<String> {
-        let path = self.package("app").join(path);
+        let path = self.package(&format!("app/{path}"));
         self.fs.metadata(&path).ok()?;
         Some(String::from_utf8(self.read(path)).unwrap())
     }
@@ -51,9 +118,8 @@ impl Env {
     }
 }
 
-#[tokio::test]
-async fn kept_along_with_the_version_in_use() {
-    let env = Env::new().await;
+async fn kept_along_with_the_version_in_use(way: Way) {
+    let env = Env::with(way).await;
     env.install_app().await;
 
     let output = env
@@ -114,9 +180,8 @@ async fn kept_along_with_the_version_in_use() {
     assert_eq!(env.versions("app").await, ["1.0"]);
 }
 
-#[tokio::test]
-async fn warned_about_when_left_behind() {
-    let env = Env::new().await;
+async fn warned_about_when_left_behind(way: Way) {
+    let env = Env::with(way).await;
     env.install_app().await;
     env.save("1.0/app.ini", "mine");
     env.save("1.0/data/my file", "x");
@@ -174,9 +239,8 @@ async fn warned_about_when_left_behind() {
     assert_eq!(env.versions("app").await, ["3.0"]);
 }
 
-#[tokio::test]
-async fn limits_what_is_warned_about() {
-    let env = Env::new().await;
+async fn limits_what_is_warned_about(way: Way) {
+    let env = Env::with(way).await;
     env.install_app().await;
 
     for i in 10..30 {
@@ -190,9 +254,8 @@ async fn limits_what_is_warned_about() {
     assert!(output.stderr.contains(expected), "{output:#?}");
 }
 
-#[tokio::test]
-async fn both_are_there_if_there_are_two() {
-    let env = Env::new().await;
+async fn both_are_there_if_there_are_two(way: Way) {
+    let env = Env::with(way).await;
     env.install_app().await;
     env.save("1.0/notes", "from 1");
     env.ok(&["update"]).await;
@@ -243,9 +306,8 @@ async fn both_are_there_if_there_are_two() {
     assert_eq!(env.content("1.0/notes").as_deref(), Some("from 2"));
 }
 
-#[tokio::test]
-async fn changed_by_both() {
-    let env = Env::new().await;
+async fn changed_by_both(way: Way) {
+    let env = Env::with(way).await;
     env.install_app().await;
     env.ok(&["files", "keep", "app", "app.ini"]).await;
 
@@ -289,9 +351,8 @@ async fn changed_by_both() {
     assert_eq!(env.content("4.0/app.ini").as_deref(), Some("second"));
 }
 
-#[tokio::test]
-async fn removing_the_only_copy() {
-    let env = Env::new().await;
+async fn removing_the_only_copy(way: Way) {
+    let env = Env::with(way).await;
     env.install_app().await;
     env.ok(&["files", "keep", "app", "notes"]).await;
     env.ok(&["update"]).await;
@@ -321,9 +382,8 @@ async fn removing_the_only_copy() {
     assert!(!output.stdout.contains("keeps"), "{output:#?}");
 }
 
-#[tokio::test]
-async fn removing_every_version_or_none() {
-    let env = Env::new().await;
+async fn removing_every_version_or_none(way: Way) {
+    let env = Env::with(way).await;
     env.install_app().await;
     env.ok(&["files", "keep", "app", "notes"]).await;
     env.ok(&["update"]).await;
@@ -369,9 +429,8 @@ async fn removing_every_version_or_none() {
     assert_eq!(env.content("3.0/notes").as_deref(), Some("x"));
 }
 
-#[tokio::test]
-async fn undecided_in_one_version_holds_up_the_others() {
-    let env = Env::new().await;
+async fn undecided_in_one_version_holds_up_the_others(way: Way) {
+    let env = Env::with(way).await;
     env.install_app().await;
     env.save("1.0/log", "x");
     env.ok(&["update"]).await;
@@ -412,9 +471,8 @@ async fn undecided_in_one_version_holds_up_the_others() {
     assert_eq!(env.versions("tool").await, ["1.0", "2.0"]);
 }
 
-#[tokio::test]
-async fn shows_what_was_decided() {
-    let env = Env::new().await;
+async fn shows_what_was_decided(way: Way) {
+    let env = Env::with(way).await;
     env.install_app().await;
     env.save("1.0/a/1", "1");
     env.save("1.0/b", "2");
@@ -461,15 +519,14 @@ async fn shows_what_was_decided() {
         .await;
 }
 
-#[tokio::test]
-async fn links_are_kept_as_they_are() {
-    let env = Env::new().await;
+async fn links_are_kept_as_they_are(way: Way) {
+    let env = Env::with(way).await;
     env.install_app().await;
     env.ok(&["files", "keep", "app", "mods", "gone"]).await;
     env.put(env.path("elsewhere/a"), "a");
 
     let link = |path: &str, target: &str| {
-        let path = env.package("app/1.0").join(path);
+        let path = env.package(&format!("app/1.0/{path}"));
         env.fs.symlink(Path::new(target), &path).unwrap();
     };
     link("mods", "/root/elsewhere");
@@ -483,9 +540,8 @@ async fn links_are_kept_as_they_are() {
     assert_eq!(env.read(env.path("elsewhere/a")), b"a");
 }
 
-#[tokio::test]
-async fn what_is_in_the_way_changes_nothing() {
-    let env = Env::new().await;
+async fn what_is_in_the_way_changes_nothing(way: Way) {
+    let env = Env::with(way).await;
     env.install_app().await;
     env.ok(&["files", "keep", "app", "mods", "file"]).await;
     env.save("1.0/mods/a", "a");
@@ -516,11 +572,11 @@ const PRECIOUS: &[(&str, &str)] = &[
 /// Fail every change that is made by a command, one at a time along with
 /// however many come after it. What the user has must always be there, and
 /// what is kept has to be in the version that is in use.
-async fn failing(args: &[&str], times: usize) {
+async fn failing(way: Way, args: &[&str], times: usize) {
     let mut failed = 0;
 
     for after in 0.. {
-        let env = Env::new().await;
+        let env = Env::with(way).await;
         env.configure("keep_versions = 5\n");
         env.release_app("1.0", COMMON);
         env.ok(&["install", "owner/app"]).await;
@@ -545,7 +601,7 @@ async fn failing(args: &[&str], times: usize) {
 
         env.fs.fail(after, times);
         let output = env.run(args).await;
-        env.fs.fail(0, 0);
+        let any = env.fs.fail(0, 0);
 
         // Cleans up after it like any other command would.
         env.ok(&["inspect", "owner/app@1.0"]).await;
@@ -597,7 +653,7 @@ async fn failing(args: &[&str], times: usize) {
         assert!(verified.contains("kept     app.ini"), "{after}: {verified}");
         assert!(verified.contains("kept     mods/ (2 files)"), "{after}");
 
-        if output.ok && after > 60 {
+        if !any {
             break;
         }
     }
@@ -605,37 +661,32 @@ async fn failing(args: &[&str], times: usize) {
     assert!(failed > 3, "{failed}");
 }
 
-#[tokio::test]
-async fn failing_to_update_loses_nothing() {
-    failing(&["update"], 1).await;
-    failing(&["update"], usize::MAX).await;
+async fn failing_to_update_loses_nothing(way: Way) {
+    failing(way, &["update"], 1).await;
+    failing(way, &["update"], usize::MAX).await;
 }
 
-#[tokio::test]
-async fn failing_to_switch_loses_nothing() {
-    failing(&["use", "app@2.0"], 1).await;
-    failing(&["use", "app@2.0"], usize::MAX).await;
+async fn failing_to_switch_loses_nothing(way: Way) {
+    failing(way, &["use", "app@2.0"], 1).await;
+    failing(way, &["use", "app@2.0"], usize::MAX).await;
 }
 
-#[tokio::test]
-async fn failing_to_install_another_version_loses_nothing() {
+async fn failing_to_install_another_version_loses_nothing(way: Way) {
     let args = ["install", "owner/app@2.0", "--entry", "again=app"];
-    failing(&args, 1).await;
-    failing(&args, usize::MAX).await;
+    failing(way, &args, 1).await;
+    failing(way, &args, usize::MAX).await;
 }
 
-#[tokio::test]
-async fn failing_to_bring_along_loses_nothing() {
+async fn failing_to_bring_along_loses_nothing(way: Way) {
     let args = ["files", "keep", "app", "app.ini", "mods"];
-    failing(&args, 1).await;
-    failing(&args, usize::MAX).await;
+    failing(way, &args, 1).await;
+    failing(way, &args, usize::MAX).await;
 }
 
-#[tokio::test]
-async fn failing_to_replace_loses_nothing() {
+async fn failing_to_replace_loses_nothing(way: Way) {
     for times in [1, usize::MAX] {
         for after in 0..60 {
-            let env = Env::new().await;
+            let env = Env::with(way).await;
             env.install_app().await;
             env.ok(&["files", "keep", "app", "app.ini", "mods"]).await;
             env.save("1.0/app.ini", "mine");
@@ -654,9 +705,8 @@ async fn failing_to_replace_loses_nothing() {
     }
 }
 
-#[tokio::test]
-async fn interrupted_replacements_are_put_back() {
-    let env = Env::new().await;
+async fn interrupted_replacements_are_put_back(way: Way) {
+    let env = Env::with(way).await;
     env.install_app().await;
     env.save("1.0/notes", "x");
 
@@ -679,7 +729,7 @@ impl Env {
     /// Save a script like something would that the user has added.
     fn save_script(&self, path: &str) {
         self.save(path, "#!/bin/sh\n");
-        let path = self.package("app").join(path);
+        let path = self.package(&format!("app/{path}"));
         self.fs.set_executable(path, true).unwrap();
     }
 
@@ -691,7 +741,7 @@ impl Env {
         assert!(script.contains(&path), "{script}");
 
         for other in ["1.0", "2.0"] {
-            let there = self.exists(self.package("app").join(other).join("extra/run"));
+            let there = self.exists(self.package(&format!("app/{other}/extra/run")));
             assert_eq!(there, other == version, "{other}");
         }
 
@@ -699,9 +749,8 @@ impl Env {
     }
 }
 
-#[tokio::test]
-async fn entrypoints_on_what_is_kept() {
-    let env = Env::new().await;
+async fn entrypoints_on_what_is_kept(way: Way) {
+    let env = Env::with(way).await;
     env.install_app().await;
     env.save_script("1.0/extra/run");
     env.ok(&["entry", "add", "app", "extra/run"]).await;
@@ -740,14 +789,13 @@ async fn entrypoints_on_what_is_kept() {
     env.fails(&["use", "app@2.0"], missing).await;
 }
 
-#[tokio::test]
-async fn entrypoints_on_links_that_are_kept() {
-    let env = Env::new().await;
+async fn entrypoints_on_links_that_are_kept(way: Way) {
+    let env = Env::with(way).await;
     env.install_app().await;
     env.save_script("1.0/extra/run");
 
     for (target, path) in [("run", "extra/same"), ("../data/tool", "extra/other")] {
-        let path = env.package("app/1.0").join(path);
+        let path = env.package(&format!("app/1.0/{path}"));
         env.fs.symlink(Path::new(target), &path).unwrap();
     }
 
@@ -768,9 +816,8 @@ async fn entrypoints_on_links_that_are_kept() {
     env.verifies().await;
 }
 
-#[tokio::test]
-async fn entrypoints_that_are_read_once_they_are_carried_over() {
-    let env = Env::new().await;
+async fn entrypoints_that_are_read_once_they_are_carried_over(way: Way) {
+    let env = Env::with(way).await;
     env.install_app().await;
 
     // The script that runs it depends on what it is.
@@ -791,9 +838,8 @@ async fn entrypoints_that_are_read_once_they_are_carried_over() {
     }
 }
 
-#[tokio::test]
-async fn entrypoints_on_what_is_the_same_again() {
-    let env = Env::new().await;
+async fn entrypoints_on_what_is_the_same_again(way: Way) {
+    let env = Env::with(way).await;
 
     for version in ["1.0", "2.0"] {
         let name = format!("kit-{version}-{}.tar.gz", target());
@@ -813,7 +859,7 @@ async fn entrypoints_on_what_is_the_same_again() {
     // Changed in one version and changed back in the other, so that there is
     // nothing to keep, but also none left in the first one.
     let save = |version: &str, text: &str| {
-        let path = env.package("kit").join(version).join("run");
+        let path = env.package(&format!("kit/{version}/run"));
         env.put(&path, text);
         env.fs.set_executable(&path, true).unwrap();
     };
@@ -828,13 +874,12 @@ async fn entrypoints_on_what_is_the_same_again() {
     env.verifies().await;
 }
 
-#[tokio::test]
-async fn failing_to_carry_over_an_entrypoint() {
+async fn failing_to_carry_over_an_entrypoint(way: Way) {
     for installed in [false, true] {
         let mut failed = 0;
 
         for after in 0..60 {
-            let env = Env::new().await;
+            let env = Env::with(way).await;
             env.install_app().await;
 
             if installed {
@@ -876,9 +921,8 @@ async fn failing_to_carry_over_an_entrypoint() {
     }
 }
 
-#[tokio::test]
-async fn conflicts_do_not_move_what_is_kept() {
-    let env = Env::new().await;
+async fn conflicts_do_not_move_what_is_kept(way: Way) {
+    let env = Env::with(way).await;
     env.install_app().await;
     env.ok(&["update"]).await;
     env.ok(&["use", "app@1.0"]).await;

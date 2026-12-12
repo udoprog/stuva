@@ -142,7 +142,7 @@ async fn one_that_matches_is_used() {
     assert!(!output.stderr.contains("tool: using"), "{output:#?}");
     assert_eq!(env.commands(), ["game", "game-setup", "tool"]);
     let script = env.text("bin/game");
-    let path = env.package("game/1.0/scripts/run.sh");
+    let path = env.unpacked("game/1.0/scripts/run.sh");
     assert!(
         script.contains(&format!("exec '{}'", path.display())),
         "{script}"
@@ -556,7 +556,7 @@ async fn windows_program_with_scripts_for_linux() {
 
     for (program, script) in [("larp", "run.sh"), ("larp-setup", "setup.sh")] {
         let text = env.text(&format!("bin/{program}"));
-        let path = env.package("larp/1.3.1/linux").join(script);
+        let path = env.unpacked("larp/1.3.1/linux").join(script);
         for expected in [
             format!("\nwine_prefix='{}/scripts'\n", prefix.display()),
             format!("\nexec '{}' \"$@\"\n", path.display()),
@@ -619,9 +619,9 @@ async fn recipes_tell_what_to_keep() {
         env.server.release("owner/vodka", version, vec![asset]);
     };
 
-    let save = |path: &str, text: &str| env.put(env.package("vodka").join(path), text);
+    let save = |path: &str, text: &str| env.put(env.package(&format!("vodka/{path}")), text);
     let saved = |path: &str| {
-        let path = env.package("vodka").join(path);
+        let path = env.package(&format!("vodka/{path}"));
         env.exists(&path)
             .then(|| String::from_utf8(env.read(path)).unwrap())
     };

@@ -68,7 +68,7 @@ pub enum Area {
 pub enum LinkKind {
     /// A symbolic link to it.
     Symlink,
-    /// A script which runs it by its real path. Scripts tend to look for files
+    /// A script which runs it by where it is. Scripts tend to look for files
     /// relative to `$0`, which would be wrong through a symbolic link.
     Wrapper,
     /// The same, for a script which runs something through Wine by itself. It

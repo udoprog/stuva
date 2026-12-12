@@ -1,7 +1,9 @@
 //! What stuva does, behind its command line.
 
+mod current;
+
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::slice;
@@ -15,11 +17,13 @@ use tokio::sync::{Mutex, OnceCell, Semaphore};
 use tokio::task::JoinSet;
 use tracing::instrument::WithSubscriber;
 
+use self::current::{Replaced, Target};
 use crate::archive::Archive;
 use crate::assets;
 use crate::blocking::run_blocking;
 use crate::cache::{Cache, Cached};
 use crate::config::Config;
+use crate::current::{How, Snapshot};
 use crate::db::{Changes, Db, FileRow, Install, InstallId, NewInstall, Placed, Policy, Sha256};
 use crate::dirs::{Dirs, Prefix};
 use crate::entry::{
@@ -71,6 +75,8 @@ pub struct Options {
     pub recipe: Option<Choice>,
     /// Whether to only unpack it, without exposing anything on its own.
     pub stow: Option<bool>,
+    /// What the directory of the install in use is made of.
+    pub current: Option<How>,
     /// What to name in it.
     pub entries: Vec<Wanted>,
     /// The names of what the user has decided on which is allowed to disappear.
@@ -340,7 +346,7 @@ impl App {
         let path = self.dirs.lock.clone();
         let staging = self.dirs.packages.join(STAGING);
 
-        run_blocking(move || {
+        let lock = run_blocking(move || {
             let context = || format!("locking {}", path.display());
 
             let lock = match fs.try_lock(&path).with_context(context)? {
@@ -353,10 +359,28 @@ impl App {
 
             // Anything there is from a stuva which did not get to finish.
             recover(&*fs, &staging)?;
-            remove_dir(&*fs, &staging)?;
             Ok(lock)
         })
-        .await
+        .await?;
+
+        let mut broken = self.recover_switches().await?;
+
+        let fs = self.fs.clone();
+        let staging = self.dirs.packages.join(STAGING);
+        run_blocking(move || remove_dir(&*fs, &staging)).await?;
+
+        broken.extend(self.rename_unpacked().await?);
+
+        for name in broken {
+            self.repair(&name).await;
+        }
+
+        Ok(lock)
+    }
+
+    /// A number that nothing else in the staging area has.
+    fn stage(&self) -> u64 {
+        self.staged.fetch_add(1, Ordering::Relaxed)
     }
 
     /// Do something for each item at the same time, up to the configured
@@ -602,13 +626,13 @@ impl App {
                     wine_prefix,
                     keep,
                     files: self.db.files(same.id).await?,
-                    unpacked_at: same.unpacked_at,
+                    snapshot: self.db.snapshot(same.id).await?,
                     links: plan.links,
                     changes,
                 };
 
                 let _guard = self.commit.lock().await;
-                self.expose_again(install, &exposure).await?;
+                self.expose_again(same, install, &exposure).await?;
                 forgotten(&name, &exposure.missing);
                 advise();
                 task.done(done);
@@ -631,9 +655,10 @@ impl App {
         let mut changes = agreed(&name, &version, &exposure.missing, &options.allow_missing)?;
         changes.add = added;
 
-        let n = self.staged.fetch_add(1, Ordering::Relaxed);
+        let n = self.stage();
         let staging = self.dirs.packages.join(STAGING).join(n.to_string());
         let dir = self.dirs.install(&name, &version);
+        let current = self.dirs.current(&name);
 
         task.bytes("Unpacking", tree.size());
 
@@ -658,13 +683,19 @@ impl App {
             ..
         } = exposure;
 
+        let replacing = self
+            .replacing(&name, &version, policy.current, true)
+            .await?;
+
         // This only gives them another name, so there is nothing to undo. It
         // comes first, since what is exposed can be in there.
         let carried = self
             .carry_to_new(&name, &version, &staging, &files, &keep)
             .await?;
 
-        let ready = self.prepare(&name, &staging, &dir, links, names).await?;
+        let ready = self
+            .prepare(&name, &staging, &current, links, names)
+            .await?;
 
         // Find out about conflicts before anything is changed.
         self.check(&name, &ready, options.force).await?;
@@ -688,7 +719,25 @@ impl App {
 
         // Nothing is recorded until everything is in place, so if this is
         // interrupted it is as if it was not installed.
+        let mut switched = None;
+
         let result = async {
+            if let Some(mut replacing) = replacing {
+                if replaced {
+                    replacing.moved_to(&aside);
+                }
+
+                let to = Target {
+                    id: None,
+                    version: version.clone(),
+                    dir: dir.clone(),
+                    files: files.clone(),
+                    snapshot: Snapshot::unpacked(unpacked_at),
+                };
+
+                switched = Some(self.replace(replacing, to).await?);
+            }
+
             let placed = self
                 .expose(&name, &ready, exposed_before.paths.clone())
                 .await?;
@@ -707,7 +756,10 @@ impl App {
                 wine_prefix,
                 keep,
                 files,
-                unpacked_at: Some(unpacked_at),
+                snapshot: switched
+                    .as_ref()
+                    .and_then(Replaced::snapshot)
+                    .unwrap_or_else(|| Snapshot::unpacked(unpacked_at)),
                 links: plan.links,
                 changes,
             };
@@ -720,6 +772,12 @@ impl App {
             Ok(id) => id,
             Err(e) => {
                 let undo = async {
+                    // Nothing else is until this has been, since what was
+                    // saved is in there.
+                    if let Some(switched) = switched {
+                        self.put_back(switched).await?;
+                    }
+
                     if replaced {
                         let fs = self.fs.clone();
 
@@ -752,10 +810,8 @@ impl App {
         };
 
         self.clean_icons(&name).await;
-
-        for (leaving, carried) in carried {
-            self.left(leaving, carried, &version).await;
-        }
+        let carried = carried.into_iter().collect();
+        self.switched(&name, &version, id, switched, carried).await;
 
         if replaced {
             let fs = self.fs.clone();
@@ -1590,6 +1646,7 @@ impl App {
             desktop,
             recipe: resolved.recipe.clone(),
             stow,
+            current: options.current.unwrap_or(before.current),
         };
 
         let planned = match &outcome {
@@ -1663,16 +1720,7 @@ impl App {
         thorough: bool,
         task: Option<&Task>,
     ) -> Result<(Vec<FileRow>, Vec<Difference>)> {
-        let files = self.db.files(install.id).await?;
-        let dir = self.dirs.install(&install.name, &install.version);
-        let unpacked_at = install.unpacked_at.filter(|_| !thorough);
-        let (fs, active) = (self.fs.clone(), install.active);
-
-        let find = move |progress: &dyn Fn(u64)| {
-            let found =
-                kept::differences(&*fs, &dir, &files, &rules, active, unpacked_at, progress)?;
-            Ok((files, found))
-        };
+        let find = self.find_differences(install, rules, thorough).await?;
 
         match task {
             Some(task) => counted(task, find).await,
@@ -1899,11 +1947,11 @@ impl App {
         paths: &[RelativePathBuf],
         to: Option<&Install>,
     ) -> Result<Coming> {
-        let dir = |install: &Install| self.dirs.install(&install.name, &install.version);
-        let from = dir(&leaving.install);
+        // This is before what was saved has been put back, see `replacing`.
+        let from = self.live(&leaving.install).await?;
 
         let to = match to {
-            Some(to) => Some((dir(to), self.db.files(to.id).await?)),
+            Some(to) => Some((self.unpacked(to).await?, self.db.files(to.id).await?)),
             None => None,
         };
 
@@ -2102,7 +2150,7 @@ impl App {
         let current = &active.version;
         self.check_there(name, current).await?;
         let files = self.db.files(active.id).await?;
-        let dir = self.dirs.install(name, current);
+        let dir = self.live(active).await?;
 
         for install in others {
             let before = &install.version;
@@ -2192,14 +2240,17 @@ impl App {
     /// anything. Returns what is exposed until then as well.
     async fn prepare_installed(
         &self,
-        name: &str,
-        dir: &Path,
+        install: &Install,
         links: &[Link],
         names: &Names,
         force: bool,
     ) -> Result<(Arc<[Ready]>, Before)> {
+        let name = &install.name;
+        let dir = self.live(install).await?;
+        let current = self.dirs.current(name);
+
         let ready = self
-            .prepare(name, dir, dir, links.to_vec(), names.clone())
+            .prepare(name, &dir, &current, links.to_vec(), names.clone())
             .await?;
 
         self.check(name, &ready, force).await?;
@@ -2346,22 +2397,28 @@ impl App {
 
     /// Change what is exposed by something which is already installed, without
     /// touching what was unpacked.
-    async fn expose_again(&self, install: NewInstall, exposure: &Exposure) -> Result<()> {
+    async fn expose_again(
+        &self,
+        same: &Install,
+        mut install: NewInstall,
+        exposure: &Exposure,
+    ) -> Result<()> {
         let name = install.name.clone();
         let version = install.version.clone();
-        let dir = self.dirs.install(&name, &version);
         self.check_there(&name, &version).await?;
 
         let Exposure { links, names, .. } = exposure;
+
+        let replacing = self
+            .replacing(&name, &version, install.policy.current, false)
+            .await?;
 
         // It comes first, since what is exposed can be in there.
         let carried = self
             .carry_to_installed(&name, &version, &install.keep)
             .await?;
 
-        let prepared = self
-            .prepare_installed(&name, &dir, links, names, false)
-            .await;
+        let prepared = self.prepare_installed(same, links, names, false).await;
 
         let (ready, exposed_before) = match prepared {
             Ok(prepared) => prepared,
@@ -2371,7 +2428,20 @@ impl App {
             }
         };
 
+        let mut switched = None;
+
         let result = async {
+            if let Some(replacing) = replacing {
+                let to = self.made_from(same).await?;
+                let replaced = self.replace(replacing, to).await?;
+
+                if let Some(snapshot) = replaced.snapshot() {
+                    install.snapshot = snapshot;
+                }
+
+                switched = Some(replaced);
+            }
+
             let placed = self
                 .expose(&name, &ready, exposed_before.paths.clone())
                 .await?;
@@ -2379,22 +2449,75 @@ impl App {
         }
         .await;
 
-        if let Err(e) = result {
-            if let Err(e) = self.restore(&name, &exposed_before, &ready).await {
-                tracing::warn!("could not restore what was exposed before: {e:#}");
+        match result {
+            Ok(id) => {
+                self.clean_icons(&name).await;
+                let carried = carried.into_iter().collect();
+                self.switched(&name, &version, id, switched, carried).await;
+                Ok(())
+            }
+            Err(e) => {
+                self.undo(&name, switched, &exposed_before, &ready, carried)
+                    .await;
+                Err(e)
+            }
+        }
+    }
+
+    /// Finish switching to another install, or to have the same one in another
+    /// way. It has been recorded by now, so nothing in here makes it fail.
+    async fn switched(
+        &self,
+        name: &str,
+        version: &str,
+        id: InstallId,
+        switched: Option<Replaced>,
+        carried: Vec<(Leaving, Carried)>,
+    ) {
+        // This comes first, since what is carried over is gone from there after.
+        let gathered = match switched {
+            Some(switched) => self.gather_late(switched).await.map(Some),
+            None => Ok(None),
+        };
+
+        for (leaving, carried) in carried {
+            self.left(leaving, carried, version).await;
+        }
+
+        let result = async {
+            if let Some(switched) = gathered? {
+                self.finish_replacing(switched, id).await?;
             }
 
-            self.uncarry(carried).await;
-            return Err(e);
+            anyhow::Ok(())
+        };
+
+        if let Err(e) = result.await {
+            tracing::warn!("{name}: could not finish replacing what was in use before: {e:#}");
+        }
+    }
+
+    /// Undo having switched to another install, which leaves what it can't for
+    /// when stuva runs the next time.
+    async fn undo(
+        &self,
+        name: &str,
+        switched: Option<Replaced>,
+        before: &Before,
+        ready: &[Ready],
+        carried: Option<(Leaving, Carried)>,
+    ) {
+        if let Some(switched) = switched
+            && let Err(e) = self.put_back(switched).await
+        {
+            tracing::warn!("could not put back what was in use before: {e:#}");
         }
 
-        self.clean_icons(&name).await;
-
-        if let Some((leaving, carried)) = carried {
-            self.left(leaving, carried, &version).await;
+        if let Err(e) = self.restore(name, before, ready).await {
+            tracing::warn!("could not restore what was exposed before: {e:#}");
         }
 
-        Ok(())
+        self.uncarry(carried).await;
     }
 
     /// Keep an icon that the user has chosen for something in a package.
@@ -2465,7 +2588,7 @@ impl App {
     async fn exposure(&self, install: &Install, entrypoints: Entrypoints) -> Result<Exposure> {
         let policy = self.db.policy(&install.name).await?;
         let planned = self.db.links(install.id).await?;
-        let dir = self.dirs.install(&install.name, &install.version);
+        let dir = self.live(install).await?;
         let (fs, host) = (self.fs.clone(), self.host);
         let wine_prefix = install.wine_prefix;
 
@@ -2523,18 +2646,14 @@ impl App {
         changes: Changes,
         force: bool,
     ) -> Result<()> {
-        let dir = self.dirs.install(&install.name, &install.version);
-
+        let Install { name, version, .. } = install;
         let Exposure { links, names, .. } = exposure;
+        let how = self.db.policy(name).await?.current;
+        let replacing = self.replacing(name, version, how, false).await?;
 
         // It comes first, since what is exposed can be in there.
-        let carried = self
-            .carry_to_installed(&install.name, &install.version, &[])
-            .await?;
-
-        let prepared = self
-            .prepare_installed(&install.name, &dir, links, names, force)
-            .await;
+        let carried = self.carry_to_installed(name, version, &[]).await?;
+        let prepared = self.prepare_installed(install, links, names, force).await;
 
         let (ready, before) = match prepared {
             Ok(prepared) => prepared,
@@ -2544,23 +2663,29 @@ impl App {
             }
         };
 
+        let mut switched = None;
+
         let result = async {
-            let placed = self
-                .expose(&install.name, &ready, before.paths.clone())
-                .await?;
-            let name = install.name.clone();
-            self.db.activate(name, install.id, placed, changes).await
+            if let Some(replacing) = replacing {
+                let to = self.made_from(install).await?;
+                switched = Some(self.replace(replacing, to).await?);
+            }
+
+            let placed = self.expose(name, &ready, before.paths.clone()).await?;
+            let snapshot = switched.as_ref().and_then(Replaced::snapshot);
+
+            self.db
+                .activate(name.clone(), install.id, placed, changes, snapshot)
+                .await
         }
         .await;
 
-        if result.is_err() {
-            if let Err(e) = self.restore(&install.name, &before, &ready).await {
-                tracing::warn!("could not restore what was exposed before: {e:#}");
-            }
-
-            self.uncarry(carried).await;
-        } else if let Some((leaving, carried)) = carried {
-            self.left(leaving, carried, &install.version).await;
+        if result.is_ok() {
+            let carried = carried.into_iter().collect();
+            self.switched(name, version, install.id, switched, carried)
+                .await;
+        } else {
+            self.undo(name, switched, &before, &ready, carried).await;
         }
 
         result
@@ -2730,7 +2855,7 @@ impl App {
     }
 
     async fn file(&self, install: &Install, path: &RelativePath) -> Result<Option<File>> {
-        let dir = self.dirs.install(&install.name, &install.version);
+        let dir = self.live(install).await?;
         let (fs, path) = (self.fs.clone(), path.to_owned());
         run_blocking(move || File::on_disk(&*fs, &dir, &path)).await
     }
@@ -3083,7 +3208,7 @@ impl App {
                 .collect::<Vec<_>>(),
             Contents::Installed(install) => {
                 let files = self.db.files(install.id).await?;
-                let dir = self.dirs.install(&install.name, &install.version);
+                let dir = self.live(install).await?;
                 let fs = self.fs.clone();
 
                 run_blocking(move || {
@@ -3333,9 +3458,10 @@ impl App {
         let exposed = self.db.exposed(install.id).await?;
         let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
         let (owned, path) = (name.clone(), dir.clone());
+        let live = self.live(install).await?;
 
         let size = run_blocking(move || {
-            let size = dir_size(&*fs, &path)?;
+            let size = dir_size(&*fs, &[&path, &live])?;
 
             for placed in exposed {
                 expose::remove(&*fs, &dirs, &owned, Path::new(&placed.path))?;
@@ -3345,17 +3471,35 @@ impl App {
         })
         .await?;
 
+        let taken = self.take_away(install).await?;
+
         // What is left behind if this is interrupted is replaced if the same
         // version is installed again.
-        self.db
-            .delete_install(name.clone(), version.clone())
-            .await?;
+        let deleted = self.db.delete_install(name.clone(), version.clone()).await;
 
+        if deleted.is_err()
+            && let Some(taken) = &taken
+        {
+            let (fs, taken) = (self.fs.clone(), taken.clone());
+
+            if let Err(e) = run_blocking(move || taken.undo(&*fs)).await {
+                tracing::warn!("could not put back what was in use: {e:#}");
+            }
+        }
+
+        deleted?;
         self.clean_icons(name).await;
 
         let fs = self.fs.clone();
 
-        run_blocking(move || remove_unpacked(&*fs, &dir)).await?;
+        run_blocking(move || {
+            if let Some(taken) = taken {
+                taken.finish(&*fs)?;
+            }
+
+            remove_unpacked(&*fs, &dir)
+        })
+        .await?;
 
         // This also has what its programs have saved, so it comes after
         // everything else that can fail.
@@ -3398,8 +3542,12 @@ impl App {
         // Something which was moved along without getting to remove it from
         // here is not the only one. If the install in use is being removed as
         // well, then that is what is refused.
-        let elsewhere = active.map(|active| self.dirs.install(name, &active.version));
-        let (fs, dir) = (self.fs.clone(), self.dirs.install(name, version));
+        let elsewhere = match active {
+            Some(active) => Some(self.live(active).await?),
+            None => None,
+        };
+
+        let (fs, dir) = (self.fs.clone(), self.live(install).await?);
 
         let precious = run_blocking(move || {
             let is_copy = |difference: &Difference| {
@@ -3603,7 +3751,20 @@ impl App {
                 .map(|d| (d.path, d.change))
                 .collect();
 
-            let dir = app.dirs.install(&install.name, &install.version);
+            let dir = app.exposes(&install).await?;
+
+            // Otherwise it is as if everything else in it was missing as well.
+            let current = match app.current(&install).await? {
+                Some((path, _, false)) => {
+                    let Install { name, version, .. } = &install;
+
+                    tracing::info!(
+                        "{name}: use `stuva use {name}@{version}` to restore what it is run from"
+                    );
+                    Some(path)
+                }
+                _ => None,
+            };
 
             let exposed = app.db.exposed(install.id).await?;
             let (fs, dirs) = (app.fs.clone(), app.dirs.clone());
@@ -3617,11 +3778,18 @@ impl App {
             let name = install.name.clone();
 
             let links = run_blocking(move || {
-                let mut changed = exposed
-                    .into_iter()
-                    .filter(|placed| !expose::intact(&*fs, &dir, placed))
-                    .map(|placed| (fate(&*fs, Path::new(&placed.path)), placed.path))
-                    .collect::<Vec<_>>();
+                let mut changed = Vec::new();
+
+                if let Some(current) = current {
+                    changed.push((fate(&*fs, &current), path_text(&current)?));
+                }
+
+                changed.extend(
+                    exposed
+                        .into_iter()
+                        .filter(|placed| !expose::intact(&*fs, &dir, placed))
+                        .map(|placed| (fate(&*fs, Path::new(&placed.path)), placed.path)),
+                );
 
                 // Several entrypoints can have the same one.
                 let icons = entrypoints
@@ -4076,10 +4244,16 @@ fn remove_dir(fs: &dyn Filesystem, path: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The size of every file in a directory, which might not be there.
-fn dir_size(fs: &dyn Filesystem, path: &Path) -> Result<u64> {
+/// The size of every file in some directories, which might not be there. One
+/// that has several names is only counted once.
+fn dir_size(fs: &dyn Filesystem, paths: &[&Path]) -> Result<u64> {
     let mut size = 0u64;
-    let mut queue = vec![path.to_owned()];
+    let mut seen = HashSet::new();
+    let mut queue = paths
+        .iter()
+        .copied()
+        .map(Path::to_owned)
+        .collect::<Vec<_>>();
 
     while let Some(next) = queue.pop() {
         let context = || format!("reading {}", next.display());
@@ -4092,7 +4266,10 @@ fn dir_size(fs: &dyn Filesystem, path: &Path) -> Result<u64> {
                 Kind::Dir => queue.push(entry.path),
                 Kind::File => {
                     let metadata = fs.metadata(&entry.path).with_context(context)?;
-                    size = size.saturating_add(metadata.size);
+
+                    if seen.insert(metadata.id) {
+                        size = size.saturating_add(metadata.size);
+                    }
                 }
                 Kind::Symlink | Kind::Other => {}
             }
