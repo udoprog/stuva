@@ -34,6 +34,7 @@ use crate::entry::{
 use crate::expose::{self, Occupant, Ready};
 use crate::fs::{Filesystem, Kind, Lock, optional};
 use crate::github::{self, Github, Pick};
+use crate::icon::find::is_image;
 use crate::icon::{Icon, Image};
 use crate::identify::{self, Evidence, Found, Identity, Tag};
 use crate::kept::{
@@ -760,7 +761,7 @@ impl App {
             .await?;
 
         let ready = self
-            .prepare(&name, &staging, &current, links, names)
+            .prepare(&name, &staging, &current, &files, links, names)
             .await?;
 
         // Find out about conflicts before anything is changed.
@@ -2320,14 +2321,28 @@ impl App {
         name: &str,
         dir: &Path,
         install: &Path,
+        files: &[FileRow],
         links: Vec<Link>,
         names: Names,
     ) -> Result<Arc<[Ready]>> {
         let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
         let name = name.to_owned();
         let (dir, install) = (dir.to_owned(), install.to_owned());
+
+        let images = files
+            .iter()
+            .map(|file| RelativePathBuf::from(file.path.as_str()))
+            .filter(|path| is_image(path))
+            .collect::<Vec<_>>();
+
         run_blocking(move || {
-            let ready = expose::prepare(&*fs, &dirs, &name, &dir, &install, &links, &names)?;
+            let from = expose::Unpacked {
+                dir: &dir,
+                install: &install,
+                images: &images,
+            };
+
+            let ready = expose::prepare(&*fs, &dirs, &name, &from, &links, &names)?;
             Ok(Arc::from(ready))
         })
         .await
@@ -2345,9 +2360,10 @@ impl App {
         let name = &install.name;
         let dir = self.live(install).await?;
         let current = self.dirs.current(name);
+        let files = self.db.files(install.id).await?;
 
         let ready = self
-            .prepare(name, &dir, &current, links.to_vec(), names.clone())
+            .prepare(name, &dir, &current, &files, links.to_vec(), names.clone())
             .await?;
 
         self.check(name, &ready, force).await?;

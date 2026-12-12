@@ -401,6 +401,224 @@ async fn what_can_not_be_used() {
     }
 }
 
+/// For the program called `ed`, once it is in the menu.
+const ED: &str = "share/applications/ed.desktop";
+
+impl Env {
+    /// Release a program called `ed` which comes with other files.
+    fn editor(&self, version: &str, files: &[(&str, &[u8])]) {
+        let mut items = vec![
+            Item::Program("bin/ed", program(version)),
+            Item::File("share/doc/ed/screenshot.png", b"not an icon"),
+        ];
+        items.extend(files.iter().map(|(path, data)| Item::File(path, data)));
+
+        let name = format!("editor-{version}-{}.tar.gz", target());
+        let asset = Asset::new(&name, tar_gz(&items));
+        self.server
+            .release("owner/editor", &format!("v{version}"), vec![asset]);
+    }
+
+    /// Make sure that the icon of `ed` is the file at `source` in the package,
+    /// and that this is what it says.
+    #[track_caller]
+    fn shows_packaged(&self, source: &str, extension: &str, data: &[u8]) {
+        let path = self.path(&format!("share/stuva/icons/ed.{extension}"));
+        assert_eq!(self.shown(ED, path.clone()), data);
+
+        let current = self.path("share/stuva/packages/editor/current");
+        assert_eq!(self.fs.read_link(&path).unwrap(), current.join(source));
+        let icons = self.fs.list(self.path("share/stuva/icons"));
+        assert_eq!(icons, [path]);
+    }
+
+    /// Make sure that both ways of describing `ed` tell which icon it has.
+    async fn tells(&self, icon: &str, source: &str) {
+        let icon = self.path(icon);
+        let expected = format!("    {} {source}\n", icon.display());
+
+        for args in [&["info", "editor"][..], &["entry", "info", "ed"]] {
+            let output = self.ok(args).await;
+            assert!(output.stdout.contains(&expected), "{output:#?}");
+        }
+
+        let output = self.ok(&["entry", "info", "ed"]).await;
+        let expected = format!("  icon      {}\n", icon.display());
+        assert!(output.stdout.contains(&expected), "{output:#?}");
+    }
+}
+
+const THEMED: &str = "share/icons/hicolor/32x32/apps/ed.png";
+
+#[tokio::test]
+async fn themed_in_the_package() {
+    let env = Env::new().await;
+    let (_, png) = icon(1);
+    env.editor("1.0", &[(THEMED, &png)]);
+    env.ok(&["install", "owner/editor"]).await;
+    assert!(!env.exists(env.path(ED)));
+
+    env.ok(&["entry", "edit", "editor", "ed", "--desktop"])
+        .await;
+    env.shows_packaged(THEMED, "png", &png);
+    env.tells("share/stuva/icons/ed.png", &format!("links to {THEMED}"))
+        .await;
+    env.verifies().await;
+
+    // It is checked like anything else that is exposed.
+    let path = env.path("share/stuva/icons/ed.png");
+    env.remove(&path);
+    let output = env.run(&["verify"]).await;
+    let expected = format!("  missing  {}\n", path.display());
+    assert!(output.stdout.contains(&expected), "{output:#?}");
+    env.ok(&["install", "owner/editor", "--force"]).await;
+    env.shows_packaged(THEMED, "png", &png);
+
+    // What the user has chosen goes first.
+    env.put(env.path("a.svg"), SVG);
+    let edit = ["entry", "edit", "editor", "ed"];
+    env.ok(&[&edit[..], &["--icon", "a.svg"]].concat()).await;
+    env.shown(ED, env.asset("editor", SVG.as_bytes(), "svg"));
+    assert!(env.fs.list(env.path("share/stuva/icons")).is_empty());
+    env.ok(&[&edit[..], &["--reset", "--desktop"]].concat())
+        .await;
+    env.shows_packaged(THEMED, "png", &png);
+
+    env.ok(&["remove", "editor"]).await;
+    assert!(env.fs.list(env.path("share/stuva/icons")).is_empty());
+}
+
+#[tokio::test]
+async fn loose_in_the_package() {
+    let env = Env::new().await;
+    let (_, png) = icon(1);
+    env.editor("1.0", &[("extra/ed.png", &png)]);
+
+    // While installing, after which it is added to the menu.
+    env.ok(&["install", "owner/editor", "--stow", "--entry", "e=bin/ed"])
+        .await;
+    env.ok(&["entry", "edit", "editor", "e", "--desktop"]).await;
+    let path = env.path("share/stuva/icons/e.png");
+    assert_eq!(env.shown("share/applications/e.desktop", path), png);
+    env.ok(&["entry", "remove", "editor", "e"]).await;
+
+    env.ok(&["entry", "add", "editor", "bin/ed", "--desktop"])
+        .await;
+    env.shows_packaged("extra/ed.png", "png", &png);
+    env.verifies().await;
+}
+
+#[tokio::test]
+async fn best_in_the_package() {
+    let env = Env::new().await;
+    let [(_, a), (_, b)] = [icon(1), icon(2)];
+    let scalable = "share/icons/hicolor/scalable/apps/ed.svg";
+
+    env.editor(
+        "1.0",
+        &[
+            ("ed.png", &a),
+            ("share/pixmaps/ed.png", &a),
+            (THEMED, &b),
+            (scalable, b"<svg/>"),
+            ("share/icons/hicolor/32x32/apps/editor.png", &a),
+        ],
+    );
+    env.ok(&["install", "owner/editor", "--no-desktop"]).await;
+    env.ok(&["entry", "edit", "editor", "ed", "--desktop"])
+        .await;
+    // The best one can't be used, since it is damaged.
+    env.shows_packaged(THEMED, "png", &b);
+
+    env.editor("2.0", &[(THEMED, &b), (scalable, SVG.as_bytes())]);
+    env.ok(&["update"]).await;
+    env.shows_packaged(scalable, "svg", SVG.as_bytes());
+    env.verifies().await;
+}
+
+#[tokio::test]
+async fn none_in_the_package() {
+    let env = Env::new().await;
+    let (_, png) = icon(1);
+    let files = ["images/open.png", "vendor/ed.png", "ed-screenshot.png"];
+    env.editor("1.0", &files.map(|path| (path, png.as_slice())));
+    env.ok(&["install", "owner/editor"]).await;
+    env.ok(&["entry", "edit", "editor", "ed", "--desktop"])
+        .await;
+    env.shows_default(ED, "ed");
+    env.tells("share/stuva/icons/ed.svg", "is the icon of bin/ed")
+        .await;
+    env.verifies().await;
+}
+
+/// It follows the version in use, where it can be somewhere else or be gone.
+#[tokio::test]
+async fn moves_in_the_package() {
+    let env = Env::new().await;
+    let [(_, a), (_, b)] = [icon(1), icon(2)];
+    env.editor("1.0", &[(THEMED, &a)]);
+    env.ok(&["install", "owner/editor"]).await;
+    env.ok(&["entry", "edit", "editor", "ed", "--desktop"])
+        .await;
+    env.shows_packaged(THEMED, "png", &a);
+
+    env.editor("2.0", &[("ed.png", &b)]);
+    env.ok(&["update"]).await;
+    env.shows_packaged("ed.png", "png", &b);
+    env.verifies().await;
+
+    env.editor("3.0", &[("ed.svg", SVG.as_bytes())]);
+    env.ok(&["update"]).await;
+    env.shows_packaged("ed.svg", "svg", SVG.as_bytes());
+    env.verifies().await;
+
+    env.editor("4.0", &[]);
+    env.ok(&["update"]).await;
+    env.shows_default(ED, "ed");
+    env.verifies().await;
+
+    env.ok(&["use", "editor@3.0"]).await;
+    env.shows_packaged("ed.svg", "svg", SVG.as_bytes());
+    env.verifies().await;
+}
+
+/// Menus do not show these, so it is converted.
+#[tokio::test]
+async fn ico_in_the_package() {
+    let env = Env::new().await;
+    let (pixels, _) = icon(1);
+    let image = ico::IconImage::from_rgba_data(32, 32, pixels.clone());
+    let mut dir = ico::IconDir::new(ico::ResourceType::Icon);
+    dir.add_entry(ico::IconDirEntry::encode(&image).unwrap());
+    let mut data = Vec::new();
+    dir.write(&mut data).unwrap();
+
+    env.editor("1.0", &[("ed.ico", &data)]);
+    env.ok(&["install", "owner/editor"]).await;
+    let edit = ["entry", "edit", "editor", "ed"];
+    env.ok(&[&edit[..], &["--desktop"]].concat()).await;
+    let shown = env.shown(ED, env.path("share/stuva/icons/ed.png"));
+    let shown = ico::IconImage::read_png(Cursor::new(shown)).unwrap();
+    assert_eq!(shown.rgba_data(), pixels);
+    env.verifies().await;
+
+    // It is known to be generated, so it can be replaced and removed.
+    env.ok(&[&edit[..], &["--title", "Ed"]].concat()).await;
+    env.ok(&["remove", "editor"]).await;
+    assert!(env.fs.list(env.path("share/stuva/icons")).is_empty());
+}
+
+#[tokio::test]
+async fn in_the_package_for_a_desktop_entry_without_one() {
+    let env = Env::new().await;
+    let (_, png) = icon(1);
+    let entry = b"[Desktop Entry]\nName=Ed\nExec=ed\n";
+    env.editor("1.0", &[(ED, entry), ("ed.png", &png)]);
+    env.ok(&["install", "owner/editor"]).await;
+    env.shows_packaged("ed.png", "png", &png);
+    env.verifies().await;
+}
+
 /// Fail every change that a command makes one at a time, after which the icons
 /// have to be like they were before.
 async fn failing(args: &[&str]) {

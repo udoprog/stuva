@@ -14,7 +14,8 @@ use crate::entry::Names;
 use crate::exe::{self, Bundled};
 use crate::format::{HEAD, is_graphical};
 use crate::fs::{Filesystem, Kind, optional};
-use crate::icon;
+use crate::icon::find::{self, Type, Wanted};
+use crate::icon::{self, Image};
 use crate::strategy::{Area, Link, LinkKind};
 use crate::tree::confine;
 use crate::unpack::checksum;
@@ -98,8 +99,7 @@ struct Icons<'a> {
     fs: &'a dyn Filesystem,
     dirs: &'a Dirs,
     name: &'a str,
-    /// Where the install is at the moment.
-    dir: &'a Path,
+    from: &'a Unpacked<'a>,
     names: &'a Names,
     /// Where those that the user has chosen are, by what they are for. `None`
     /// if there is something wrong with one.
@@ -120,14 +120,14 @@ impl<'a> Icons<'a> {
             return Ok(bundled.clone());
         }
 
-        let path = program.source.to_path(self.dir);
+        let path = program.source.to_path(self.from.dir);
 
         let data = self
             .fs
             .read(&path)
             .with_context(|| format!("reading {}", path.display()))?;
 
-        let bundled = exe::read(&data, &format!("\n{MARKER}{}\n", self.name));
+        let bundled = exe::read(&data, &self.comment());
         self.bundled.insert(&program.source, bundled.clone());
         Ok(bundled)
     }
@@ -155,37 +155,107 @@ impl<'a> Icons<'a> {
     }
 
     /// An icon for a program which the user has not chosen one for, which is
-    /// the one that is bundled with it or else the default.
+    /// the one that is bundled with it, a file in the package or else the
+    /// default.
     fn generate(&mut self, program: &'a Link) -> Result<Ready> {
-        let command = program.dest.as_str();
+        if let Some(icon) = self.bundled(program)?.icon {
+            return Ok(self.file(program, "png", icon));
+        }
 
-        let (dest, data) = if let Some(icon) = self.bundled(program)?.icon {
-            (format!("stuva/icons/{command}.png"), icon)
-        } else {
-            let icon = icon::house(&format!("\n{MARKER}{}\n", self.name));
-            (format!("stuva/icons/{command}.svg"), icon)
+        if let Some(icon) = self.packaged(program) {
+            return Ok(icon);
+        }
+
+        Ok(self.file(program, "svg", icon::house(&self.comment())))
+    }
+
+    /// The best icon among the files in the package which is not damaged.
+    fn packaged(&self, program: &Link) -> Option<Ready> {
+        let Unpacked {
+            dir,
+            install,
+            images,
+        } = *self.from;
+
+        let wanted = Wanted {
+            command: program.dest.as_str(),
+            program: &program.source,
+            package: self.name,
         };
 
+        let found = find::candidates(self.fs, dir, images, &wanted);
+
+        found.into_iter().find_map(|found| {
+            let image = match Image::read(self.fs, &found.path.to_path(dir)) {
+                Ok(image) => image,
+                Err(e) => {
+                    tracing::debug!("{e:#}");
+                    return None;
+                }
+            };
+
+            let extension = image.icon.extension();
+
+            if found.ty == Type::Ico {
+                let data = icon::with_comment(&image.data, &self.comment())?;
+                return Some(self.file(program, extension, data));
+            }
+
+            let target = found.path.to_path(install);
+            let content = Content::Symlink(target);
+            Some(self.ready(program, extension, found.path, LinkKind::Symlink, content))
+        })
+    }
+
+    /// What tells that a file is for the package.
+    fn comment(&self) -> String {
+        format!("\n{MARKER}{}\n", self.name)
+    }
+
+    fn file(&self, program: &Link, extension: &str, data: Vec<u8>) -> Ready {
+        let content = Content::File {
+            data,
+            executable: false,
+        };
+
+        let source = program.source.clone();
+        self.ready(program, extension, source, LinkKind::Icon, content)
+    }
+
+    fn ready(
+        &self,
+        program: &Link,
+        extension: &str,
+        source: RelativePathBuf,
+        kind: LinkKind,
+        content: Content,
+    ) -> Ready {
         let link = Link {
             area: Area::Data,
-            dest: RelativePathBuf::from(dest),
-            source: program.source.clone(),
-            kind: LinkKind::Icon,
+            dest: RelativePathBuf::from(format!("stuva/icons/{}.{extension}", program.dest)),
+            source,
+            kind,
         };
 
-        Ok(Ready {
+        Ready {
             path: link.dest.to_path(&self.dirs.data),
             link,
-            content: Content::File {
-                data,
-                executable: false,
-            },
-        })
+            content,
+        }
     }
 }
 
-/// Determine where links go and what they contain. `dir` is where the install
-/// is at the moment, and `install` where it is going to be.
+/// The install which something is exposed from.
+pub struct Unpacked<'a> {
+    /// Where it is at the moment.
+    pub dir: &'a Path,
+    /// Where it is going to be.
+    pub install: &'a Path,
+    /// The files that were unpacked which can be icons.
+    pub images: &'a [RelativePathBuf],
+}
+
+/// Determine where links go and what they contain.
 ///
 /// Which icons there are follows from what is in the menu, so those in `links`
 /// are not used.
@@ -193,11 +263,12 @@ pub fn prepare(
     fs: &dyn Filesystem,
     dirs: &Dirs,
     name: &str,
-    dir: &Path,
-    install: &Path,
+    from: &Unpacked<'_>,
     links: &[Link],
     names: &Names,
 ) -> Result<Vec<Ready>> {
+    let Unpacked { dir, install, .. } = *from;
+
     let programs = links
         .iter()
         .filter(|link| link.area == Area::Bin)
@@ -226,7 +297,7 @@ pub fn prepare(
         fs,
         dirs,
         name,
-        dir,
+        from,
         names,
         chosen: HashMap::new(),
         bundled: HashMap::new(),

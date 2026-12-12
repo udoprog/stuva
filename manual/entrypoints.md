@@ -218,7 +218,16 @@ The icon in the menu is the first one there is of these:
 1. The one that you have chosen.
 2. The one that the desktop entry in the package has.
 3. The one that is bundled with the program, if it is for Windows.
-4. A little red house, which is that of stuva.
+4. The best file in the package that looks like its icon.
+5. A little red house, which is that of stuva.
+
+A PNG, SVG or `.ico` file looks like the icon if it is named after the program or
+the package, like `nvim.png`, `nvim-128.png` or `org.neovim.nvim.svg`, or if it is
+where icons of programs belong, which is `share/pixmaps` and the `apps` of a theme
+in `share/icons`. The name of the program goes before that of the package, then a
+theme goes before `share/pixmaps` and that before anywhere else, and last an SVG or
+the largest image is used. Each version of the package is looked through again, so
+the icon can be another one after an update.
 
 What was added to the menu by a version of stuva from before there was a house
 gets one the next time that the package is changed or updated.

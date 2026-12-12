@@ -1,5 +1,7 @@
-//! Icons in the menu of applications: those that the user has chosen, and the
-//! one for what has none.
+//! Icons in the menu of applications: those that the user has chosen, those in
+//! packages, and the one for what has none.
+
+pub mod find;
 
 use std::fmt;
 use std::io::{Cursor, Read};
@@ -67,6 +69,10 @@ impl Icon {
         (icon.to_string() == text).then_some(icon)
     }
 
+    pub fn extension(&self) -> &'static str {
+        self.format.extension()
+    }
+
     /// Whether this is what is in a file.
     pub fn is(&self, data: &[u8]) -> bool {
         checksum(data) == self.checksum
@@ -75,16 +81,11 @@ impl Icon {
 
 impl fmt::Display for Icon {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{}.{}",
-            hex::encode(&self.checksum),
-            self.format.extension()
-        )
+        write!(f, "{}.{}", hex::encode(&self.checksum), self.extension())
     }
 }
 
-/// What is in an icon that the user has chosen, which is a PNG or an SVG.
+/// What is in an icon, which is a PNG or an SVG.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Image {
     pub icon: Icon,
@@ -233,6 +234,11 @@ pub fn decode(info: &[u8; 8], image: &[u8]) -> Option<(u16, IconImage)> {
     }
 
     Some((u16::from_le_bytes([*bits0, *bits1]), entry.decode().ok()?))
+}
+
+/// Encode a PNG again, with `comment` in it.
+pub fn with_comment(data: &[u8], comment: &str) -> Option<Vec<u8>> {
+    png(&IconImage::read_png(Cursor::new(data)).ok()?, Some(comment))
 }
 
 /// Encode an image as a PNG, with `comment` in it.

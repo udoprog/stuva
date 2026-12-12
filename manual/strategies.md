@@ -80,8 +80,8 @@ Most of it is exposed through symbolic links, apart from:
 * **[Programs for Windows](windows.md)**, which are exposed through a script that
   runs them with Wine or Proton. Their desktop entries are generated.
 
-Icons that are generated are in `~/.local/share/stuva/icons`, and those that you
-have chosen in `~/.local/share/stuva/assets`.
+Icons that are generated or found in the package for what has none are in
+`~/.local/share/stuva/icons`, and those that you have chosen in `~/.local/share/stuva/assets`.
 
 Libraries and headers are not exposed. Programs in the package find their own,
 and others should not pick them up by accident.

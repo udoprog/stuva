@@ -35,6 +35,11 @@ const VENDORED: &[&str] = &[
     "vendor",
 ];
 
+/// Whether something belongs to someone else than the project.
+pub fn is_vendored(path: &RelativePath) -> bool {
+    path.iter().any(|part| VENDORED.contains(&part))
+}
+
 /// Expose what is in the standard places of a prefix.
 pub fn shared(cx: &Context<'_>, plan: &mut Plan, base: &RelativePath) {
     for &(from, to) in SHARED {
@@ -99,7 +104,7 @@ pub fn scattered(cx: &Context<'_>, plan: &mut Plan) {
         .collect::<BTreeSet<_>>();
 
     for (path, _) in cx.tree.iter() {
-        if path.iter().any(|part| VENDORED.contains(&part)) || path.starts_with("share") {
+        if is_vendored(path) || path.starts_with("share") {
             continue;
         }
 

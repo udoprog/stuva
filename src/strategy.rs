@@ -27,6 +27,7 @@ use std::collections::BTreeSet;
 
 use relative_path::{RelativePath, RelativePathBuf};
 
+pub(crate) use self::extras::is_vendored;
 use crate::format::Format;
 use crate::identify;
 use crate::platform::{Host, Os, Platform, Word};
@@ -142,9 +143,12 @@ impl Link {
             LinkKind::Launcher => dest
                 .strip_prefix("applications/")
                 .and_then(|name| name.strip_suffix(".desktop")),
-            LinkKind::Icon => dest
-                .strip_prefix("stuva/icons/")
-                .and_then(|name| name.strip_suffix(".png")),
+            // Those which are files in the package are linked to.
+            LinkKind::Icon | LinkKind::Symlink => {
+                let name = dest.strip_prefix("stuva/icons/")?;
+                name.strip_suffix(".png")
+                    .or_else(|| name.strip_suffix(".svg"))
+            }
             _ => None,
         }
     }
