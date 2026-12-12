@@ -1,7 +1,6 @@
 //! The local cache of downloaded archives.
 
 use std::collections::{HashMap, HashSet};
-use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -13,17 +12,21 @@ use reqwest::header::{
 };
 use reqwest::{Client, StatusCode, Url};
 use sha2::{Digest, Sha256 as Hasher};
-use tokio::fs::File;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::archive::Archive;
+use crate::blocking::run_blocking;
 use crate::db::{ArchiveRow, Db, Sha256};
+use crate::fs::{DirEntry, Filesystem, Kind, WriteFile, optional};
 use crate::ui::{self, Task};
 
 /// The extension of files which are being downloaded.
 const PARTIAL: &str = "part";
+
+/// How many pieces of a download to hold on to while waiting for them to be
+/// written.
+const QUEUE: usize = 16;
 
 /// An archive in the cache.
 #[derive(Debug, Clone)]
@@ -34,6 +37,7 @@ pub struct Cached {
 
 #[derive(Clone)]
 pub struct Cache {
+    fs: Arc<dyn Filesystem>,
     client: Client,
     db: Db,
     dir: PathBuf,
@@ -43,8 +47,9 @@ pub struct Cache {
 }
 
 impl Cache {
-    pub fn new(client: Client, db: Db, dir: PathBuf) -> Self {
+    pub fn new(fs: Arc<dyn Filesystem>, client: Client, db: Db, dir: PathBuf) -> Self {
         Self {
+            fs,
             client,
             db,
             dir,
@@ -126,26 +131,50 @@ impl Cache {
         task.subject(&name);
         task.bytes("Downloading", length.unwrap_or_default());
 
-        let mut partial = self.partial().await?;
-        let mut hasher = Hasher::new();
-        let mut size = 0;
+        let (tx, mut rx) = mpsc::channel(QUEUE);
+        let mut partial = self.partial();
 
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .with_context(|| format!("downloading {url}"))?
-        {
-            partial.write(&chunk).await?;
-            hasher.update(&chunk);
-            size += chunk.len() as u64;
-            task.advance(chunk.len() as u64);
-        }
+        let read = async {
+            // Dropped along with this, which is what ends the above.
+            let tx = tx;
+
+            while let Some(chunk) = response
+                .chunk()
+                .await
+                .with_context(|| format!("downloading {url}"))?
+            {
+                task.advance(chunk.len() as u64);
+
+                // Writing failed, which is dealt with below.
+                if tx.send(chunk).await.is_err() {
+                    break;
+                }
+            }
+
+            Ok::<_, anyhow::Error>(())
+        };
+
+        let write = run_blocking(move || {
+            while let Some(chunk) = rx.blocking_recv() {
+                partial.write(&chunk)?;
+            }
+
+            Ok(partial)
+        });
+
+        // Both have to end even if one fails, so that nothing is being written
+        // once this returns.
+        let (partial, result) = tokio::join!(write, read);
+        let partial = partial?;
+        result?;
+
+        let size = partial.size;
 
         if length.is_some_and(|length| length != size) {
             bail!("downloading {url}: the connection was closed before everything arrived");
         }
 
-        let digest = Sha256::from(hasher.finalize());
+        let digest = partial.digest();
 
         if sha256.is_some_and(|sha256| sha256 != digest) {
             bail!("{url} is not what GitHub says it should be, its checksum differs");
@@ -189,31 +218,46 @@ impl Cache {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
 
-        let context = || format!("reading {}", path.display());
-
-        let mut file = File::open(path).await.with_context(context)?;
-        let total = file.metadata().await.with_context(context)?.len();
-
         task.subject(&name);
+
+        let (fs, from) = (self.fs.clone(), path.to_owned());
+
+        let (mut file, total) = run_blocking(move || {
+            let context = || format!("reading {}", from.display());
+            let total = fs.metadata(&from).with_context(context)?.size;
+            Ok((fs.open(&from).with_context(context)?, total))
+        })
+        .await?;
+
         task.bytes("Copying", total);
 
-        let mut partial = self.partial().await?;
-        let mut hasher = Hasher::new();
-        let mut size = 0;
-        let mut buf = vec![0; 1 << 18];
+        let from = path.to_owned();
+        let counter = task.counter();
+        let mut partial = self.partial();
 
-        loop {
-            let n = file.read(&mut buf).await.with_context(context)?;
+        let partial = run_blocking(move || {
+            let mut buf = vec![0; 1 << 18];
 
-            let Some(chunk) = buf.get(..n).filter(|chunk| !chunk.is_empty()) else {
-                break;
-            };
+            loop {
+                let n = match file.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(e) => {
+                        return Err(e).with_context(|| format!("reading {}", from.display()));
+                    }
+                };
 
-            partial.write(chunk).await?;
-            hasher.update(chunk);
-            size += n as u64;
-            task.advance(n as u64);
-        }
+                let Some(chunk) = buf.get(..n).filter(|chunk| !chunk.is_empty()) else {
+                    break;
+                };
+
+                partial.write(chunk)?;
+                counter.advance(n as u64);
+            }
+
+            Ok(partial)
+        })
+        .await?;
 
         let cached = self.lookup(url.as_str()).await?;
 
@@ -222,8 +266,8 @@ impl Cache {
             file: cache_name(url.as_str(), &name),
             name,
             final_url: url.as_str().to_owned(),
-            size: i64::try_from(size)?,
-            sha256: hasher.finalize().into(),
+            size: i64::try_from(partial.size)?,
+            sha256: partial.digest(),
             etag: None,
             last_modified: None,
         };
@@ -239,29 +283,31 @@ impl Cache {
         let path = self.dir.join(&row.file);
 
         // Caches are for users to clear as they please.
-        match tokio::fs::metadata(&path).await {
-            Ok(m) if m.is_file() && i64::try_from(m.len()) == Ok(row.size) => {
-                Ok(Some(Cached { path, row }))
-            }
-            _ => Ok(None),
-        }
+        let fs = self.fs.clone();
+
+        run_blocking(move || {
+            let there = fs
+                .metadata(&path)
+                .is_ok_and(|m| m.kind == Kind::File && i64::try_from(m.size) == Ok(row.size));
+
+            Ok(there.then_some(Cached { path, row }))
+        })
+        .await
     }
 
-    async fn partial(&self) -> Result<Partial> {
-        tokio::fs::create_dir_all(&self.dir)
-            .await
-            .with_context(|| format!("creating {}", self.dir.display()))?;
-
+    /// Prepare a new file, which is only created once it is written to.
+    fn partial(&self) -> Partial {
         let n = self.partial.fetch_add(1, Ordering::Relaxed);
-        let path = self
-            .dir
-            .join(format!("{}-{n}.{PARTIAL}", std::process::id()));
 
-        let file = File::create(&path)
-            .await
-            .with_context(|| format!("creating {}", path.display()))?;
-
-        Ok(Partial { path, file })
+        Partial {
+            fs: self.fs.clone(),
+            path: self
+                .dir
+                .join(format!("{}-{n}.{PARTIAL}", std::process::id())),
+            file: None,
+            hasher: Hasher::new(),
+            size: 0,
+        }
     }
 
     async fn store(
@@ -270,24 +316,22 @@ impl Cache {
         row: ArchiveRow,
         replaces: Option<Cached>,
     ) -> Result<Cached> {
-        partial
-            .file
-            .flush()
-            .await
-            .with_context(|| format!("writing {}", partial.path.display()))?;
-
         let path = self.dir.join(&row.file);
+        let to = path.clone();
 
-        tokio::fs::rename(&partial.path, &path)
-            .await
-            .with_context(|| format!("creating {}", path.display()))?;
-
+        run_blocking(move || partial.persist(&to)).await?;
         self.db.put_archive(row.clone()).await?;
 
         if let Some(replaces) = replaces
             && replaces.path != path
         {
-            _ = tokio::fs::remove_file(&replaces.path).await;
+            let fs = self.fs.clone();
+
+            run_blocking(move || {
+                _ = fs.remove_file(&replaces.path);
+                Ok(())
+            })
+            .await?;
         }
 
         Ok(Cached { path, row })
@@ -315,9 +359,9 @@ impl Cache {
             .partition::<Vec<_>, _>(|row| retained.contains(&row.url));
 
         let keep = keep.into_iter().map(|row| row.file).collect::<HashSet<_>>();
-        let dir = self.dir.clone();
+        let (fs, dir) = (self.fs.clone(), self.dir.clone());
 
-        let removed = tokio::task::spawn_blocking(move || sweep(&dir, &keep)).await??;
+        let removed = run_blocking(move || sweep(&*fs, &dir, &keep)).await?;
 
         if !remove.is_empty() {
             let urls = remove.into_iter().map(|row| row.url).collect();
@@ -332,71 +376,111 @@ impl Cache {
     pub async fn clear(&self) -> Result<(usize, u64)> {
         let urls = self.db.archives().await?.into_iter().map(|row| row.url);
         let urls = urls.collect();
-        let dir = self.dir.clone();
+        let (fs, dir) = (self.fs.clone(), self.dir.clone());
 
-        let removed = tokio::task::spawn_blocking(move || sweep(&dir, &HashSet::new())).await??;
+        let removed = run_blocking(move || sweep(&*fs, &dir, &HashSet::new())).await?;
         self.db.delete_archives(urls).await?;
         Ok(removed)
     }
 }
 
 /// Remove every file in the cache except for those in `keep`.
-fn sweep(dir: &Path, keep: &HashSet<String>) -> Result<(usize, u64)> {
+fn sweep(fs: &dyn Filesystem, dir: &Path, keep: &HashSet<String>) -> Result<(usize, u64)> {
     let mut count = 0;
     let mut size = 0;
 
-    let entries = match fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok((0, 0)),
-        Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
-    };
+    let entries = optional(fs.read_dir(dir))
+        .with_context(|| format!("reading {}", dir.display()))?
+        .unwrap_or_default();
 
-    for entry in entries {
-        let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
-        let name = entry.file_name();
+    for DirEntry { path, kind } in entries {
+        let name = path.file_name().and_then(|name| name.to_str());
 
-        if name.to_str().is_some_and(|name| keep.contains(name)) {
+        // Anything else is nothing that stuva puts there.
+        if kind != Kind::File || name.is_some_and(|name| keep.contains(name)) {
             continue;
         }
 
-        let path = entry.path();
-        let metadata = entry
-            .metadata()
+        let metadata = fs
+            .metadata(&path)
             .with_context(|| format!("reading {}", path.display()))?;
 
-        // Nothing that stuva puts there.
-        if !metadata.is_file() {
-            continue;
-        }
-
-        fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+        fs.remove_file(&path)
+            .with_context(|| format!("removing {}", path.display()))?;
         tracing::debug!("removed {} from the cache", path.display());
 
         count += 1;
-        size += metadata.len();
+        size += metadata.size;
     }
 
     Ok((count, size))
 }
 
-/// A file being written, which is removed unless it is renamed.
+/// A file being written, which is removed unless it is persisted.
 struct Partial {
+    fs: Arc<dyn Filesystem>,
     path: PathBuf,
-    file: File,
+    file: Option<Box<dyn WriteFile>>,
+    hasher: Hasher,
+    size: u64,
 }
 
 impl Partial {
-    async fn write(&mut self, chunk: &[u8]) -> Result<()> {
-        self.file
+    /// The file, which is created if this is the first time it is needed.
+    fn file(&mut self) -> Result<&mut dyn WriteFile> {
+        let file = match self.file.take() {
+            Some(file) => file,
+            None => {
+                let context = || format!("creating {}", self.path.display());
+
+                if let Some(dir) = self.path.parent() {
+                    self.fs.create_dir_all(dir).with_context(context)?;
+                }
+
+                // Can be there if a process with the same id was killed.
+                optional(self.fs.remove_file(&self.path)).with_context(context)?;
+                self.fs.create(&self.path, false).with_context(context)?
+            }
+        };
+
+        Ok(&mut **self.file.insert(file))
+    }
+
+    fn write(&mut self, chunk: &[u8]) -> Result<()> {
+        self.file()?
             .write_all(chunk)
-            .await
-            .with_context(|| format!("writing {}", self.path.display()))
+            .with_context(|| format!("writing {}", self.path.display()))?;
+
+        self.hasher.update(chunk);
+        self.size += chunk.len() as u64;
+        Ok(())
+    }
+
+    /// The digest of what has been written so far.
+    fn digest(&self) -> Sha256 {
+        self.hasher.clone().finalize().into()
+    }
+
+    /// Put the file where it belongs, replacing anything which is there.
+    fn persist(&mut self, to: &Path) -> Result<()> {
+        self.file()?
+            .flush()
+            .with_context(|| format!("writing {}", self.path.display()))?;
+
+        self.fs
+            .rename(&self.path, to)
+            .with_context(|| format!("creating {}", to.display()))?;
+
+        self.file = None;
+        Ok(())
     }
 }
 
 impl Drop for Partial {
     fn drop(&mut self) {
-        _ = fs::remove_file(&self.path);
+        if self.file.take().is_some() {
+            _ = self.fs.remove_file(&self.path);
+        }
     }
 }
 

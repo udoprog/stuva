@@ -1,13 +1,14 @@
 //! Where something can be installed from.
 
-use std::env;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail};
 use percent_encoding::percent_decode_str;
 use reqwest::Url;
 
 use crate::archive::Archive;
+use crate::fs::{Filesystem, Kind};
+use crate::system::Env;
 
 /// Something to install, as given on the command line.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,7 +29,7 @@ pub enum Source {
 impl Source {
     /// Parse a source, which is either the URL of an archive or a repository,
     /// the path to an archive, or `<owner>/<repo>[@<tag>]`.
-    pub fn parse(text: &str) -> Result<Self> {
+    pub fn parse(text: &str, fs: &dyn Filesystem, env: &Env) -> Result<Self> {
         if let Some((scheme, _)) = text.split_once("://") {
             let url = Url::parse(text).with_context(|| format!("{text} is not a valid URL"))?;
 
@@ -42,11 +43,16 @@ impl Source {
             };
         }
 
-        let path = Path::new(text);
+        let path = match &env.current_dir {
+            Some(dir) => dir.join(text),
+            None => PathBuf::from(text),
+        };
 
-        if path.is_file() {
-            let path = env::current_dir()?.join(path);
-            return Ok(Self::File(path.canonicalize()?));
+        // Whatever is wrong with it, it is not an archive that can be read.
+        if let Ok(path) = fs.canonicalize(&path)
+            && fs.metadata(&path).is_ok_and(|m| m.kind == Kind::File)
+        {
+            return Ok(Self::File(path));
         }
 
         // What is clearly meant as a path should not be looked up on GitHub.
@@ -137,7 +143,21 @@ fn is_repo(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::Source;
+    use crate::fs::MemoryFs;
+    use crate::system::Env;
+
+    fn parse(text: &str) -> anyhow::Result<Source> {
+        let fs = MemoryFs::new();
+        fs.put("/dir/sub/a.zip", b"").unwrap();
+
+        let mut env = Env::default();
+        env.current_dir = Some(PathBuf::from("/dir/sub"));
+
+        Source::parse(text, &fs, &env)
+    }
 
     fn github(repo: &str, tag: Option<&str>, asset: Option<&str>) -> Source {
         Source::Github {
@@ -170,14 +190,14 @@ mod tests {
                 github("a/b", Some("x/v1"), Some("b.zip")),
             ),
         ] {
-            assert_eq!(Source::parse(text).unwrap(), expected, "{text}");
+            assert_eq!(parse(text).unwrap(), expected, "{text}");
         }
 
         for text in [
             "https://example.com/a.zip",
             "https://github.com/a/b/archive/refs/tags/v1.tar.gz",
         ] {
-            assert!(matches!(Source::parse(text).unwrap(), Source::Url(..)));
+            assert!(matches!(parse(text).unwrap(), Source::Url(..)));
         }
 
         for text in [
@@ -191,18 +211,22 @@ mod tests {
             "../b",
             "",
         ] {
-            assert!(Source::parse(text).is_err(), "{text}");
+            assert!(parse(text).is_err(), "{text}");
         }
     }
 
     #[test]
     fn files() {
-        let file = tempfile::Builder::new().suffix(".zip").tempfile().unwrap();
-        let path = file.path().canonicalize().unwrap();
-        let expected = Source::File(path.clone());
-        assert_eq!(Source::parse(path.to_str().unwrap()).unwrap(), expected);
+        let expected = Source::File(PathBuf::from("/dir/sub/a.zip"));
 
-        let url = format!("file://{}", path.display());
-        assert_eq!(Source::parse(&url).unwrap(), expected);
+        for text in [
+            "a.zip",
+            "./a.zip",
+            "../sub/a.zip",
+            "/dir/sub/a.zip",
+            "file:///dir/sub/a.zip",
+        ] {
+            assert_eq!(parse(text).unwrap(), expected, "{text}");
+        }
     }
 }

@@ -82,7 +82,27 @@ pub struct Ui {
     shared: Arc<Shared>,
 }
 
+/// Where things are written.
+struct Output {
+    out: Mutex<Box<dyn Write + Send>>,
+    err: Mutex<Box<dyn Write + Send>>,
+}
+
+impl Output {
+    fn line(&self, line: &Line) {
+        // There is nowhere left to report it if this fails.
+        _ = writeln!(lock(&self.err), "{}", render::plain(line));
+    }
+
+    fn lines(&self, lines: &mut VecDeque<Line>) {
+        for line in lines.drain(..) {
+            self.line(&line);
+        }
+    }
+}
+
 struct Shared {
+    output: Arc<Output>,
     tx: Sender<Event>,
     ids: AtomicU64,
     thread: Mutex<Option<JoinHandle<()>>>,
@@ -99,17 +119,38 @@ impl Ui {
             && io::stderr().is_terminal()
             && std::env::var_os("TERM").is_none_or(|term| term != "dumb");
 
+        Self::start(interactive, io::stdout(), io::stderr())
+    }
+
+    /// Construct a ui which is not interactive, and writes to what is given
+    /// rather than to standard output and standard error.
+    pub fn with_output(out: impl Write + Send + 'static, err: impl Write + Send + 'static) -> Self {
+        Self::start(false, out, err)
+    }
+
+    fn start(
+        interactive: bool,
+        out: impl Write + Send + 'static,
+        err: impl Write + Send + 'static,
+    ) -> Self {
+        let output = Arc::new(Output {
+            out: Mutex::new(Box::new(out)),
+            err: Mutex::new(Box::new(err)),
+        });
+
+        let shared = output.clone();
         let (tx, rx) = mpsc::channel();
 
         // Failing to start the thread leaves nothing to receive what is sent,
         // in which case lines are written directly.
         let thread = thread::Builder::new()
             .name(String::from("ui"))
-            .spawn(move || run(&rx, interactive))
+            .spawn(move || run(&rx, interactive, &shared))
             .ok();
 
         Self {
             shared: Arc::new(Shared {
+                output,
                 tx,
                 ids: AtomicU64::new(0),
                 thread: Mutex::new(thread),
@@ -118,14 +159,31 @@ impl Ui {
     }
 
     /// Write a line.
-    pub fn line(&self, line: Line) {
+    pub(crate) fn line(&self, line: Line) {
         if let Err(mpsc::SendError(Event::Line(line))) = self.shared.tx.send(Event::Line(line)) {
-            write_line(&line);
+            self.shared.output.line(&line);
         }
     }
 
+    /// Write the result of a command, where there might not be anyone left to
+    /// read it. The ui has to be closed.
+    pub(crate) fn print(&self, text: &str) {
+        let mut out = lock(&self.shared.output.out);
+        _ = out.write_all(text.as_bytes()).and_then(|()| out.flush());
+    }
+
+    /// Stop showing things and write an error, which can be several lines
+    /// long.
+    pub fn error(&self, error: &anyhow::Error) {
+        self.close();
+
+        let text = format!("{error:#}");
+        let text = text.lines().map(sanitize).collect::<Vec<_>>().join("\n");
+        _ = writeln!(lock(&self.shared.output.err), "error: {text}");
+    }
+
     /// Start a task, which is shown for as long as it is kept around.
-    pub fn task(&self, verb: &'static str, subject: impl Into<String>) -> Task {
+    pub(crate) fn task(&self, verb: &'static str, subject: impl Into<String>) -> Task {
         let state = Arc::new(State {
             id: self.shared.ids.fetch_add(1, Ordering::Relaxed),
             subject: Mutex::new(subject.into()),
@@ -251,7 +309,7 @@ impl Drop for Task {
 }
 
 /// The main loop of the thread which owns the terminal.
-fn run(rx: &Receiver<Event>, interactive: bool) {
+fn run(rx: &Receiver<Event>, interactive: bool, output: &Output) {
     let mut tasks = Vec::<Arc<State>>::new();
     let mut lines = VecDeque::new();
     let mut interactive = interactive;
@@ -295,7 +353,7 @@ fn run(rx: &Receiver<Event>, interactive: bool) {
         }
 
         let Some(open) = &mut term else {
-            flush(&mut lines);
+            output.lines(&mut lines);
             continue;
         };
 
@@ -312,7 +370,7 @@ fn run(rx: &Receiver<Event>, interactive: bool) {
             // The terminal is gone, or does something unexpected.
             term = None;
             interactive = false;
-            flush(&mut lines);
+            output.lines(&mut lines);
         }
     }
 
@@ -321,18 +379,7 @@ fn run(rx: &Receiver<Event>, interactive: bool) {
         _ = term.close();
     }
 
-    flush(&mut lines);
-}
-
-fn flush(lines: &mut VecDeque<Line>) {
-    for line in lines.drain(..) {
-        write_line(&line);
-    }
-}
-
-fn write_line(line: &Line) {
-    // There is nowhere left to report it if this fails.
-    _ = writeln!(io::stderr().lock(), "{}", render::plain(line));
+    output.lines(&mut lines);
 }
 
 /// Make text from elsewhere safe to write to a terminal.

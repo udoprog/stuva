@@ -2,6 +2,10 @@
 
 use core::fmt;
 
+use std::path::Path;
+
+use crate::fs::Filesystem;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Os {
     Linux,
@@ -45,7 +49,7 @@ pub struct Host {
 
 impl Host {
     /// The platform this binary is running on.
-    pub fn current() -> Self {
+    pub fn current(fs: &dyn Filesystem) -> Self {
         let os = if cfg!(target_os = "macos") {
             Os::Macos
         } else if cfg!(target_os = "linux") {
@@ -67,10 +71,10 @@ impl Host {
         // What the system uses, rather than what stuva itself is built for:
         // a static stuva runs on systems of either kind.
         let musl = cfg!(target_os = "linux")
-            && std::fs::read_dir("/lib").is_ok_and(|mut dir| {
-                dir.any(|e| {
-                    e.is_ok_and(|e| e.file_name().as_encoded_bytes().starts_with(b"ld-musl-"))
-                })
+            && fs.read_dir(Path::new("/lib")).is_ok_and(|dir| {
+                dir.iter()
+                    .filter_map(|entry| entry.path.file_name())
+                    .any(|name| name.as_encoded_bytes().starts_with(b"ld-musl-"))
             });
 
         let libc = if musl { Libc::Musl } else { Libc::Gnu };

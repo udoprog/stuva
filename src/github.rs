@@ -11,6 +11,7 @@ use crate::archive::Archive;
 use crate::db::Sha256;
 use crate::identify::{self, Tag};
 use crate::platform::{Host, Libc};
+use crate::system::Env;
 use crate::version;
 
 /// The environment variables which might have a token, in order of preference.
@@ -59,11 +60,11 @@ pub struct Github {
 }
 
 impl Github {
-    pub fn new(client: Client, api: &str) -> Self {
+    pub fn new(client: Client, api: &str, env: &Env) -> Self {
         let token = TOKENS
             .iter()
-            .filter_map(|name| std::env::var(name).ok())
-            .find(|token| !token.is_empty());
+            .find_map(|name| env.var(name)?.to_str())
+            .map(str::to_owned);
 
         Self {
             client,

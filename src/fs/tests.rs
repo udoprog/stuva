@@ -1,0 +1,291 @@
+//! Run against every implementation, to make sure that they behave the same.
+
+use std::io::ErrorKind::{self, *};
+use std::io::{Read, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use super::{Filesystem, Kind, MemoryFs, RealFs};
+
+struct Env {
+    fs: Arc<dyn Filesystem>,
+    root: PathBuf,
+}
+
+impl Env {
+    fn path(&self, path: &str) -> PathBuf {
+        self.root.join(path)
+    }
+
+    fn write(&self, path: &str, data: &str) {
+        let data = data.as_bytes();
+        self.fs.write_new(&self.path(path), data, false).unwrap();
+    }
+
+    fn read(&self, path: &str) -> Result<String, ErrorKind> {
+        let result = self.fs.read_to_string(&self.path(path));
+        result.map_err(|e| e.kind())
+    }
+
+    fn kind(&self, path: &str) -> Result<Kind, ErrorKind> {
+        let result = self.fs.metadata(&self.path(path));
+        result.map(|m| m.kind).map_err(|e| e.kind())
+    }
+
+    fn symlink(&self, target: &str, path: &str) {
+        let target = Path::new(target);
+        self.fs.symlink(target, &self.path(path)).unwrap();
+    }
+
+    fn mkdir(&self, path: &str) -> Result<(), ErrorKind> {
+        let result = self.fs.create_dir_all(&self.path(path));
+        result.map_err(|e| e.kind())
+    }
+
+    fn rename(&self, from: &str, to: &str) -> Result<(), ErrorKind> {
+        let result = self.fs.rename(&self.path(from), &self.path(to));
+        result.map_err(|e| e.kind())
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<String>, ErrorKind> {
+        let path = self.path(path);
+        let entries = self.fs.read_dir(&path).map_err(|e| e.kind())?;
+
+        let mut out = entries
+            .iter()
+            .map(|e| {
+                e.path
+                    .strip_prefix(&path)
+                    .unwrap()
+                    .to_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>();
+
+        out.sort();
+        Ok(out)
+    }
+}
+
+macro_rules! tests {
+    ($($name:ident),* $(,)?) => {
+        mod real {
+            $(
+                #[test]
+                fn $name() {
+                    let dir = tempfile::tempdir().unwrap();
+                    let root = dir.path().canonicalize().unwrap();
+                    super::$name(super::Env { fs: std::sync::Arc::new(super::RealFs), root });
+                }
+            )*
+        }
+
+        mod memory {
+            $(
+                #[test]
+                fn $name() {
+                    let fs = super::MemoryFs::new();
+                    let root = std::path::PathBuf::from("/some/root");
+                    super::Filesystem::create_dir_all(&fs, &root).unwrap();
+                    super::$name(super::Env { fs: std::sync::Arc::new(fs), root });
+                }
+            )*
+        }
+    };
+}
+
+tests!(files, directories, links, renaming, removing, locking);
+
+fn files(env: Env) {
+    assert_eq!(env.read("a"), Err(NotFound));
+    env.write("a", "hello");
+    assert_eq!(env.read("a").as_deref(), Ok("hello"));
+    assert_eq!(env.read("a/b"), Err(NotADirectory));
+    assert_eq!(env.kind("a/b"), Err(NotADirectory));
+
+    let path = env.path("a");
+    let error = env.fs.create(&path, false).err().unwrap();
+    assert_eq!(error.kind(), AlreadyExists);
+
+    let error = env.fs.create(&env.path("x/y"), false).err().unwrap();
+    assert_eq!(error.kind(), NotFound);
+
+    let metadata = env.fs.metadata(&path).unwrap();
+    assert_eq!((metadata.size, metadata.executable), (5, false));
+
+    let mut file = env.fs.create(&env.path("b"), true).unwrap();
+    file.write_all(b"one").unwrap();
+    file.write_all(b"two").unwrap();
+    file.flush().unwrap();
+
+    let metadata = env.fs.metadata(&env.path("b")).unwrap();
+    assert_eq!((metadata.size, metadata.executable), (6, true));
+
+    let mut file = env.fs.open(&env.path("b")).unwrap();
+    let mut text = String::new();
+    file.seek(std::io::SeekFrom::End(-3)).unwrap();
+    file.read_to_string(&mut text).unwrap();
+    assert_eq!(text, "two");
+}
+
+fn directories(env: Env) {
+    env.mkdir("a/b/c").unwrap();
+    env.mkdir("a/b/c").unwrap();
+    env.write("a/file", "");
+    // Sorts between a directory and what is in it.
+    env.write("a/b.txt", "");
+
+    assert_eq!(env.kind("a/b"), Ok(Kind::Dir));
+    assert_eq!(env.list("a").unwrap(), ["b", "b.txt", "file"]);
+    assert_eq!(env.list("a/file"), Err(NotADirectory));
+    assert_eq!(env.list("x"), Err(NotFound));
+    assert_eq!(env.read("a"), Err(IsADirectory));
+
+    assert_eq!(env.mkdir("a/file"), Err(AlreadyExists));
+    assert_eq!(env.mkdir("a/file/b"), Err(NotADirectory));
+}
+
+fn links(env: Env) {
+    env.mkdir("dir/sub").unwrap();
+    env.write("dir/file", "hello");
+    env.symlink("dir/file", "link");
+    env.symlink("dir/sub", "sub");
+    env.symlink("missing", "dangling");
+    env.symlink("loop", "loop");
+
+    assert_eq!(env.kind("link"), Ok(Kind::Symlink));
+    assert_eq!(env.read("link").as_deref(), Ok("hello"));
+    assert_eq!(env.read("dangling"), Err(NotFound));
+    // The kind of this one can't be named in stable Rust.
+    assert!(!matches!(env.read("loop"), Ok(..) | Err(NotFound)));
+
+    // The parent of what the link leads to, rather than of the link.
+    assert_eq!(env.read("sub/../file").as_deref(), Ok("hello"));
+
+    let real = env.fs.canonicalize(&env.path("sub/../../link"));
+    assert_eq!(real.unwrap(), env.path("dir/file"));
+    let error = env.fs.canonicalize(&env.path("dangling")).unwrap_err();
+    assert_eq!(error.kind(), NotFound);
+
+    let target = env.fs.read_link(&env.path("link")).unwrap();
+    assert_eq!(target, Path::new("dir/file"));
+    let error = env.fs.read_link(&env.path("dir")).unwrap_err();
+    assert_eq!(error.kind(), InvalidInput);
+
+    // Neither writes through a link, nor replaces it.
+    for path in ["link", "dangling"] {
+        let error = env.fs.create(&env.path(path), false).err().unwrap();
+        assert_eq!(error.kind(), AlreadyExists);
+    }
+
+    env.write("sub/new", "new");
+    assert_eq!(env.read("dir/sub/new").as_deref(), Ok("new"));
+    assert_eq!(env.list("sub").unwrap(), ["new"]);
+    env.mkdir("sub/a/b").unwrap();
+    assert_eq!(env.kind("dir/sub/a/b"), Ok(Kind::Dir));
+
+    let (from, to) = (env.path("dir/file"), env.path("hard"));
+    env.fs.hard_link(&from, &to).unwrap();
+    env.fs.remove_file(&from).unwrap();
+    assert_eq!(env.read("hard").as_deref(), Ok("hello"));
+    assert_eq!(env.kind("hard"), Ok(Kind::File));
+}
+
+fn renaming(env: Env) {
+    env.mkdir("a/b").unwrap();
+    env.write("a/b/c", "c");
+    env.write("a.txt", "txt");
+
+    env.rename("a", "x").unwrap();
+    assert_eq!(env.read("x/b/c").as_deref(), Ok("c"));
+    assert_eq!(env.kind("a"), Err(NotFound));
+    assert_eq!(env.read("a.txt").as_deref(), Ok("txt"));
+
+    // Replaces files and links, but not directories with something in them.
+    env.symlink("x", "link");
+    env.write("new", "new");
+    env.rename("new", "link").unwrap();
+    assert_eq!(env.kind("link"), Ok(Kind::File));
+    env.rename("link", "a.txt").unwrap();
+    assert_eq!(env.read("a.txt").as_deref(), Ok("new"));
+
+    env.mkdir("y/z").unwrap();
+    assert_eq!(env.rename("x", "y"), Err(DirectoryNotEmpty));
+    assert_eq!(env.rename("a.txt", "y"), Err(IsADirectory));
+    assert_eq!(env.rename("x", "a.txt"), Err(NotADirectory));
+    assert_eq!(env.rename("x", "x/b/x"), Err(InvalidInput));
+    assert_eq!(env.rename("nope", "y"), Err(NotFound));
+    assert_eq!(env.rename("a.txt", "nope/a"), Err(NotFound));
+
+    env.rename("x", "y/z").unwrap();
+    assert_eq!(env.read("y/z/b/c").as_deref(), Ok("c"));
+}
+
+fn removing(env: Env) {
+    env.mkdir("a/b").unwrap();
+    env.write("a/b/c", "c");
+    env.write("a.txt", "");
+    env.symlink("a", "link");
+
+    let dir = env.path("a");
+    let error = env.fs.remove_dir(&dir).unwrap_err();
+    assert_eq!(error.kind(), DirectoryNotEmpty);
+    let error = env.fs.remove_dir(&env.path("a.txt")).unwrap_err();
+    assert_eq!(error.kind(), NotADirectory);
+    let error = env.fs.remove_file(&env.path("x")).unwrap_err();
+    assert_eq!(error.kind(), NotFound);
+    let error = env.fs.remove_dir_all(&env.path("x")).unwrap_err();
+    assert_eq!(error.kind(), NotFound);
+
+    // Which error this is depends on the system.
+    assert!(env.fs.remove_file(&dir).is_err());
+
+    // Not what it leads to.
+    env.fs.remove_file(&env.path("link")).unwrap();
+    assert_eq!(env.read("a/b/c").as_deref(), Ok("c"));
+
+    env.fs.remove_dir_all(&dir).unwrap();
+    assert_eq!(env.list("").unwrap(), ["a.txt"]);
+}
+
+fn locking(env: Env) {
+    let path = env.path("lock");
+    let lock = env.fs.try_lock(&path).unwrap();
+    assert!(lock.is_some());
+    assert!(env.fs.try_lock(&path).unwrap().is_none());
+
+    drop(lock);
+    let lock = env.fs.lock(&path).unwrap();
+    assert!(env.fs.try_lock(&path).unwrap().is_none());
+    drop(lock);
+    assert!(env.fs.try_lock(&path).unwrap().is_some());
+}
+
+#[test]
+fn waits_for_lock() {
+    let fs = MemoryFs::new();
+    let path = Path::new("/lock");
+    let lock = fs.lock(path).unwrap();
+
+    std::thread::scope(|scope| {
+        let other = scope.spawn(|| drop(fs.lock(path).unwrap()));
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(!other.is_finished());
+        drop(lock);
+    });
+}
+
+#[test]
+fn fails() {
+    let fs = MemoryFs::new();
+    fs.put("/a", b"a").unwrap();
+    fs.fail(1, 1);
+    fs.rename(Path::new("/a"), Path::new("/b")).unwrap();
+
+    let error = fs.remove_file(Path::new("/b")).unwrap_err();
+    assert_eq!(error.kind(), StorageFull);
+    assert_eq!(fs.list("/"), [Path::new("/b")]);
+
+    fs.remove_file(Path::new("/b")).unwrap();
+}

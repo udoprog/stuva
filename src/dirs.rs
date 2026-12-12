@@ -16,13 +16,14 @@
 //!
 //! [XDG base directory specification]: https://specifications.freedesktop.org/basedir-spec/latest/
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
 use crate::config::Config;
+use crate::fs::Filesystem;
 use crate::strategy::Area;
+use crate::system::Env;
 
 /// The directories in use.
 #[derive(Debug, Clone)]
@@ -41,25 +42,11 @@ pub struct Dirs {
     pub archives: PathBuf,
 }
 
-/// The environment that directories are determined by.
-pub struct Env<'a> {
-    var: &'a dyn Fn(&str) -> Option<OsString>,
-    home: Option<PathBuf>,
-}
-
-impl Env<'_> {
-    /// The environment of this process.
-    pub fn current() -> Env<'static> {
-        Env {
-            var: &|name| std::env::var_os(name),
-            home: std::env::home_dir(),
-        }
-    }
-
+impl Env {
     /// A directory set through a variable. Those which are not absolute have
     /// to be ignored.
     fn base(&self, name: &str) -> Option<PathBuf> {
-        (self.var)(name)
+        self.var(name)
             .map(PathBuf::from)
             .filter(|dir| dir.is_absolute())
     }
@@ -104,7 +91,7 @@ impl Env<'_> {
 }
 
 impl Dirs {
-    pub fn new(env: &Env<'_>, config: &Config) -> Result<Self> {
+    pub fn new(env: &Env, config: &Config) -> Result<Self> {
         let data = env.base_or("XDG_DATA_HOME", ".local/share")?;
         let cache = env.base_or("XDG_CACHE_HOME", ".cache")?;
         let own = data.join("stuva");
@@ -144,13 +131,13 @@ impl Dirs {
     }
 
     /// Whether programs are found where they are exposed.
-    pub fn bin_in_path(&self) -> bool {
-        std::env::var_os("PATH").is_some_and(|path| {
-            std::env::split_paths(&path).any(|dir| {
+    pub fn bin_in_path(&self, env: &Env, fs: &dyn Filesystem) -> bool {
+        env.var("PATH").is_some_and(|path| {
+            std::env::split_paths(path).any(|dir| {
                 dir == self.bin
                     || (dir.is_absolute()
                         && matches!(
-                            (dir.canonicalize(), self.bin.canonicalize()),
+                            (fs.canonicalize(&dir), fs.canonicalize(&self.bin)),
                             (Ok(a), Ok(b)) if a == b
                         ))
             })
@@ -162,8 +149,9 @@ impl Dirs {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{Dirs, Env};
+    use super::Dirs;
     use crate::config::Config;
+    use crate::system::Env;
 
     #[track_caller]
     fn dirs(
@@ -171,13 +159,12 @@ mod tests {
         vars: &[(&str, &str)],
         bin_dir: Option<&str>,
     ) -> Option<[String; 4]> {
-        let env = Env {
-            var: &|name| {
-                let (_, value) = vars.iter().find(|(var, _)| *var == name)?;
-                Some((*value).into())
-            },
-            home: home.map(PathBuf::from),
-        };
+        let mut env = Env::default();
+        env.home = home.map(PathBuf::from);
+
+        for (name, value) in vars {
+            env.set(name, value);
+        }
 
         let config = Config {
             bin_dir: bin_dir.map(PathBuf::from),

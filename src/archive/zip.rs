@@ -1,4 +1,3 @@
-use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
 
@@ -7,6 +6,7 @@ use zip::read::ZipFile;
 
 use super::error::{Error, Kind};
 use super::{Entry, EntryKind};
+use crate::fs::{Filesystem, ReadFile};
 
 type Result<T> = core::result::Result<T, Error>;
 
@@ -17,6 +17,7 @@ const S_IFLNK: u32 = 0o120000;
 const MAX_LINK: u64 = 4096;
 
 pub(super) fn read(
+    fs: &dyn Filesystem,
     path: &Path,
     reader: &mut dyn FnMut(&mut dyn Entry) -> Result<()>,
 ) -> Result<()> {
@@ -25,7 +26,7 @@ pub(super) fn read(
         valid: bool,
         kind: EntryKind,
         mode: Option<u32>,
-        file: ZipFile<'a, BufReader<File>>,
+        file: ZipFile<'a, BufReader<Box<dyn ReadFile>>>,
     }
 
     impl Entry for ZipEntry<'_> {
@@ -50,7 +51,7 @@ pub(super) fn read(
         }
     }
 
-    let file = File::open(path).map_err(Kind::Open)?;
+    let file = fs.open(path).map_err(Kind::Open)?;
     let mut archive = ZipArchive::new(BufReader::new(file)).map_err(Kind::ZipOpen)?;
 
     for i in 0..archive.len() {

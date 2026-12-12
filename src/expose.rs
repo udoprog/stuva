@@ -1,14 +1,13 @@
 //! Exposing what is in packages to the rest of the system.
 
-use std::fs;
-use std::io::{ErrorKind, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
 
 use crate::db::{Checksum, Placed};
 use crate::dirs::Dirs;
+use crate::fs::{Filesystem, Kind, optional};
 use crate::strategy::{Area, Link, LinkKind};
 use crate::unpack::checksum;
 
@@ -24,7 +23,7 @@ pub struct Ready {
 
 enum Content {
     Symlink(PathBuf),
-    File { text: String, mode: u32 },
+    File { text: String, executable: bool },
 }
 
 impl Ready {
@@ -50,6 +49,7 @@ pub enum Occupant {
 /// Determine where links go and what they contain. `dir` is where the package
 /// is at the moment, and `package` where it is going to be.
 pub fn prepare(
+    fs: &dyn Filesystem,
     dirs: &Dirs,
     name: &str,
     dir: &Path,
@@ -78,12 +78,13 @@ pub fn prepare(
             LinkKind::Symlink => Content::Symlink(source),
             LinkKind::Wrapper => Content::File {
                 text: wrapper(name, &source)?,
-                mode: 0o755,
+                executable: true,
             },
             LinkKind::Desktop => {
                 let path = link.source.to_path(dir);
 
-                let text = fs::read_to_string(&path)
+                let text = fs
+                    .read_to_string(&path)
                     .with_context(|| format!("reading {}", path.display()))?;
 
                 let Some(text) = desktop(name, &text, &program) else {
@@ -94,7 +95,10 @@ pub fn prepare(
                     continue;
                 };
 
-                Content::File { text, mode: 0o644 }
+                Content::File {
+                    text,
+                    executable: false,
+                }
             }
         };
 
@@ -109,35 +113,31 @@ pub fn prepare(
 }
 
 /// Determine what is at `path`, and if it was put there for the project `name`.
-pub fn occupant(dirs: &Dirs, name: &str, path: &Path) -> Result<Occupant> {
+pub fn occupant(fs: &dyn Filesystem, dirs: &Dirs, name: &str, path: &Path) -> Result<Occupant> {
     let context = || format!("reading {}", path.display());
 
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Occupant::Nothing),
-        Err(e) => return Err(e).with_context(context),
+    let Some(metadata) = optional(fs.metadata(path)).with_context(context)? else {
+        return Ok(Occupant::Nothing);
     };
 
-    if metadata.is_dir() {
-        return Ok(Occupant::Directory);
-    }
-
-    let ours = if metadata.is_symlink() {
-        fs::read_link(path)
+    let ours = match metadata.kind {
+        Kind::Dir => return Ok(Occupant::Directory),
+        Kind::Symlink => fs
+            .read_link(path)
             .with_context(context)?
-            .starts_with(dirs.packages.join(name))
-    } else if metadata.is_file() {
-        let mut head = Vec::new();
+            .starts_with(dirs.packages.join(name)),
+        Kind::File => {
+            let mut head = Vec::new();
 
-        fs::File::open(path)
-            .and_then(|file| file.take(4096).read_to_end(&mut head))
-            .with_context(context)?;
+            fs.open(path)
+                .and_then(|file| file.take(4096).read_to_end(&mut head))
+                .with_context(context)?;
 
-        String::from_utf8_lossy(&head)
-            .lines()
-            .any(|line| line.strip_prefix(MARKER) == Some(name))
-    } else {
-        false
+            String::from_utf8_lossy(&head)
+                .lines()
+                .any(|line| line.strip_prefix(MARKER) == Some(name))
+        }
+        Kind::Other => false,
     };
 
     Ok(if ours {
@@ -148,7 +148,7 @@ pub fn occupant(dirs: &Dirs, name: &str, path: &Path) -> Result<Occupant> {
 }
 
 /// Put something in place, replacing whatever is there in one go.
-pub fn place(ready: &Ready) -> Result<()> {
+pub fn place(fs: &dyn Filesystem, ready: &Ready) -> Result<()> {
     let path = &ready.path;
     let context = || format!("creating {}", path.display());
 
@@ -156,40 +156,35 @@ pub fn place(ready: &Ready) -> Result<()> {
         .parent()
         .ok_or_else(|| anyhow!("{} has no parent", path.display()))?;
 
-    fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    fs.create_dir_all(parent)
+        .with_context(|| format!("creating {}", parent.display()))?;
 
     let temporary = parent.join(format!(".stuva-{}", std::process::id()));
 
-    match fs::remove_file(&temporary) {
-        Err(e) if e.kind() != ErrorKind::NotFound => return Err(e).with_context(context),
-        _ => {}
-    }
+    optional(fs.remove_file(&temporary)).with_context(context)?;
 
     let result = match &ready.content {
-        Content::Symlink(target) => std::os::unix::fs::symlink(target, &temporary),
-        Content::File { text, mode } => fs::File::options()
-            .write(true)
-            .create_new(true)
-            .mode(*mode)
-            .open(&temporary)
-            .and_then(|mut file| file.write_all(text.as_bytes())),
+        Content::Symlink(target) => fs.symlink(target, &temporary),
+        Content::File { text, executable } => {
+            fs.write_new(&temporary, text.as_bytes(), *executable)
+        }
     }
-    .and_then(|()| fs::rename(&temporary, path));
+    .and_then(|()| fs.rename(&temporary, path));
 
     if result.is_err() {
-        _ = fs::remove_file(&temporary);
+        _ = fs.remove_file(&temporary);
     }
 
     result.with_context(context)
 }
 
 /// Remove something that was exposed, unless it has been replaced since.
-pub fn remove(dirs: &Dirs, name: &str, path: &Path) -> Result<()> {
-    match occupant(dirs, name, path)? {
+pub fn remove(fs: &dyn Filesystem, dirs: &Dirs, name: &str, path: &Path) -> Result<()> {
+    match occupant(fs, dirs, name, path)? {
         Occupant::Nothing => Ok(()),
-        Occupant::Ours => {
-            fs::remove_file(path).with_context(|| format!("removing {}", path.display()))
-        }
+        Occupant::Ours => fs
+            .remove_file(path)
+            .with_context(|| format!("removing {}", path.display())),
         Occupant::Directory | Occupant::Other => {
             tracing::warn!(
                 "leaving {} alone, since it is no longer what stuva put there",
@@ -201,19 +196,19 @@ pub fn remove(dirs: &Dirs, name: &str, path: &Path) -> Result<()> {
 }
 
 /// Test if something is still exposed the way it was.
-pub fn intact(package: &Path, placed: &Placed) -> bool {
+pub fn intact(fs: &dyn Filesystem, package: &Path, placed: &Placed) -> bool {
     let Some(path) = placed.path.as_deref().map(Path::new) else {
         return true;
     };
 
     match placed.checksum {
         Some(expected) => {
-            fs::symlink_metadata(path).is_ok_and(|m| m.is_file())
-                && fs::read(path).is_ok_and(|data| checksum(&data) == expected)
+            fs.metadata(path).is_ok_and(|m| m.kind == Kind::File)
+                && fs.read(path).is_ok_and(|data| checksum(&data) == expected)
         }
-        None => {
-            fs::read_link(path).is_ok_and(|target| target == placed.link.source.to_path(package))
-        }
+        None => fs
+            .read_link(path)
+            .is_ok_and(|target| target == placed.link.source.to_path(package)),
     }
 }
 

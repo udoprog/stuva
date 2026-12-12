@@ -1,20 +1,27 @@
-//! Runs stuva against a local server which pretends to be GitHub, with
-//! everything it does confined to a temporary directory through the XDG
-//! environment variables.
+//! Runs stuva in memory against a local server which pretends to be GitHub.
+//! Nothing in here touches the actual filesystem.
 
 mod fixtures;
 mod server;
 
-use std::fs;
-use std::os::unix::fs::PermissionsExt;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+use clap::Parser;
+use stuva::fs::{Filesystem, MemoryFs};
+use stuva::{Db, Opts, System, Ui};
+use tracing::instrument::WithSubscriber;
 
 use crate::fixtures::{Item, program, tar_gz, target, zip};
 use crate::server::{Asset, Server};
 
+/// Where everything is.
+const ROOT: &str = "/root";
+
 struct Env {
-    dir: tempfile::TempDir,
+    fs: MemoryFs,
+    db: Db,
     server: Server,
 }
 
@@ -25,61 +32,111 @@ struct Output {
     stderr: String,
 }
 
+#[derive(Default, Clone)]
+struct Buffer(Arc<Mutex<Vec<u8>>>);
+
+impl Write for Buffer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Buffer {
+    fn take(&self) -> String {
+        let data = std::mem::take(&mut *self.0.lock().unwrap());
+        String::from_utf8(data).unwrap()
+    }
+}
+
 impl Env {
-    fn new() -> Self {
-        let server = Server::start();
-        let dir = tempfile::tempdir().unwrap();
-        let env = Self { dir, server };
+    async fn new() -> Self {
+        let env = Self {
+            fs: MemoryFs::new(),
+            db: Db::memory().await.unwrap(),
+            server: Server::start(),
+        };
+
+        env.fs.create_dir_all(Path::new(ROOT)).unwrap();
         env.configure("");
         env
     }
 
     fn configure(&self, extra: &str) {
-        let config = self.path("config/stuva");
-        fs::create_dir_all(&config).unwrap();
         let text = format!("github_api = {:?}\n{extra}", self.server.url("api"));
-        fs::write(config.join("config.toml"), text).unwrap();
+        self.put(self.path("config/stuva/config.toml"), text);
     }
 
     fn path(&self, path: &str) -> PathBuf {
-        self.dir.path().join(path)
+        Path::new(ROOT).join(path)
     }
 
     fn package(&self, path: &str) -> PathBuf {
         self.path("share/stuva/packages").join(path)
     }
 
-    fn run(&self, args: &[&str]) -> Output {
-        // Nothing of what is set outside of the test gets to matter, least of
-        // all the home directory.
-        let output = Command::new(env!("CARGO_BIN_EXE_stuva"))
-            .args(args)
-            .env_clear()
-            .env("PATH", self.path("bin"))
-            .env("XDG_DATA_HOME", self.path("share"))
-            .env("XDG_CACHE_HOME", self.path("cache"))
-            .env("XDG_CONFIG_HOME", self.path("config"))
-            .current_dir(self.dir.path())
-            .output()
-            .unwrap();
+    fn put(&self, path: impl AsRef<Path>, data: impl AsRef<[u8]>) {
+        self.fs.put(path, data.as_ref()).unwrap();
+    }
+
+    fn read(&self, path: impl AsRef<Path>) -> Vec<u8> {
+        let fs: &dyn Filesystem = &self.fs;
+        fs.read(path.as_ref()).unwrap()
+    }
+
+    fn remove(&self, path: impl AsRef<Path>) {
+        self.fs.remove_file(path.as_ref()).unwrap();
+    }
+
+    /// Whether there is something at a path, following links.
+    fn exists(&self, path: impl AsRef<Path>) -> bool {
+        self.fs.canonicalize(path.as_ref()).is_ok()
+    }
+
+    async fn run(&self, args: &[&str]) -> Output {
+        let mut env = stuva::Env::default();
+        env.current_dir = Some(PathBuf::from(ROOT));
+        env.set("PATH", self.path("bin"));
+        env.set("XDG_DATA_HOME", self.path("share"));
+        env.set("XDG_CACHE_HOME", self.path("cache"));
+        env.set("XDG_CONFIG_HOME", self.path("config"));
+
+        let system = System {
+            fs: Arc::new(self.fs.clone()),
+            env,
+            db: Some(self.db.clone()),
+            proxy: false,
+        };
+
+        let args = ["stuva"].iter().chain(args);
+        let opts = Opts::try_parse_from(args).unwrap();
+        let (stdout, stderr) = (Buffer::default(), Buffer::default());
+        let ui = Ui::with_output(stdout.clone(), stderr.clone());
+        let subscriber = stuva::subscriber(&opts, &system, &ui).unwrap();
+
+        let ok = stuva::run(opts, &system, &ui)
+            .with_subscriber(subscriber)
+            .await;
 
         Output {
-            ok: output.status.success(),
-            stdout: String::from_utf8(output.stdout).unwrap(),
-            stderr: String::from_utf8(output.stderr).unwrap(),
+            ok,
+            stdout: stdout.take(),
+            stderr: stderr.take(),
         }
     }
 
-    #[track_caller]
-    fn ok(&self, args: &[&str]) -> Output {
-        let output = self.run(args);
+    async fn ok(&self, args: &[&str]) -> Output {
+        let output = self.run(args).await;
         assert!(output.ok, "{args:?}: {output:#?}");
         output
     }
 
-    #[track_caller]
-    fn fails(&self, args: &[&str], expected: &str) -> Output {
-        let output = self.run(args);
+    async fn fails(&self, args: &[&str], expected: &str) -> Output {
+        let output = self.run(args).await;
         assert!(!output.ok, "{args:?}: {output:#?}");
         assert!(output.stderr.contains(expected), "{args:?}: {output:#?}");
         output
@@ -87,36 +144,29 @@ impl Env {
 
     /// What is exposed in `bin`, and what those are links to.
     fn bin(&self) -> Vec<(String, String)> {
-        let Ok(dir) = fs::read_dir(self.path("bin")) else {
-            return Vec::new();
-        };
-
         let packages = self.package("");
 
-        let mut out = dir
-            .map(|entry| {
-                let path = entry.unwrap().path();
-                let target = fs::read_link(&path).unwrap_or_default();
+        self.fs
+            .list(self.path("bin"))
+            .into_iter()
+            .map(|path| {
+                let target = self.fs.read_link(&path).unwrap_or_default();
                 let target = target.strip_prefix(&packages).unwrap_or(&target);
                 (
                     path.file_name().unwrap().to_str().unwrap().to_owned(),
                     target.to_str().unwrap().to_owned(),
                 )
             })
-            .collect::<Vec<_>>();
-
-        out.sort();
-        out
+            .collect()
     }
 
     fn cached(&self) -> Vec<String> {
-        let Ok(dir) = fs::read_dir(self.path("cache/stuva/archives")) else {
-            return Vec::new();
-        };
-
-        let mut out = dir
-            .map(|entry| {
-                let name = entry.unwrap().file_name().into_string().unwrap();
+        let mut out = self
+            .fs
+            .list(self.path("cache/stuva/archives"))
+            .into_iter()
+            .map(|path| {
+                let name = path.file_name().unwrap().to_str().unwrap();
                 name.split_once('-').unwrap().1.to_owned()
             })
             .collect::<Vec<_>>();
@@ -152,64 +202,67 @@ fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
         .collect()
 }
 
-#[test]
-fn life_cycle() {
-    let env = Env::new();
+#[tokio::test]
+async fn life_cycle() {
+    let env = Env::new().await;
     env.release("tool", "1.0.0");
 
-    let output = env.ok(&["install", "owner/tool"]);
+    let output = env.ok(&["install", "owner/tool"]).await;
     assert!(output.stderr.contains("✓ Installed tool 1.0.0 (tool)"));
     assert!(!output.stderr.contains("PATH"), "{output:#?}");
     assert_eq!(output.stdout, "");
     assert_eq!(env.bin(), pairs(&[("tool", "tool/1.0.0/tool")]));
-    assert!(env.path("share/man/man1/tool.1").is_file());
+    assert_eq!(env.read(env.path("share/man/man1/tool.1")), b".TH A 1\n");
+    assert_eq!(env.read(env.path("bin/tool")), program("1.0.0"));
 
-    let mode = fs::metadata(env.path("bin/tool")).unwrap().permissions();
-    assert_eq!(mode.mode() & 0o777, 0o755);
+    let metadata = env.fs.metadata(&env.package("tool/1.0.0/tool")).unwrap();
+    assert!(metadata.executable);
 
-    let output = env.ok(&["install", "owner/tool"]);
+    let output = env.ok(&["install", "owner/tool"]).await;
     assert!(output.stderr.contains("already installed"));
 
-    let output = env.ok(&["outdated"]);
+    let output = env.ok(&["outdated"]).await;
     assert_eq!(output.stdout, "");
 
     env.release("tool", "1.1.0");
     env.release("tool", "1.10.0");
 
-    let output = env.ok(&["outdated"]);
+    let output = env.ok(&["outdated"]).await;
     assert_eq!(output.stdout, "tool  1.0.0  ->  1.10.0\n");
 
-    env.ok(&["update"]);
+    env.ok(&["update"]).await;
     assert_eq!(env.bin(), pairs(&[("tool", "tool/1.10.0/tool")]));
 
-    let output = env.ok(&["list"]);
+    let output = env.ok(&["list"]).await;
     assert_eq!(
         output.stdout,
         "   tool  1.0.0   github.com/owner/tool\n*  tool  1.10.0  github.com/owner/tool\n"
     );
 
-    env.fails(&["use", "tool"], "1.0.0, 1.10.0");
-    env.fails(&["use", "tool@2"], "tool 2 is not installed");
-    env.ok(&["use", "tool@1.0.0"]);
+    env.fails(&["use", "tool"], "1.0.0, 1.10.0").await;
+    env.fails(&["use", "tool@2"], "tool 2 is not installed")
+        .await;
+    env.ok(&["use", "tool@1.0.0"]).await;
     assert_eq!(env.bin(), pairs(&[("tool", "tool/1.0.0/tool")]));
 
     // Having switched back does not make it outdated again.
-    assert_eq!(env.ok(&["outdated"]).stdout, "");
+    assert_eq!(env.ok(&["outdated"]).await.stdout, "");
 
-    env.ok(&["remove", "tool@1.10.0"]);
+    env.ok(&["remove", "tool@1.10.0"]).await;
     assert_eq!(env.bin(), pairs(&[("tool", "tool/1.0.0/tool")]));
 
-    env.ok(&["remove", "tool"]);
+    env.ok(&["remove", "tool"]).await;
     assert_eq!(env.bin(), []);
-    assert!(!env.path("share/man/man1/tool.1").exists());
-    assert!(!env.package("tool").exists());
-    assert_eq!(env.ok(&["list"]).stdout, "");
-    env.fails(&["remove", "tool"], "tool is not installed");
+    assert!(!env.exists(env.path("share/man/man1/tool.1")));
+    assert!(!env.exists(env.package("tool")));
+    assert_eq!(env.ok(&["list"]).await.stdout, "");
+    env.fails(&["remove", "tool"], "tool is not installed")
+        .await;
 }
 
-#[test]
-fn several_at_once() {
-    let env = Env::new();
+#[tokio::test]
+async fn several_at_once() {
+    let env = Env::new().await;
     let names = ["a1", "b2", "c3", "d4", "e5", "f6", "g7", "h8"];
 
     for name in names {
@@ -221,25 +274,26 @@ fn several_at_once() {
     args.extend(sources.iter().map(String::as_str));
 
     // One of them failing does not affect the rest.
-    env.fails(&args, "owner/missing does not exist or has no releases");
+    env.fails(&args, "owner/missing does not exist or has no releases")
+        .await;
     assert_eq!(env.bin().len(), names.len());
-    assert_eq!(env.ok(&["verify"]).stdout.matches(": ok").count(), 8);
+    assert_eq!(env.ok(&["verify"]).await.stdout.matches(": ok").count(), 8);
 }
 
-#[test]
-fn detects_changes() {
-    let env = Env::new();
+#[tokio::test]
+async fn detects_changes() {
+    let env = Env::new().await;
     env.release("tool", "1.0");
-    env.ok(&["install", "owner/tool"]);
+    env.ok(&["install", "owner/tool"]).await;
 
     let dir = env.package("tool/1.0");
 
     // The same size, so only the checksum tells.
-    fs::write(dir.join("README.md"), b"README").unwrap();
-    fs::write(dir.join("doc/new"), b"").unwrap();
-    fs::remove_file(env.path("share/man/man1/tool.1")).unwrap();
+    env.put(dir.join("README.md"), b"README");
+    env.put(dir.join("doc/new"), b"");
+    env.remove(env.path("share/man/man1/tool.1"));
 
-    let output = env.run(&["verify"]);
+    let output = env.run(&["verify"]).await;
     assert!(!output.ok);
     assert_eq!(
         output.stdout,
@@ -249,81 +303,82 @@ fn detects_changes() {
         )
     );
 
-    env.fails(&["remove", "tool"], "README.md (modified)");
-    assert!(dir.exists());
+    env.fails(&["remove", "tool"], "README.md (modified)").await;
+    assert!(env.exists(&dir));
 
     // Restores everything.
-    env.ok(&["install", "owner/tool", "--force"]);
-    assert_eq!(env.ok(&["verify"]).stdout, "tool 1.0: ok\n");
-    assert!(!dir.join("doc/new").exists());
+    env.ok(&["install", "owner/tool", "--force"]).await;
+    assert_eq!(env.ok(&["verify"]).await.stdout, "tool 1.0: ok\n");
+    assert!(!env.exists(dir.join("doc/new")));
 
-    fs::set_permissions(dir.join("tool"), fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(!env.run(&["verify"]).ok);
-    env.ok(&["remove", "tool", "--force"]);
-    assert!(!dir.exists());
+    env.fs.set_executable(dir.join("tool"), false).unwrap();
+    assert!(!env.run(&["verify"]).await.ok);
+    env.ok(&["remove", "tool", "--force"]).await;
+    assert!(!env.exists(&dir));
 }
 
-#[test]
-fn leaves_others_alone() {
-    let env = Env::new();
+#[tokio::test]
+async fn leaves_others_alone() {
+    let env = Env::new().await;
     env.release("tool", "1.0");
 
-    fs::create_dir_all(env.path("bin")).unwrap();
-    fs::write(env.path("bin/tool"), b"mine").unwrap();
+    env.put(env.path("bin/tool"), b"mine");
 
-    env.fails(&["install", "owner/tool"], "exists, use --force");
-    assert_eq!(fs::read(env.path("bin/tool")).unwrap(), b"mine");
-    assert_eq!(env.ok(&["list"]).stdout, "");
-    assert!(!env.package("tool").exists());
-    assert!(!env.path("share/man").exists());
+    env.fails(&["install", "owner/tool"], "exists, use --force")
+        .await;
+    assert_eq!(env.read(env.path("bin/tool")), b"mine");
+    assert_eq!(env.ok(&["list"]).await.stdout, "");
+    assert!(!env.exists(env.package("tool")));
+    assert!(!env.exists(env.path("share/man")));
 
-    env.ok(&["install", "owner/tool", "--force"]);
+    env.ok(&["install", "owner/tool", "--force"]).await;
     assert_eq!(env.bin(), pairs(&[("tool", "tool/1.0/tool")]));
 
     // Not even --force takes something from another package.
     let args = ["install", "owner/tool", "--as", "other", "--force"];
-    env.fails(&args, "belongs to tool");
+    env.fails(&args, "belongs to tool").await;
 
     // Replaced since it was installed.
-    fs::remove_file(env.path("bin/tool")).unwrap();
-    fs::write(env.path("bin/tool"), b"mine").unwrap();
-    let output = env.ok(&["remove", "tool"]);
+    env.remove(env.path("bin/tool"));
+    env.put(env.path("bin/tool"), b"mine");
+    let output = env.ok(&["remove", "tool"]).await;
     assert!(output.stderr.contains("alone"), "{output:#?}");
-    assert_eq!(fs::read(env.path("bin/tool")).unwrap(), b"mine");
+    assert_eq!(env.read(env.path("bin/tool")), b"mine");
 }
 
-#[test]
-fn same_name_from_elsewhere() {
-    let env = Env::new();
+#[tokio::test]
+async fn same_name_from_elsewhere() {
+    let env = Env::new().await;
     env.release("tool", "1.0");
-    env.ok(&["install", "owner/tool"]);
+    env.ok(&["install", "owner/tool"]).await;
 
     let path = env.path("tool-2.0.tar.gz");
-    fs::write(&path, tar_gz(&[Item::Program("tool2", program("2"))])).unwrap();
+    env.put(&path, tar_gz(&[Item::Program("tool2", program("2"))]));
     let path = path.to_str().unwrap();
 
     env.fails(
         &["install", path],
         "already is a tool from github.com/owner/tool",
-    );
-    env.ok(&["install", path, "--as", "tool2"]);
+    )
+    .await;
+    env.ok(&["install", path, "--as", "tool2"]).await;
     assert_eq!(
         env.bin(),
         pairs(&[("tool", "tool/1.0/tool"), ("tool2", "tool2/2.0/tool2")])
     );
 }
 
-#[test]
-fn cache_is_bounded() {
-    let env = Env::new();
+#[tokio::test]
+async fn cache_is_bounded() {
+    let env = Env::new().await;
     env.configure("keep_archives = 2\n");
 
     for name in ["a1", "b2", "c3", "d4"] {
         env.release(name, "1.0");
-        env.ok(&["install", &format!("owner/{name}")]);
+        env.ok(&["install", &format!("owner/{name}")]).await;
 
         if name != "a1" {
-            env.ok(&["remove", name]);
+            env.ok(&["remove", name]).await;
         }
     }
 
@@ -333,45 +388,46 @@ fn cache_is_bounded() {
 
     // Using what is in the cache does not download it again.
     let before = env.server.downloads();
-    env.ok(&["install", "owner/d4"]);
+    env.ok(&["install", "owner/d4"]).await;
     assert_eq!(env.server.downloads(), before);
 
-    env.ok(&["cache", "clear"]);
+    env.ok(&["cache", "clear"]).await;
     assert!(env.cached().is_empty());
-    assert_eq!(env.ok(&["cache", "list"]).stdout, "");
+    assert_eq!(env.ok(&["cache", "list"]).await.stdout, "");
 
-    env.ok(&["install", "owner/d4", "--force"]);
+    env.ok(&["install", "owner/d4", "--force"]).await;
     assert_eq!(env.server.downloads(), before + 1);
 }
 
-#[test]
-fn revalidates_urls() {
-    let env = Env::new();
+#[tokio::test]
+async fn revalidates_urls() {
+    let env = Env::new().await;
     let archive = |v: &str| tar_gz(&[Item::Program("tool", program(v))]);
 
     env.server.file("tool-1.0.tar.gz", archive("1"));
     let url = env.server.url("files/tool-1.0.tar.gz");
 
-    env.ok(&["install", &url]);
+    env.ok(&["install", &url]).await;
     assert_eq!(env.server.downloads(), 1);
 
-    env.ok(&["install", &url]);
+    env.ok(&["install", &url]).await;
     assert_eq!(env.server.downloads(), 1);
 
     // Something else by the same name.
     env.server.file("tool-1.0.tar.gz", archive("2"));
-    env.fails(&["install", &url], "installed from a different archive");
-    env.ok(&["install", &url, "--force"]);
+    env.fails(&["install", &url], "installed from a different archive")
+        .await;
+    env.ok(&["install", &url, "--force"]).await;
     assert_eq!(env.server.downloads(), 2);
     assert_eq!(env.cached().len(), 1);
 
-    let installed = fs::read(env.package("tool/1.0/tool")).unwrap();
+    let installed = env.read(env.package("tool/1.0/tool"));
     assert_eq!(installed, program("2"));
 }
 
-#[test]
-fn rejects_wrong_digests() {
-    let env = Env::new();
+#[tokio::test]
+async fn rejects_wrong_digests() {
+    let env = Env::new().await;
 
     let mut asset = Asset::new(
         &format!("tool-1.0-{}.tar.gz", target()),
@@ -380,19 +436,18 @@ fn rejects_wrong_digests() {
     asset.digest = Some(format!("sha256:{}", "0".repeat(64)));
     env.server.release("owner/tool", "v1.0", vec![asset]);
 
-    env.fails(&["install", "owner/tool"], "its checksum differs");
+    env.fails(&["install", "owner/tool"], "its checksum differs")
+        .await;
     assert!(env.cached().is_empty());
     assert!(env.bin().is_empty());
 }
 
-#[test]
-fn rejects_unsafe_archives() {
-    let env = Env::new();
-    let outside = env.path("outside");
-
+#[tokio::test]
+async fn rejects_unsafe_archives() {
+    let env = Env::new().await;
     for (name, items) in [
         ("parent", vec![Item::Raw("../../../../../outside", b"x")]),
-        ("absolute", vec![Item::Raw(outside.to_str().unwrap(), b"x")]),
+        ("absolute", vec![Item::Raw("/outside", b"x")]),
         ("link", vec![Item::Link("dir", "/etc")]),
         (
             "through",
@@ -406,29 +461,33 @@ fn rejects_unsafe_archives() {
         all.extend(items);
 
         let path = env.path(&format!("{name}-1.0.tar.gz"));
-        fs::write(&path, tar_gz(&all)).unwrap();
+        env.put(&path, tar_gz(&all));
         env.fails(
             &["install", path.to_str().unwrap()],
             "entries which can't be unpacked",
-        );
+        )
+        .await;
     }
 
-    assert!(!outside.exists());
+    let outside = |path: &PathBuf| path.ends_with("outside");
+    assert!(!env.fs.list("/").iter().any(outside));
     assert!(env.bin().is_empty());
 }
 
-#[test]
-fn explains_what_it_does_not_know() {
-    let env = Env::new();
+#[tokio::test]
+async fn explains_what_it_does_not_know() {
+    let env = Env::new().await;
     let path = env.path("sources.zip");
     let items = [
         Item::File("dir/Cargo.toml", b"[package]"),
         Item::File("dir/src/main.rs", b"fn main() {}"),
     ];
-    fs::write(&path, zip(&items)).unwrap();
+    env.put(&path, zip(&items));
     let path = path.to_str().unwrap();
 
-    let output = env.fails(&["install", path], "does not know how to install");
+    let output = env
+        .fails(&["install", path], "does not know how to install")
+        .await;
 
     for expected in [
         "name      sources (from the name of the archive)",
@@ -442,12 +501,17 @@ fn explains_what_it_does_not_know() {
     }
 
     // Only shows it.
-    assert!(env.ok(&["inspect", path]).stdout.contains("source code"));
+    assert!(
+        env.ok(&["inspect", path])
+            .await
+            .stdout
+            .contains("source code")
+    );
 }
 
-#[test]
-fn prefix_with_scripts() {
-    let env = Env::new();
+#[tokio::test]
+async fn prefix_with_scripts() {
+    let env = Env::new().await;
     let path = env.path("tool-1.0.zip");
 
     // Looks for its library relative to itself, which only works if it is run
@@ -464,37 +528,39 @@ fn prefix_with_scripts() {
         ),
     ];
 
-    fs::write(&path, zip(&items)).unwrap();
-    env.ok(&["install", path.to_str().unwrap()]);
+    env.put(&path, zip(&items));
+    env.ok(&["install", path.to_str().unwrap()]).await;
 
     for name in ["tool", "alias"] {
-        let output = Command::new(env.path("bin").join(name))
-            .arg("a b")
-            .output()
-            .unwrap();
-        assert_eq!(output.stdout, b"a b hello\n", "{name}: {output:?}");
+        let path = env.path("bin").join(name);
+        let text = String::from_utf8(env.read(&path)).unwrap();
+        let real = env.package("tool/1.0/bin").join(name);
+        let exec = format!("\nexec '{}' \"$@\"\n", real.display());
+        assert!(text.starts_with("#!/bin/sh\n"), "{text}");
+        assert!(text.ends_with(&exec), "{text}");
+        assert!(env.fs.metadata(&path).unwrap().executable);
     }
 
     let link = env.package("tool/1.0/bin/alias");
-    assert_eq!(fs::read_link(link).unwrap(), Path::new("tool"));
+    assert_eq!(env.fs.read_link(&link).unwrap(), Path::new("tool"));
 
     let path = env.path("share/applications/tool.desktop");
-    let desktop = fs::read_to_string(&path).unwrap();
+    let desktop = String::from_utf8(env.read(&path)).unwrap();
     let exec = format!("Exec={} %U\n", env.path("bin/tool").display());
     assert!(desktop.contains(&exec), "{desktop}");
 
-    env.ok(&["verify"]);
-    fs::write(&path, desktop + "X=y\n").unwrap();
-    assert!(!env.run(&["verify"]).ok);
+    env.ok(&["verify"]).await;
+    env.put(&path, desktop + "X=y\n");
+    assert!(!env.run(&["verify"]).await.ok);
 
-    env.ok(&["remove", "tool"]);
-    assert!(!path.exists());
+    env.ok(&["remove", "tool"]).await;
+    assert!(!env.exists(&path));
     assert!(env.bin().is_empty());
 }
 
-#[test]
-fn updates_stay_with_the_same_project() {
-    let env = Env::new();
+#[tokio::test]
+async fn updates_stay_with_the_same_project() {
+    let env = Env::new().await;
 
     let release = |tag: &str, prerelease: bool| {
         let name = tag.split_once('-').unwrap().0;
@@ -507,36 +573,170 @@ fn updates_stay_with_the_same_project() {
     };
 
     release("one-1.0", false);
-    env.ok(&["install", "owner/mono@one-1.0"]);
+    env.ok(&["install", "owner/mono@one-1.0"]).await;
 
     release("two-5.0", false);
     release("one-2.0-rc.1", true);
-    assert_eq!(env.ok(&["outdated"]).stdout, "");
+    assert_eq!(env.ok(&["outdated"]).await.stdout, "");
     assert_eq!(
-        env.ok(&["outdated", "--pre"]).stdout,
+        env.ok(&["outdated", "--pre"]).await.stdout,
         "one  1.0  ->  2.0-rc.1\n"
     );
 
     // There is nothing in it for this platform yet.
     env.server.release("owner/mono", "one-3.0", vec![]);
     release("one-2.0", false);
-    env.ok(&["update", "one"]);
+    env.ok(&["update", "one"]).await;
     assert_eq!(env.bin(), pairs(&[("one", "one/2.0/one")]));
 }
 
-#[test]
-fn interrupted_installations_are_cleaned_up() {
-    let env = Env::new();
+#[tokio::test]
+async fn interrupted_installations_are_cleaned_up() {
+    let env = Env::new().await;
     env.release("tool", "1.0");
 
     // As left behind by being killed before and after moving it into place.
     for dir in [".staging/0/a", "tool/1.0/b"] {
-        fs::create_dir_all(env.package(dir)).unwrap();
-        fs::write(env.package(dir).join("file"), b"x").unwrap();
+        env.put(env.package(dir).join("file"), b"x");
     }
 
-    env.ok(&["install", "owner/tool"]);
-    assert_eq!(env.ok(&["verify"]).stdout, "tool 1.0: ok\n");
-    assert!(!env.package("tool/1.0/b").exists());
-    assert!(!env.package(".staging/0").exists());
+    env.ok(&["install", "owner/tool"]).await;
+    assert_eq!(env.ok(&["verify"]).await.stdout, "tool 1.0: ok\n");
+    assert!(!env.exists(env.package("tool/1.0/b")));
+    assert!(!env.exists(env.package(".staging/0")));
+}
+
+/// Fail every change to the filesystem that is involved in something, one at a
+/// time, along with however many come after it.
+async fn failing<F>(least: usize, times: usize, f: impl Fn(Env, usize) -> F)
+where
+    F: Future<Output = bool>,
+{
+    for after in 0.. {
+        let env = Env::new().await;
+        env.release("tool", "1.0");
+        env.ok(&["install", "owner/tool"]).await;
+        env.release("tool", "2.0");
+        env.fs.fail(after, times);
+
+        if f(env, after).await {
+            // Make sure that something did fail up until now.
+            assert!(after > least, "{after}");
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn updating_can_be_retried() {
+    failing(20, usize::MAX, |env, after| async move {
+        let output = env.run(&["update"]).await;
+        env.fs.fail(0, 0);
+
+        // There is a version which works no matter what.
+        assert!(env.exists(env.path("bin/tool")), "{after}: {output:#?}");
+
+        env.ok(&["update"]).await;
+        assert_eq!(env.bin(), pairs(&[("tool", "tool/2.0/tool")]), "{after}");
+        assert!(env.exists(env.path("share/man/man1/tool.1")));
+
+        let verified = env.ok(&["verify"]).await;
+        assert_eq!(verified.stdout, "tool 1.0: ok\ntool 2.0: ok\n");
+
+        let staging = env.fs.list(env.package(".staging"));
+        assert!(staging.is_empty(), "{after}: {staging:?}");
+        output.ok
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn failed_updates_are_undone() {
+    failing(20, 1, |env, after| async move {
+        let before = env.fs.list(env.path("bin"));
+        let output = env.run(&["update"]).await;
+        env.fs.fail(0, 0);
+
+        let installed = env.ok(&["list"]).await.stdout;
+        let verified = env.ok(&["verify"]).await.stdout;
+
+        // Something which does not matter can fail without anything else
+        // doing so.
+        if installed.contains("2.0") {
+            assert_eq!(env.bin(), pairs(&[("tool", "tool/2.0/tool")]), "{after}");
+            assert_eq!(verified, "tool 1.0: ok\ntool 2.0: ok\n", "{after}");
+        } else {
+            assert!(!output.ok, "{after}: {output:#?}");
+            assert_eq!(env.fs.list(env.path("bin")), before);
+            assert_eq!(env.bin(), pairs(&[("tool", "tool/1.0/tool")]), "{after}");
+            assert_eq!(verified, "tool 1.0: ok\n", "{after}: {output:#?}");
+            assert!(!env.exists(env.package("tool/2.0")), "{after}");
+        }
+
+        output.ok && after > 40
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn failed_replacements_are_undone() {
+    failing(20, 1, |env, after| async move {
+        let output = env.run(&["install", "owner/tool@v1.0", "--force"]).await;
+        env.fs.fail(0, 0);
+
+        assert_eq!(env.bin(), pairs(&[("tool", "tool/1.0/tool")]), "{after}");
+        let verified = env.run(&["verify"]).await.stdout;
+        assert_eq!(verified, "tool 1.0: ok\n", "{after}: {output:#?}");
+        output.ok && after > 40
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn failed_switches_are_undone() {
+    let env = Env::new().await;
+    env.release("tool", "1.0");
+    env.ok(&["install", "owner/tool"]).await;
+    env.release("tool", "2.0");
+    env.ok(&["update"]).await;
+
+    let (one, two) = (
+        pairs(&[("tool", "tool/1.0/tool")]),
+        pairs(&[("tool", "tool/2.0/tool")]),
+    );
+
+    let mut failed = 0;
+
+    for after in 0..40 {
+        env.fs.fail(after, 1);
+        let output = env.run(&["use", "tool@1.0"]).await;
+        env.fs.fail(0, 0);
+        env.ok(&["verify"]).await;
+
+        if output.ok {
+            assert_eq!(env.bin(), one, "{after}: {output:#?}");
+            env.ok(&["use", "tool@2.0"]).await;
+        } else {
+            assert_eq!(env.bin(), two, "{after}: {output:#?}");
+            failed += 1;
+        }
+    }
+
+    assert!(failed > 4, "{failed}");
+}
+
+#[tokio::test]
+async fn removing_can_be_retried() {
+    failing(2, usize::MAX, |env, _| async move {
+        let output = env.run(&["remove", "tool"]).await;
+        env.fs.fail(0, 0);
+
+        env.ok(&["install", "owner/tool@v1.0", "--force"]).await;
+        assert_eq!(env.ok(&["verify"]).await.stdout, "tool 1.0: ok\n");
+        env.ok(&["remove", "tool"]).await;
+        assert_eq!(env.bin(), []);
+        assert!(env.fs.list(env.package("")).is_empty());
+        output.ok
+    })
+    .await;
 }

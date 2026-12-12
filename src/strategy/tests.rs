@@ -1,5 +1,4 @@
-use std::fs::File;
-use std::io::Write;
+use std::path::Path;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -7,6 +6,7 @@ use flate2::write::GzEncoder;
 use super::{Context, LinkKind, Outcome, decide, remarks};
 use crate::archive::Archive;
 use crate::format::tests::elf_program;
+use crate::fs::MemoryFs;
 use crate::platform::{Arch, Host, Libc, Os};
 use crate::tree::Tree;
 
@@ -29,10 +29,7 @@ enum Item {
 use Item::*;
 
 fn tree(items: &[Item]) -> Tree {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("a.tar.gz");
-
-    let encoder = GzEncoder::new(File::create(&path).unwrap(), Compression::fast());
+    let encoder = GzEncoder::new(Vec::new(), Compression::fast());
     let mut builder = tar::Builder::new(encoder);
 
     for item in items {
@@ -65,15 +62,12 @@ fn tree(items: &[Item]) -> Tree {
             .unwrap();
     }
 
-    builder
-        .into_inner()
-        .unwrap()
-        .finish()
-        .unwrap()
-        .flush()
-        .unwrap();
+    let data = builder.into_inner().unwrap().finish().unwrap();
+    let path = Path::new("/a.tar.gz");
+    let fs = MemoryFs::new();
+    fs.put(path, &data).unwrap();
 
-    Tree::scan(Archive::TarGz, &path, &|_| {}).unwrap()
+    Tree::scan(&fs, Archive::TarGz, path, &|_| {}).unwrap()
 }
 
 #[track_caller]

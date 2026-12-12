@@ -7,9 +7,10 @@ mod zip;
 
 use core::fmt;
 
-use std::fs::File;
 use std::io::Read;
 use std::path::Path;
+
+use crate::fs::Filesystem;
 
 pub use self::entry::{Entry, EntryKind};
 pub use self::error::Error;
@@ -44,10 +45,10 @@ impl Archive {
 
     /// Determine the type of an archive from its leading bytes, since what a
     /// server calls a file is not always what it is.
-    pub fn detect(path: &Path) -> Result<Self> {
+    pub fn detect(fs: &dyn Filesystem, path: &Path) -> Result<Self> {
         let mut magic = Vec::new();
 
-        File::open(path)
+        fs.open(path)
             .and_then(|f| f.take(16).read_to_end(&mut magic))
             .map_err(|e| Error::from(Kind::Open(e)).with_path(path))?;
 
@@ -70,6 +71,7 @@ impl Archive {
     /// Read every entry of the archive, in the order they are stored.
     pub fn read<E>(
         &self,
+        fs: &dyn Filesystem,
         path: &Path,
         reader: &mut dyn FnMut(&mut dyn Entry) -> Result<(), E>,
     ) -> Result<(), E>
@@ -90,8 +92,8 @@ impl Archive {
             };
 
             match self {
-                Self::TarGz => self::tar_gz::read(path, reader),
-                Self::Zip => self::zip::read(path, reader),
+                Self::TarGz => self::tar_gz::read(fs, path, reader),
+                Self::Zip => self::zip::read(fs, path, reader),
             }
         };
 

@@ -1,0 +1,128 @@
+use std::fs::{self, File, FileType, TryLockError};
+use std::io;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use super::{DirEntry, Filesystem, Kind, Lock, Metadata, ReadFile, WriteFile};
+
+/// The filesystem of the operating system.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RealFs;
+
+fn kind(ty: FileType) -> Kind {
+    if ty.is_symlink() {
+        Kind::Symlink
+    } else if ty.is_dir() {
+        Kind::Dir
+    } else if ty.is_file() {
+        Kind::File
+    } else {
+        Kind::Other
+    }
+}
+
+fn lock_file(path: &Path) -> io::Result<File> {
+    File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)
+}
+
+impl Filesystem for RealFs {
+    fn metadata(&self, path: &Path) -> io::Result<Metadata> {
+        let metadata = fs::symlink_metadata(path)?;
+
+        Ok(Metadata {
+            kind: kind(metadata.file_type()),
+            size: metadata.len(),
+            executable: metadata.permissions().mode() & 0o100 != 0,
+        })
+    }
+
+    fn read_link(&self, path: &Path) -> io::Result<PathBuf> {
+        fs::read_link(path)
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        fs::canonicalize(path)
+    }
+
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
+        fs::read_dir(path)?
+            .map(|entry| {
+                let entry = entry?;
+
+                Ok(DirEntry {
+                    path: entry.path(),
+                    kind: kind(entry.file_type()?),
+                })
+            })
+            .collect()
+    }
+
+    fn create_dir_all(&self, path: &Path) -> io::Result<()> {
+        fs::create_dir_all(path)
+    }
+
+    fn open(&self, path: &Path) -> io::Result<Box<dyn ReadFile>> {
+        let file = File::open(path)?;
+
+        // Opening a directory works, while reading from it does not.
+        if file.metadata()?.is_dir() {
+            return Err(io::ErrorKind::IsADirectory.into());
+        }
+
+        Ok(Box::new(file))
+    }
+
+    fn create(&self, path: &Path, executable: bool) -> io::Result<Box<dyn WriteFile>> {
+        let file = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(if executable { 0o755 } else { 0o644 })
+            .open(path)?;
+
+        Ok(Box::new(file))
+    }
+
+    fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
+        std::os::unix::fs::symlink(target, path)
+    }
+
+    fn hard_link(&self, original: &Path, path: &Path) -> io::Result<()> {
+        fs::hard_link(original, path)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        fs::rename(from, to)
+    }
+
+    fn remove_file(&self, path: &Path) -> io::Result<()> {
+        fs::remove_file(path)
+    }
+
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        fs::remove_dir(path)
+    }
+
+    fn remove_dir_all(&self, path: &Path) -> io::Result<()> {
+        fs::remove_dir_all(path)
+    }
+
+    fn try_lock(&self, path: &Path) -> io::Result<Option<Lock>> {
+        let file = lock_file(path)?;
+
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Box::new(file))),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(e)) => Err(e),
+        }
+    }
+
+    fn lock(&self, path: &Path) -> io::Result<Lock> {
+        let file = lock_file(path)?;
+        file.lock()?;
+        Ok(Box::new(file))
+    }
+}

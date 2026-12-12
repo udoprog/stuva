@@ -1,8 +1,6 @@
 //! What stuva does, behind its command line.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, TryLockError};
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,20 +8,24 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::{Context as _, Result, anyhow, bail};
 use reqwest::Url;
 use tokio::sync::{Mutex, Semaphore};
-use tokio::task::{self, JoinSet};
+use tokio::task::JoinSet;
+use tracing::instrument::WithSubscriber;
 
 use crate::archive::Archive;
+use crate::blocking::run_blocking;
 use crate::cache::{Cache, Cached};
 use crate::config::Config;
-use crate::db::{Db, NewPackage, Package, Placed, Sha256};
+use crate::db::{Db, NewPackage, Package, PlacedAt, Sha256};
 use crate::dirs::Dirs;
 use crate::expose::{self, Occupant, Ready};
+use crate::fs::{Filesystem, Kind, Lock, optional};
 use crate::github::{self, Github, Pick};
 use crate::identify::{self, Evidence, Found, Identity, Tag};
 use crate::platform::Host;
 use crate::report::Inspection;
 use crate::source::{self, Source};
 use crate::strategy::{self, Link, Outcome};
+use crate::system::System;
 use crate::tree::Tree;
 use crate::ui::{self, Task, Ui};
 use crate::unpack::{self, Change};
@@ -90,6 +92,7 @@ pub struct App {
     pub ui: Ui,
     pub db: Db,
     pub host: Host,
+    fs: Arc<dyn Filesystem>,
     cache: Cache,
     github: Github,
     /// Held while changing what is installed.
@@ -101,14 +104,34 @@ pub struct App {
 }
 
 impl App {
-    pub async fn new(config: Config, dirs: Dirs, ui: Ui) -> Result<Self> {
-        let client = crate::http::client()?;
-        let db = Db::open(&dirs.database).await?;
+    pub async fn new(config: Config, dirs: Dirs, ui: Ui, system: &System) -> Result<Self> {
+        let client = crate::http::client(system.proxy)?;
+        let fs = system.fs.clone();
+
+        // The lock and the database are next to the packages.
+        let host = {
+            let (fs, packages) = (fs.clone(), dirs.packages.clone());
+
+            run_blocking(move || {
+                fs.create_dir_all(&packages)
+                    .with_context(|| format!("creating {}", packages.display()))?;
+                Ok(Host::current(&*fs))
+            })
+            .await?
+        };
+
+        let db = match &system.db {
+            Some(db) => db.clone(),
+            None => Db::open(&dirs.database).await?,
+        };
+
+        let archives = dirs.archives.clone();
 
         Ok(Self {
-            cache: Cache::new(client.clone(), db.clone(), dirs.archives.clone()),
-            github: Github::new(client, &config.github_api),
-            host: Host::current(),
+            cache: Cache::new(fs.clone(), client.clone(), db.clone(), archives),
+            github: Github::new(client, &config.github_api, &system.env),
+            fs,
+            host,
             config,
             dirs,
             ui,
@@ -120,35 +143,28 @@ impl App {
     }
 
     /// Make sure that no other stuva is changing anything, for as long as the
-    /// file which is returned is kept around.
-    pub async fn lock(&self) -> Result<File> {
+    /// lock which is returned is kept around.
+    pub async fn lock(&self) -> Result<Lock> {
+        let fs = self.fs.clone();
         let path = self.dirs.lock.clone();
         let staging = self.dirs.packages.join(STAGING);
 
-        task::spawn_blocking(move || {
+        run_blocking(move || {
             let context = || format!("locking {}", path.display());
 
-            let file = File::options()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(&path)
-                .with_context(context)?;
-
-            match file.try_lock() {
-                Ok(()) => {}
-                Err(TryLockError::WouldBlock) => {
+            let lock = match fs.try_lock(&path).with_context(context)? {
+                Some(lock) => lock,
+                None => {
                     tracing::info!("waiting for another stuva to finish");
-                    file.lock().with_context(context)?;
+                    fs.lock(&path).with_context(context)?
                 }
-                Err(TryLockError::Error(e)) => return Err(e).with_context(context),
-            }
+            };
 
             // Anything there is from a stuva which did not get to finish.
-            remove_dir(&staging)?;
-            Ok(file)
+            remove_dir(&*fs, &staging)?;
+            Ok(lock)
         })
-        .await?
+        .await
     }
 
     /// Do something for each item at the same time, up to the configured
@@ -169,10 +185,12 @@ impl App {
             let future = f(self.clone(), item);
             let limit = limit.clone();
 
-            set.spawn(async move {
+            let future = async move {
                 let _permit = limit.acquire_owned().await;
                 (i, future.await)
-            });
+            };
+
+            set.spawn(future.with_current_subscriber());
         }
 
         let mut out = BTreeMap::new();
@@ -307,9 +325,9 @@ impl App {
         task.bytes("Unpacking", tree.size());
 
         let (staging, files) = {
-            let path = cached.path.clone();
-            blocking(task, move |progress| {
-                let files = unpack::unpack(archive, &path, &tree, &staging, progress)?;
+            let (fs, path) = (self.fs.clone(), cached.path.clone());
+            counted(task, move |progress| {
+                let files = unpack::unpack(&*fs, archive, &path, &tree, &staging, progress)?;
                 Ok((staging, files))
             })
             .await?
@@ -328,7 +346,7 @@ impl App {
 
         let previous = self.placed(&name).await?;
 
-        // This has to be undone if the database can't be updated.
+        // Kept until it is certain that this does not have to be undone.
         let aside = self
             .dirs
             .packages
@@ -336,13 +354,17 @@ impl App {
             .join(format!("{n}-replaced"));
 
         let replaced = {
+            let fs = self.fs.clone();
             let (staging, package, aside) = (staging.clone(), package.clone(), aside.clone());
-            task::spawn_blocking(move || swap(&staging, &package, &aside)).await??
+            run_blocking(move || swap(&*fs, &staging, &package, &aside)).await?
         };
 
-        let result = self
-            .db
-            .insert_package(NewPackage {
+        // Nothing is recorded until everything is in place, so if this is
+        // interrupted it is as if it was not installed.
+        let result = async {
+            let placed = self.expose(&name, &ready, previous).await?;
+
+            let package = NewPackage {
                 name: name.clone(),
                 version: version.clone(),
                 strategy,
@@ -353,31 +375,50 @@ impl App {
                 asset: resolved.asset,
                 files,
                 links: plan.links,
-            })
-            .await;
+            };
+
+            self.db.install(package, placed).await
+        }
+        .await;
 
         let id = match result {
             Ok(id) => id,
             Err(e) => {
-                task::spawn_blocking(move || -> Result<()> {
-                    fs::rename(&package, &staging)?;
-
+                let undo = async {
                     if replaced {
-                        fs::rename(&aside, &package)?;
-                    }
+                        let fs = self.fs.clone();
 
-                    Ok(())
-                })
-                .await?
-                .context("restoring what was there before")?;
+                        run_blocking(move || {
+                            fs.rename(&package, &staging)?;
+                            fs.rename(&aside, &package)?;
+                            Ok(())
+                        })
+                        .await?;
+
+                        self.restore(&name, &ready).await
+                    } else {
+                        // Comes first, since this is what is exposed until
+                        // then.
+                        self.restore(&name, &ready).await?;
+
+                        let fs = self.fs.clone();
+                        run_blocking(move || remove_package(&*fs, &package)).await
+                    }
+                };
+
+                if let Err(e) = undo.await {
+                    tracing::warn!(
+                        "could not restore what was there before {name} {version}: {e:#}"
+                    );
+                }
+
                 return Err(e);
             }
         };
 
-        self.expose(&name, id, ready, previous).await?;
-
         if replaced {
-            task::spawn_blocking(move || remove_dir(&aside)).await??;
+            let fs = self.fs.clone();
+            run_blocking(move || remove_dir(&*fs, &aside)).await?;
         }
 
         for note in &plan.notes {
@@ -494,11 +535,11 @@ impl App {
         task.subject(&cached.row.name);
         task.phase("Inspecting");
 
-        let path = cached.path.clone();
+        let (fs, path) = (self.fs.clone(), cached.path.clone());
 
-        let (archive, tree) = blocking(task, move |progress| {
-            let archive = Archive::detect(&path)?;
-            let tree = Tree::scan(archive, &path, progress)?;
+        let (archive, tree) = counted(task, move |progress| {
+            let archive = Archive::detect(&*fs, &path)?;
+            let tree = Tree::scan(&*fs, archive, &path, progress)?;
             Ok((archive, tree))
         })
         .await?;
@@ -562,18 +603,36 @@ impl App {
         dir: &Path,
         package: &Path,
         links: Vec<Link>,
-    ) -> Result<Vec<Ready>> {
-        let dirs = self.dirs.clone();
+    ) -> Result<Arc<[Ready]>> {
+        let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
         let name = name.to_owned();
         let (dir, package) = (dir.to_owned(), package.to_owned());
-        task::spawn_blocking(move || expose::prepare(&dirs, &name, &dir, &package, &links)).await?
+        run_blocking(move || {
+            let ready = expose::prepare(&*fs, &dirs, &name, &dir, &package, &links)?;
+            Ok(Arc::from(ready))
+        })
+        .await
     }
 
     /// Make sure that nothing is in the way.
     async fn check(&self, name: &str, ready: &[Ready], force: bool) -> Result<()> {
+        let occupants = {
+            let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
+            let name = name.to_owned();
+            let paths = ready.iter().map(|r| r.path.clone()).collect::<Vec<_>>();
+
+            run_blocking(move || {
+                paths
+                    .iter()
+                    .map(|path| expose::occupant(&*fs, &dirs, &name, path))
+                    .collect::<Result<Vec<_>>>()
+            })
+            .await?
+        };
+
         let mut conflicts = Vec::new();
 
-        for ready in ready {
+        for (ready, occupant) in ready.iter().zip(occupants) {
             let text = path_text(&ready.path)?;
 
             if let Some((owner, _)) = self.db.owner(text.clone()).await?
@@ -583,7 +642,7 @@ impl App {
                 continue;
             }
 
-            match expose::occupant(&self.dirs, name, &ready.path)? {
+            match occupant {
                 Occupant::Nothing | Occupant::Ours => {}
                 Occupant::Directory => conflicts.push(format!("{text} is a directory")),
                 Occupant::Other if force => {}
@@ -612,50 +671,71 @@ impl App {
         Ok(out)
     }
 
-    /// Expose a package, instead of what is exposed by another version of it.
+    /// Put everything that a package exposes in place, instead of what is
+    /// exposed by another version of it.
     async fn expose(
         &self,
         name: &str,
-        id: i64,
-        ready: Vec<Ready>,
+        ready: &Arc<[Ready]>,
         previous: Vec<PathBuf>,
-    ) -> Result<()> {
-        let mut placed = Vec::new();
+    ) -> Result<Vec<PlacedAt>> {
+        let placed = ready
+            .iter()
+            .map(|r| Ok((r.link.clone(), path_text(&r.path)?, r.checksum())))
+            .collect::<Result<Vec<_>>>()?;
 
-        for ready in &ready {
-            placed.push((
-                ready.link.clone(),
-                path_text(&ready.path)?,
-                ready.checksum(),
-            ));
-        }
+        let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
+        let name = name.to_owned();
+        let ready = ready.clone();
 
-        let dirs = self.dirs.clone();
-        let owned = name.to_owned();
-
-        task::spawn_blocking(move || -> Result<()> {
-            for ready in &ready {
-                expose::place(ready)?;
+        run_blocking(move || {
+            for ready in &*ready {
+                expose::place(&*fs, ready)?;
             }
 
             for path in previous {
                 if !ready.iter().any(|ready| ready.path == path) {
-                    expose::remove(&dirs, &owned, &path)?;
+                    expose::remove(&*fs, &dirs, &name, &path)?;
                 }
             }
 
             Ok(())
         })
-        .await??;
+        .await?;
 
-        self.db.activate(name.to_owned(), id, placed).await
+        Ok(placed)
+    }
+
+    /// Expose the version of a project which is recorded as the active one, if
+    /// there is any, after failing to expose `ready` instead of it.
+    async fn restore(&self, name: &str, ready: &[Ready]) -> Result<()> {
+        let versions = self.db.versions(name).await?;
+
+        let active = match versions.iter().find(|p| p.active) {
+            Some(package) => {
+                let dir = self.dirs.package(name, &package.version);
+                let links = self.db.links(package.id).await?;
+                let links = links.into_iter().map(|placed| placed.link).collect();
+                self.prepare(name, &dir, &dir, links).await?
+            }
+            None => Arc::from([]),
+        };
+
+        let replaced = ready.iter().map(|ready| ready.path.clone()).collect();
+        self.expose(name, &active, replaced).await?;
+        Ok(())
     }
 
     /// Switch to a version which is already installed.
     async fn switch(&self, package: &Package, force: bool) -> Result<()> {
         let dir = self.dirs.package(&package.name, &package.version);
 
-        if !dir.is_dir() {
+        let there = {
+            let (fs, dir) = (self.fs.clone(), dir.clone());
+            run_blocking(move || Ok(fs.metadata(&dir).is_ok_and(|m| m.kind == Kind::Dir))).await?
+        };
+
+        if !there {
             bail!(
                 "{} {} is missing from {}, install it again with --force",
                 package.name,
@@ -671,8 +751,21 @@ impl App {
         self.check(&package.name, &ready, force).await?;
 
         let previous = self.placed(&package.name).await?;
-        self.expose(&package.name, package.id, ready, previous)
-            .await
+
+        let result = async {
+            let placed = self.expose(&package.name, &ready, previous).await?;
+            let name = package.name.clone();
+            self.db.activate(name, package.id, placed).await
+        }
+        .await;
+
+        if result.is_err()
+            && let Err(e) = self.restore(&package.name, &ready).await
+        {
+            tracing::warn!("could not restore what was used before: {e:#}");
+        }
+
+        result
     }
 
     /// Find what is installed by `<name>[@<version>]`.
@@ -746,17 +839,17 @@ impl App {
         task.phase("Removing");
 
         let links = self.db.links(package.id).await?;
-        let dirs = self.dirs.clone();
+        let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
         let owned = name.clone();
 
-        task::spawn_blocking(move || -> Result<()> {
+        run_blocking(move || {
             for path in links.into_iter().filter_map(|l| l.path) {
-                expose::remove(&dirs, &owned, Path::new(&path))?;
+                expose::remove(&*fs, &dirs, &owned, Path::new(&path))?;
             }
 
             Ok(())
         })
-        .await??;
+        .await?;
 
         // What is left behind if this is interrupted is replaced if the same
         // version is installed again.
@@ -764,17 +857,9 @@ impl App {
             .delete_package(name.clone(), version.clone())
             .await?;
 
-        task::spawn_blocking(move || -> Result<()> {
-            remove_dir(&dir)?;
+        let fs = self.fs.clone();
 
-            // Only succeeds if there are no other versions.
-            if let Some(parent) = dir.parent() {
-                _ = fs::remove_dir(parent);
-            }
-
-            Ok(())
-        })
-        .await??;
+        run_blocking(move || remove_package(&*fs, &dir)).await?;
 
         task.done(format!("Removed {name} {version}"));
         Ok(())
@@ -787,8 +872,10 @@ impl App {
         let total = files.iter().map(|f| f.size).sum::<i64>();
         task.bytes("Checking", u64::try_from(total).unwrap_or_default());
 
-        blocking(task, move |progress| {
-            unpack::compare(&dir, &files, progress)
+        let fs = self.fs.clone();
+
+        counted(task, move |progress| {
+            unpack::compare(&*fs, &dir, &files, progress)
         })
         .await
     }
@@ -803,14 +890,17 @@ impl App {
             let changes = app.compare(&package, &task).await?;
             let dir = app.dirs.package(&package.name, &package.version);
 
-            let links = app
-                .db
-                .links(package.id)
-                .await?
-                .into_iter()
-                .filter(|placed: &Placed| !expose::intact(&dir, placed))
-                .filter_map(|placed| placed.path)
-                .collect();
+            let links = app.db.links(package.id).await?;
+            let fs = app.fs.clone();
+
+            let links = run_blocking(move || {
+                Ok(links
+                    .into_iter()
+                    .filter(|placed| !expose::intact(&*fs, &dir, placed))
+                    .filter_map(|placed| placed.path)
+                    .collect())
+            })
+            .await?;
 
             Ok(Verified {
                 package,
@@ -943,7 +1033,7 @@ impl App {
 }
 
 /// Do something which blocks, while counting progress towards a task.
-async fn blocking<T>(
+async fn counted<T>(
     task: &Task,
     f: impl FnOnce(&dyn Fn(u64)) -> Result<T> + Send + 'static,
 ) -> Result<T>
@@ -951,27 +1041,25 @@ where
     T: Send + 'static,
 {
     let counter = task.counter();
-    task::spawn_blocking(move || f(&|n| counter.advance(n))).await?
+    run_blocking(move || f(&|n| counter.advance(n))).await
 }
 
 /// Move `new` to `to`, moving anything there to `aside`. Returns whether there
 /// was something.
-fn swap(new: &Path, to: &Path, aside: &Path) -> Result<bool> {
+fn swap(fs: &dyn Filesystem, new: &Path, to: &Path, aside: &Path) -> Result<bool> {
     let context = || format!("creating {}", to.display());
 
     if let Some(parent) = to.parent() {
-        fs::create_dir_all(parent).with_context(context)?;
+        fs.create_dir_all(parent).with_context(context)?;
     }
 
-    let replaced = match fs::rename(to, aside) {
-        Ok(()) => true,
-        Err(e) if e.kind() == ErrorKind::NotFound => false,
-        Err(e) => return Err(e).with_context(|| format!("moving {}", to.display())),
-    };
+    let replaced = optional(fs.rename(to, aside))
+        .with_context(|| format!("moving {}", to.display()))?
+        .is_some();
 
-    if let Err(e) = fs::rename(new, to) {
+    if let Err(e) = fs.rename(new, to) {
         if replaced {
-            _ = fs::rename(aside, to);
+            _ = fs.rename(aside, to);
         }
 
         return Err(e).with_context(context);
@@ -981,13 +1069,21 @@ fn swap(new: &Path, to: &Path, aside: &Path) -> Result<bool> {
 }
 
 /// Remove a directory, which might not be there.
-fn remove_dir(path: &Path) -> Result<()> {
-    match fs::remove_dir_all(path) {
-        Err(e) if e.kind() != ErrorKind::NotFound => {
-            Err(e).with_context(|| format!("removing {}", path.display()))
-        }
-        _ => Ok(()),
+fn remove_dir(fs: &dyn Filesystem, path: &Path) -> Result<()> {
+    optional(fs.remove_dir_all(path)).with_context(|| format!("removing {}", path.display()))?;
+    Ok(())
+}
+
+/// Remove the directory of a package.
+fn remove_package(fs: &dyn Filesystem, dir: &Path) -> Result<()> {
+    remove_dir(fs, dir)?;
+
+    // Only succeeds if there are no other versions.
+    if let Some(parent) = dir.parent() {
+        _ = fs.remove_dir(parent);
     }
+
+    Ok(())
 }
 
 fn path_text(path: &Path) -> Result<String> {

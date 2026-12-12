@@ -1,16 +1,17 @@
 //! The database, which knows what is installed and what is in the cache.
 
-use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use relative_path::RelativePathBuf;
 use sqll::{
     Error, JournalMode, Migrations, OpenOptions, Pool, PoolBuilder, Row, Statements, TypedStatement,
 };
-use std::time::Duration;
 
+use crate::blocking::run_blocking;
 use crate::strategy::{Area, Link, LinkKind};
 
 const MIGRATIONS: &[(&str, &str)] = &[("0001_init", include_str!("db/0001_init.sql"))];
@@ -66,6 +67,10 @@ pub struct Placed {
     pub path: Option<String>,
     pub checksum: Option<Checksum>,
 }
+
+/// Something that is exposed, where it is, and its checksum if it is a file
+/// that was generated.
+pub type PlacedAt = (Link, String, Option<Checksum>);
 
 /// An archive in the cache.
 #[derive(Debug, Clone, PartialEq, Eq, Row)]
@@ -143,7 +148,7 @@ struct Write {
     #[sql = "UPDATE packages SET active = 0 WHERE name = ?"]
     deactivate: TypedStatement<(String,), ()>,
     #[sql = "UPDATE packages SET active = 1 WHERE id = ?"]
-    activate: TypedStatement<(i64,), ()>,
+    set_active: TypedStatement<(i64,), ()>,
     #[sql = "UPDATE links SET path = ?, checksum = ? WHERE package_id = ? AND area = ? AND dest = ?"]
     place: TypedStatement<(String, Option<Checksum>, i64, String, String), ()>,
     #[sql = "INSERT OR REPLACE INTO archives (url, file, name, final_url, size, sha256, etag, last_modified) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"]
@@ -164,6 +169,21 @@ struct Write {
     delete_archive: TypedStatement<(String,), ()>,
 }
 
+impl Write {
+    fn activate(&mut self, name: &str, id: i64, placed: &[PlacedAt]) -> Result<(), Error> {
+        self.unplace.execute((name,))?;
+        self.deactivate.execute((name,))?;
+        self.set_active.execute((id,))?;
+
+        for (link, path, checksum) in placed {
+            self.place
+                .execute((path, checksum, id, link.area.as_str(), link.dest.as_str()))?;
+        }
+
+        Ok(())
+    }
+}
+
 /// A handle to the database.
 #[derive(Clone)]
 pub struct Db {
@@ -171,24 +191,36 @@ pub struct Db {
 }
 
 impl Db {
-    /// Open the database, creating or migrating it as necessary.
-    pub async fn open(path: &Path) -> Result<Self> {
-        let path = path.to_owned();
+    /// Open the database in a directory which exists, creating or migrating it
+    /// as necessary.
+    pub(crate) async fn open(path: &Path) -> Result<Self> {
+        let mut options = OpenOptions::new();
+        options.journal_mode(JournalMode::Wal);
+        Self::open_with(options, path.to_owned()).await
+    }
 
-        let pool = tokio::task::spawn_blocking(move || {
-            if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)
-                    .with_context(|| format!("creating {}", parent.display()))?;
-            }
+    /// Construct a database in memory, for use in tests. It is there for as
+    /// long as any clone of this is.
+    pub async fn memory() -> Result<Self> {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
 
-            let mut options = OpenOptions::new();
+        // Every connection to what is called `:memory:` has a database of its
+        // own, while this is shared between those which use the same name.
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let path = format!("file:/stuva-{n}?vfs=memdb");
 
-            options
-                .create()
-                .journal_mode(JournalMode::Wal)
-                .foreign_keys(true)
-                .busy_timeout(Duration::from_secs(10));
+        let mut options = OpenOptions::new();
+        options.uri();
+        Self::open_with(options, PathBuf::from(path)).await
+    }
 
+    async fn open_with(mut options: OpenOptions, path: PathBuf) -> Result<Self> {
+        options
+            .create()
+            .foreign_keys(true)
+            .busy_timeout(Duration::from_secs(10));
+
+        let pool = run_blocking(move || {
             PoolBuilder::new(options, READERS)
                 .with_write_setup(|c| {
                     Migrations::new()
@@ -198,7 +230,7 @@ impl Db {
                 .open::<Read, Write>(&path)
                 .with_context(|| format!("opening the database {}", path.display()))
         })
-        .await??;
+        .await?;
 
         Ok(Self {
             pool: Arc::new(pool),
@@ -233,24 +265,24 @@ impl Db {
 
     /// Everything which is installed, ordered by name and then by when they
     /// were.
-    pub async fn packages(&self) -> Result<Vec<Package>> {
+    pub(crate) async fn packages(&self) -> Result<Vec<Package>> {
         self.read(|r| r.packages.query()?.collect()).await
     }
 
     /// Every version of a project which is installed.
-    pub async fn versions(&self, name: &str) -> Result<Vec<Package>> {
+    pub(crate) async fn versions(&self, name: &str) -> Result<Vec<Package>> {
         let mut packages = self.packages().await?;
         packages.retain(|p| p.name == name);
         Ok(packages)
     }
 
     /// What was unpacked for a package.
-    pub async fn files(&self, id: i64) -> Result<Vec<FileRow>> {
+    pub(crate) async fn files(&self, id: i64) -> Result<Vec<FileRow>> {
         self.read(move |r| r.files.bind((id,))?.collect()).await
     }
 
     /// What a package exposes.
-    pub async fn links(&self, id: i64) -> Result<Vec<Placed>> {
+    pub(crate) async fn links(&self, id: i64) -> Result<Vec<Placed>> {
         let rows = self
             .read(move |r| r.links.bind((id,))?.collect::<Result<Vec<_>, _>>())
             .await?;
@@ -283,13 +315,14 @@ impl Db {
     }
 
     /// The name and version of the package which exposes something at `path`.
-    pub async fn owner(&self, path: String) -> Result<Option<(String, String)>> {
+    pub(crate) async fn owner(&self, path: String) -> Result<Option<(String, String)>> {
         self.read(move |r| r.owner.bind((path,))?.next().transpose())
             .await
     }
 
-    /// Add a package, replacing the same version of it.
-    pub async fn insert_package(&self, package: NewPackage) -> Result<i64> {
+    /// Add a package which exposes what it does at the given paths, replacing
+    /// the same version of it, and make it the active one of its project.
+    pub(crate) async fn install(&self, package: NewPackage, placed: Vec<PlacedAt>) -> Result<i64> {
         self.write(move |w| {
             let p = &package;
 
@@ -327,6 +360,8 @@ impl Db {
 
             w.insert_installation
                 .execute((&p.name, &p.version, &p.url))?;
+
+            w.activate(&p.name, id, &placed)?;
             Ok(id)
         })
         .await
@@ -334,46 +369,34 @@ impl Db {
 
     /// Make a version the active one of its project, which exposes what it
     /// does at the given paths.
-    pub async fn activate(
+    pub(crate) async fn activate(
         &self,
         name: String,
         id: i64,
-        placed: Vec<(Link, String, Option<Checksum>)>,
+        placed: Vec<PlacedAt>,
     ) -> Result<()> {
-        self.write(move |w| {
-            w.unplace.execute((&name,))?;
-            w.deactivate.execute((&name,))?;
-            w.activate.execute((id,))?;
-
-            for (link, path, checksum) in &placed {
-                w.place
-                    .execute((path, checksum, id, link.area.as_str(), link.dest.as_str()))?;
-            }
-
-            Ok(())
-        })
-        .await
+        self.write(move |w| w.activate(&name, id, &placed)).await
     }
 
     /// Forget about a package.
-    pub async fn delete_package(&self, name: String, version: String) -> Result<()> {
+    pub(crate) async fn delete_package(&self, name: String, version: String) -> Result<()> {
         self.write(move |w| w.delete_package.execute((name, version)).map(|_| ()))
             .await
     }
 
     /// Look up an archive in the cache.
-    pub async fn archive(&self, url: String) -> Result<Option<ArchiveRow>> {
+    pub(crate) async fn archive(&self, url: String) -> Result<Option<ArchiveRow>> {
         self.read(move |r| r.archive.bind((url,))?.next().transpose())
             .await
     }
 
     /// Every archive in the cache.
-    pub async fn archives(&self) -> Result<Vec<ArchiveRow>> {
+    pub(crate) async fn archives(&self) -> Result<Vec<ArchiveRow>> {
         self.read(|r| r.archives.query()?.collect()).await
     }
 
     /// Add an archive to the cache, replacing any from the same URL.
-    pub async fn put_archive(&self, archive: ArchiveRow) -> Result<()> {
+    pub(crate) async fn put_archive(&self, archive: ArchiveRow) -> Result<()> {
         self.write(move |w| {
             let a = &archive;
             w.put_archive.execute((
@@ -392,7 +415,7 @@ impl Db {
     }
 
     /// Forget about archives.
-    pub async fn delete_archives(&self, urls: Vec<String>) -> Result<()> {
+    pub(crate) async fn delete_archives(&self, urls: Vec<String>) -> Result<()> {
         self.write(move |w| {
             for url in &urls {
                 w.delete_archive.execute((url,))?;
@@ -405,7 +428,7 @@ impl Db {
 
     /// The URLs of archives to keep: those of everything that is installed,
     /// and of the last `keep` installations.
-    pub async fn retained(&self, keep: u32) -> Result<Vec<String>> {
+    pub(crate) async fn retained(&self, keep: u32) -> Result<Vec<String>> {
         let rows = self
             .read(move |r| {
                 r.retained
@@ -466,11 +489,10 @@ mod tests {
 
     #[tokio::test]
     async fn packages() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Db::open(&dir.path().join("x/stuva.db")).await.unwrap();
+        let db = Db::memory().await.unwrap();
 
-        let a1 = db.insert_package(package("a", "1")).await.unwrap();
-        let a2 = db.insert_package(package("a", "2")).await.unwrap();
+        let a1 = db.install(package("a", "1"), vec![]).await.unwrap();
+        let a2 = db.install(package("a", "2"), vec![]).await.unwrap();
         assert_eq!(db.files(a1).await.unwrap(), package("a", "1").files);
 
         let path = || String::from("/bin/a");
@@ -489,7 +511,7 @@ mod tests {
         );
 
         // Replaces the same version, along with everything that belongs to it.
-        let again = db.insert_package(package("a", "2")).await.unwrap();
+        let again = db.install(package("a", "2"), vec![]).await.unwrap();
         assert_eq!(db.versions("a").await.unwrap().len(), 2);
         assert_eq!(db.owner(path()).await.unwrap(), None);
         assert_eq!(db.files(again).await.unwrap().len(), 2);
@@ -503,8 +525,7 @@ mod tests {
 
     #[tokio::test]
     async fn retention() {
-        let dir = tempfile::tempdir().unwrap();
-        let db = Db::open(&dir.path().join("stuva.db")).await.unwrap();
+        let db = Db::memory().await.unwrap();
 
         for name in ["a", "b", "c", "d"] {
             let p = package(name, "1");
@@ -522,7 +543,7 @@ mod tests {
             .await
             .unwrap();
 
-            db.insert_package(p).await.unwrap();
+            db.install(p, vec![]).await.unwrap();
 
             // Leave only `a` installed.
             if name != "a" {

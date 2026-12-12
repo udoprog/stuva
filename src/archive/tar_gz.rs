@@ -1,5 +1,4 @@
 use std::borrow::Cow;
-use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::Path;
 
@@ -8,10 +7,12 @@ use tar::EntryType;
 
 use super::error::{Error, Kind};
 use super::{Entry, EntryKind};
+use crate::fs::Filesystem;
 
 type Result<T> = core::result::Result<T, Error>;
 
 pub(super) fn read(
+    fs: &dyn Filesystem,
     path: &Path,
     reader: &mut dyn FnMut(&mut dyn Entry) -> Result<()>,
 ) -> Result<()> {
@@ -52,7 +53,7 @@ pub(super) fn read(
         }
     }
 
-    let file = File::open(path).map_err(Kind::Open)?;
+    let file = fs.open(path).map_err(Kind::Open)?;
     let mut archive = tar::Archive::new(MultiGzDecoder::new(BufReader::new(file)));
 
     for entry in archive.entries().map_err(Kind::TarRead)? {

@@ -1,57 +1,26 @@
-//! Placeholder for documentation.
-
-#[cfg(not(unix))]
-compile_error!("stuva only supports Linux and macOS");
-
-mod app;
-mod archive;
-mod cache;
-mod cli;
-mod config;
-mod db;
-mod dirs;
-mod expose;
-mod format;
-mod github;
-mod hex;
-mod http;
-mod identify;
-mod logging;
-mod platform;
-mod report;
-mod self_update;
-mod source;
-mod strategy;
-mod tree;
-mod ui;
-mod unpack;
-mod version;
+//! The command line of stuva, all of which is in the library.
 
 use std::process::ExitCode;
 
 use clap::Parser;
-
-use crate::cli::Opts;
-use crate::ui::Ui;
-
-/// The version of releases, which are built with it set.
-const VERSION: &str = match option_env!("STUVA_VERSION") {
-    Some(version) => version,
-    None => env!("CARGO_PKG_VERSION"),
-};
+use stuva::{Opts, System, Ui};
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let opts = Opts::parse();
+    let system = System::current();
     let ui = Ui::new(opts.plain);
 
-    if let Err(error) = logging::init(ui.clone(), opts.verbose) {
-        cli::write_error(&error);
-        return ExitCode::FAILURE;
-    }
-
-    let result = tokio::select! {
-        result = cli::run(opts, &ui) => result,
+    let ok = tokio::select! {
+        ok = async {
+            match stuva::log_globally(&opts, &system, &ui) {
+                Ok(()) => stuva::run(opts, &system, &ui).await,
+                Err(error) => {
+                    ui.error(&error);
+                    false
+                }
+            }
+        } => ok,
         _ = tokio::signal::ctrl_c() => {
             ui.close();
             // Work which blocks can't be stopped, so there is no waiting for
@@ -60,14 +29,9 @@ async fn main() -> ExitCode {
         }
     };
 
-    ui.close();
-
-    match result {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::FAILURE,
-        Err(error) => {
-            cli::write_error(&error);
-            ExitCode::FAILURE
-        }
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
     }
 }

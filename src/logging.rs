@@ -3,13 +3,16 @@
 
 use core::fmt::{self, Write};
 
+use anyhow::Result;
 use tracing::field::{Field, Visit};
-use tracing::{Event, Level, Subscriber};
+use tracing::{Dispatch, Event, Level, Subscriber};
 use tracing_log::NormalizeEvent;
 use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
 
+use crate::cli::Opts;
+use crate::system::System;
 use crate::ui::{Line, Tone, Ui};
 
 /// What is logged unless `RUST_LOG` is set, by how many times `-v` is given.
@@ -20,15 +23,26 @@ const FILTERS: &[&str] = &[
     "trace",
 ];
 
-/// Start capturing what is logged, including by crates which use `log` rather
-/// than `tracing`.
-pub fn init(ui: Ui, verbose: u8) -> anyhow::Result<()> {
-    let filter = match EnvFilter::try_from_default_env() {
-        Ok(filter) => filter,
+/// Start capturing everything that is logged by this process, including by
+/// crates which use `log` rather than `tracing`.
+pub fn log_globally(opts: &Opts, system: &System, ui: &Ui) -> Result<()> {
+    Ok(subscriber(opts, system, ui)?.try_init()?)
+}
+
+/// A subscriber which shows what is logged in `ui`, for capturing only what is
+/// logged by a single run.
+pub fn subscriber(opts: &Opts, system: &System, ui: &Ui) -> Result<Dispatch> {
+    let custom = system
+        .env
+        .var("RUST_LOG")
+        .and_then(|filter| EnvFilter::try_new(filter.to_str()?).ok());
+
+    let filter = match custom {
+        Some(filter) => filter,
         // Either unset or invalid.
-        Err(..) => {
+        None => {
             let filter = FILTERS
-                .get(usize::from(verbose))
+                .get(usize::from(opts.verbose))
                 .or(FILTERS.last())
                 .copied()
                 .unwrap_or_default();
@@ -36,11 +50,8 @@ pub fn init(ui: Ui, verbose: u8) -> anyhow::Result<()> {
         }
     };
 
-    tracing_subscriber::registry()
-        .with(UiLayer { ui }.with_filter(filter))
-        .try_init()?;
-
-    Ok(())
+    let layer = UiLayer { ui: ui.clone() }.with_filter(filter);
+    Ok(Dispatch::new(tracing_subscriber::registry().with(layer)))
 }
 
 struct UiLayer {

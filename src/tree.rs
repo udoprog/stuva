@@ -9,6 +9,7 @@ use relative_path::{RelativePath, RelativePathBuf};
 
 use crate::archive::{Archive, EntryKind};
 use crate::format::{Format, HEAD};
+use crate::fs::Filesystem;
 
 /// Directories which mean something to a strategy, so an archive with nothing
 /// but one of these at its root is not wrapped in a directory.
@@ -52,12 +53,17 @@ pub struct Tree {
 
 impl Tree {
     /// Read the structure of an archive.
-    pub fn scan(archive: Archive, path: &Path, progress: &dyn Fn(u64)) -> Result<Self> {
+    pub fn scan(
+        fs: &dyn Filesystem,
+        archive: Archive,
+        path: &Path,
+        progress: &dyn Fn(u64),
+    ) -> Result<Self> {
         let mut tree = Self::default();
         let mut index = 0;
         let mut head = Vec::new();
 
-        archive.read(path, &mut |entry| {
+        archive.read(fs, path, &mut |entry| {
             let at = index;
             index += 1;
 

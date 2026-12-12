@@ -239,7 +239,10 @@ pub mod tests {
         let exe = std::env::current_exe().unwrap();
         let head = std::fs::read(exe).unwrap();
         let format = Format::detect("stuva", &head[..super::HEAD]);
-        assert!(format.runs_on(&Host::current()), "{format:?}");
+        assert!(
+            format.runs_on(&Host::current(&crate::fs::RealFs)),
+            "{format:?}"
+        );
     }
 
     #[test]

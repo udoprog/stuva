@@ -6,10 +6,12 @@ use anyhow::{Result, bail};
 use clap::{ArgAction, Args, Parser, Subcommand};
 
 use crate::app::{self, App, Options};
+use crate::blocking::run_blocking;
 use crate::config::Config;
 use crate::db::Package;
-use crate::dirs::{Dirs, Env};
+use crate::dirs::Dirs;
 use crate::source::Source;
+use crate::system::System;
 use crate::ui::{self, Ui, sanitize};
 
 /// Install prebuilt release archives into your home directory, and keep track
@@ -157,18 +159,18 @@ impl IdentityArgs {
 
 /// Run a command. What it returns is whether everything went well, with
 /// anything that did not having been written.
-pub async fn run(opts: Opts, ui: &Ui) -> Result<bool> {
-    let env = Env::current();
-    let config = Config::load(&env.config_file()?)?;
-    let dirs = Dirs::new(&env, &config)?;
+pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
+    let (fs, env) = (&*system.fs, &system.env);
+    let config = Config::load(fs, &env.config_file()?)?;
+    let dirs = Dirs::new(env, &config)?;
 
     if let Command::SelfUpdate { force } = opts.command {
         let ui = ui.clone();
-        tokio::task::spawn_blocking(move || crate::self_update::run(&ui, &dirs, force)).await??;
+        run_blocking(move || crate::self_update::run(&ui, &dirs, force)).await?;
         return Ok(true);
     }
 
-    let app = Arc::new(App::new(config, dirs, ui.clone()).await?);
+    let app = Arc::new(App::new(config, dirs, ui.clone(), system).await?);
 
     match opts.command {
         Command::Install {
@@ -185,7 +187,7 @@ pub async fn run(opts: Opts, ui: &Ui) -> Result<bool> {
             let sources = sources
                 .into_iter()
                 .map(|text| {
-                    let source = Source::parse(&text)?;
+                    let source = Source::parse(&text, fs, env)?;
                     Ok((text, source))
                 })
                 .collect::<Result<Vec<_>>>()?;
@@ -195,19 +197,22 @@ pub async fn run(opts: Opts, ui: &Ui) -> Result<bool> {
             let any = results.iter().any(Result::is_ok);
             let ok = finish(ui, results);
 
-            if any {
-                warn_path(&app);
+            if any && !app.dirs.bin_in_path(env, fs) {
+                tracing::warn!(
+                    "{} is not in your PATH, so what is installed can't be run by its name",
+                    app.dirs.bin.display()
+                );
             }
 
             Ok(ok)
         }
         Command::Inspect { source, identity } => {
             let options = identity.options(false)?;
-            let parsed = Source::parse(&source)?;
+            let parsed = Source::parse(&source, fs, env)?;
             let _lock = app.lock().await?;
             let text = app.inspect(&source, parsed, &options).await?;
             ui.close();
-            print(&text);
+            ui.print(&text);
             Ok(true)
         }
         Command::List => {
@@ -224,7 +229,7 @@ pub async fn run(opts: Opts, ui: &Ui) -> Result<bool> {
                 [active.to_owned(), p.name.clone(), p.version.clone(), source]
             });
 
-            print(&table(rows.collect()));
+            ui.print(&table(rows.collect()));
             Ok(true)
         }
         Command::Use { package, force } => {
@@ -291,7 +296,7 @@ pub async fn run(opts: Opts, ui: &Ui) -> Result<bool> {
                 ok &= clean;
             }
 
-            print(&out);
+            ui.print(&out);
             Ok(finish(ui, errors) && ok)
         }
         Command::Outdated { packages, pre } => {
@@ -308,7 +313,7 @@ pub async fn run(opts: Opts, ui: &Ui) -> Result<bool> {
                 ]
             });
 
-            print(&table(rows.collect()));
+            ui.print(&table(rows.collect()));
             Ok(finish(ui, errors))
         }
         Command::Update { packages, pre } => {
@@ -338,7 +343,7 @@ pub async fn run(opts: Opts, ui: &Ui) -> Result<bool> {
                     ]
                 });
 
-                print(&table(rows.collect()));
+                ui.print(&table(rows.collect()));
                 Ok(true)
             }
             CacheCommand::Clear => {
@@ -393,37 +398,11 @@ fn finish(ui: &Ui, results: Vec<Result<()>>) -> bool {
     let mut ok = true;
 
     for error in results.into_iter().filter_map(Result::err) {
-        write_error(&error);
+        ui.error(&error);
         ok = false;
     }
 
     ok
-}
-
-/// Write an error, which can be several lines long.
-pub fn write_error(error: &anyhow::Error) {
-    let text = format!("{error:#}");
-    eprintln!("error: {}", sanitize_lines(&text));
-}
-
-fn sanitize_lines(text: &str) -> String {
-    text.lines().map(sanitize).collect::<Vec<_>>().join("\n")
-}
-
-/// Write to standard output, where there might not be anyone left to read it.
-fn print(text: &str) {
-    use std::io::Write;
-    _ = std::io::stdout().lock().write_all(text.as_bytes());
-}
-
-/// Tell if what is installed can't be run by its name.
-fn warn_path(app: &App) {
-    if !app.dirs.bin_in_path() {
-        tracing::warn!(
-            "{} is not in your PATH, so what is installed can't be run by its name",
-            app.dirs.bin.display()
-        );
-    }
 }
 
 /// Align columns of text.
