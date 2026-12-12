@@ -4,6 +4,8 @@ use std::io::{Cursor, Write};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use lzma_rust2::{XzOptions, XzWriter};
+use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use zip::write::SimpleFileOptions;
 
 pub enum Item<'a> {
@@ -51,7 +53,23 @@ pub fn program(text: &str) -> Vec<u8> {
 }
 
 pub fn tar_gz(items: &[Item<'_>]) -> Vec<u8> {
-    let mut builder = tar::Builder::new(GzEncoder::new(Vec::new(), Compression::fast()));
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(&tar(items)).unwrap();
+    encoder.finish().unwrap()
+}
+
+pub fn tar_xz(items: &[Item<'_>]) -> Vec<u8> {
+    let mut encoder = XzWriter::new(Vec::new(), XzOptions::with_preset(1)).unwrap();
+    encoder.write_all(&tar(items)).unwrap();
+    encoder.finish().unwrap()
+}
+
+pub fn tar_zst(items: &[Item<'_>]) -> Vec<u8> {
+    compress_to_vec(tar(items).as_slice(), CompressionLevel::Fastest)
+}
+
+fn tar(items: &[Item<'_>]) -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
 
     for item in items {
         let mut header = tar::Header::new_gnu();
@@ -83,7 +101,7 @@ pub fn tar_gz(items: &[Item<'_>]) -> Vec<u8> {
         builder.append_data(&mut header, name, data).unwrap();
     }
 
-    builder.into_inner().unwrap().finish().unwrap()
+    builder.into_inner().unwrap()
 }
 
 pub fn zip(items: &[Item<'_>]) -> Vec<u8> {

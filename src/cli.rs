@@ -36,8 +36,8 @@ pub struct Opts {
 enum Command {
     /// Install archives, or the latest releases of projects.
     ///
-    /// Each source is the URL or path of a .tar.gz or .zip archive, or a GitHub
-    /// repository: <owner>/<repo>[@<tag>].
+    /// Each source is the URL or path of a .tar.gz, .zip, .tar.xz or .tar.zst
+    /// archive, or a GitHub repository: <owner>/<repo>[@<tag>].
     #[command(visible_alias = "add")]
     Install {
         /// What to install.

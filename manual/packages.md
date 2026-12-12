@@ -20,8 +20,8 @@ stuva install https://example.com/tool-1.0-linux-x86_64.tar.gz
 stuva install ./tool-1.0.zip
 ```
 
-Archives can be `.tar.gz` or `.zip`. What they are is determined from what is
-in them rather than what they are called.
+Archives can be `.tar.gz`, `.zip`, `.tar.xz` or `.tar.zst`. What they are is
+determined from what is in them rather than what they are called.
 
 For releases, stuva picks the file that is for your platform. If there are
 several which could be, it lists them and lets you tell which one with
@@ -30,6 +30,9 @@ several which could be, it lists them and lets you tell which one with
 ```sh
 stuva install owner/repo --asset static
 ```
+
+If the same file is there in several formats, the first of `.tar.gz`, `.zip`,
+`.tar.xz` and `.tar.zst` is used.
 
 Updates stay with the same variant. Where GitHub provides a checksum of the
 file, what was downloaded has to match it.

@@ -182,18 +182,31 @@ pub fn pick<'a>(release: &'a Release, host: &Host, pick: Pick<'_>) -> Result<&'a
         return Ok(asset);
     }
 
-    let mut candidates = release
+    let (common, other): (Vec<_>, Vec<_>) = release
         .assets
         .iter()
         .filter(|asset| pick.filter.is_none_or(|filter| asset.name.contains(filter)))
         .filter_map(|asset| Some((score(&asset.name, host)?, asset)))
-        .collect::<Vec<_>>();
+        .partition(|(score, _)| score.common);
 
-    candidates.sort_by_key(|(score, _)| *score);
+    let named = |candidates: &[(Score, &Asset)]| {
+        let best = candidates.iter().min_by_key(|(score, _)| score.distance);
+        best.map(|(score, _)| score.named)
+    };
+
+    // A .tar.gz or .zip is used over the other formats even if one of those is
+    // a closer match. The exception is one that does not say what it is for,
+    // since that tends to be the source code.
+    let mut candidates = match (named(&common), named(&other)) {
+        (None, _) | (Some(false), Some(true)) => other,
+        _ => common,
+    };
+
+    candidates.sort_by_key(|(score, _)| score.distance);
 
     match candidates.as_slice() {
         [] => bail!(
-            "none of the files in {} are a .tar.gz or .zip for {host}{}{}",
+            "none of the files in {} are a .tar.gz, .zip, .tar.xz or .tar.zst for {host}{}{}",
             release.tag_name,
             match pick.filter {
                 Some(filter) => format!(" with {filter:?} in its name"),
@@ -202,14 +215,14 @@ pub fn pick<'a>(release: &'a Release, host: &Host, pick: Pick<'_>) -> Result<&'a
             list(release.assets.iter().map(|asset| asset.name.as_str()))
         ),
         [(_, asset)] => Ok(asset),
-        [(first, asset), (second, _), ..] if first < second => Ok(asset),
+        [(first, asset), (second, _), ..] if first.distance < second.distance => Ok(asset),
         [(first, _), ..] => bail!(
             "several files in {} could be the one for {host}, use --asset to tell which one{}",
             release.tag_name,
             list(
                 candidates
                     .iter()
-                    .take_while(|(score, _)| score == first)
+                    .take_while(|(score, _)| score.distance == first.distance)
                     .map(|(_, asset)| asset.name.as_str())
             )
         ),
@@ -224,8 +237,17 @@ fn list<'a>(names: impl Iterator<Item = &'a str>) -> String {
     })
 }
 
-/// How far from ideal an asset is, or `None` if it can't be used at all.
-fn score(name: &str, host: &Host) -> Option<(usize, u8, u8)> {
+struct Score {
+    /// How far from ideal the asset is.
+    distance: (usize, u8, u8),
+    /// Whether the name says which operating system it is for.
+    named: bool,
+    /// Whether it is in one of the formats that nearly every project uses.
+    common: bool,
+}
+
+/// Score an asset by its name, or `None` if it can't be used at all.
+fn score(name: &str, host: &Host) -> Option<Score> {
     let (stem, archive) = Archive::split_name(name)?;
     let parsed = identify::parse(stem);
     let platform = parsed.platform;
@@ -255,12 +277,18 @@ fn score(name: &str, host: &Host) -> Option<(usize, u8, u8)> {
         (Some(Libc::Gnu), _) => 3,
     };
 
-    let archive = match archive {
-        Archive::TarGz => 0,
-        Archive::Zip => 1,
+    let (common, format) = match archive {
+        Archive::TarGz => (true, 0),
+        Archive::Zip => (true, 1),
+        Archive::TarXz => (false, 2),
+        Archive::TarZst => (false, 3),
     };
 
-    Some((unknown, libc, archive))
+    Some(Score {
+        distance: (unknown, libc, format),
+        named: platform.os.is_some(),
+        common,
+    })
 }
 
 /// Find releases which are newer than the version that is installed, with the
@@ -385,6 +413,54 @@ mod tests {
                 Ok(expected)
             );
         }
+    }
+
+    #[test]
+    fn picks_among_formats() {
+        for (assets, expected) in [
+            (
+                &["a-linux.tar.zst", "a-linux.tar.xz", "a-linux.zip"][..],
+                "a-linux.zip",
+            ),
+            (&["a-linux.tar.zst", "a-linux.tar.xz"], "a-linux.tar.xz"),
+            (&["a-linux-musl.tar.xz", "a-linux.tzst"], "a-linux.tzst"),
+            // Closer matches in the other formats.
+            (
+                &["a-linux-x64-musl.tar.gz", "a-linux-x64-gnu.tar.xz"],
+                "a-linux-x64-musl.tar.gz",
+            ),
+            (
+                &["a-linux-x64-baseline.zip", "a-linux-x64.tar.zst"],
+                "a-linux-x64-baseline.zip",
+            ),
+            (&["a-linux.tar.gz", "a-linux-x64.txz"], "a-linux.tar.gz"),
+            // Only useful in one of the other formats.
+            (
+                &["a-windows.zip", "a-macos.tar.gz", "a-linux.tar.xz"],
+                "a-linux.tar.xz",
+            ),
+            (
+                &["a-1.0.tar.gz", "a-1.0-linux.tar.xz"],
+                "a-1.0-linux.tar.xz",
+            ),
+            (&["a-1.0.tar.gz", "a-1.0.tar.xz"], "a-1.0.tar.gz"),
+        ] {
+            assert_eq!(
+                picked(&HOST, "v1.0", assets, Pick::default()).as_deref(),
+                Ok(expected)
+            );
+        }
+
+        // What was used before is stayed with, whatever the format.
+        let previous = Pick {
+            previous: Some(("a-0.9-linux.tar.xz", "0.9")),
+            ..Pick::default()
+        };
+        let assets = ["a-1.0-linux.tar.gz", "a-1.0-linux.tar.xz"];
+        assert_eq!(
+            picked(&HOST, "v1.0", &assets, previous).as_deref(),
+            Ok("a-1.0-linux.tar.xz")
+        );
     }
 
     #[test]

@@ -13,11 +13,16 @@ use stuva::fs::{Filesystem, MemoryFs};
 use stuva::{Db, Opts, System, Ui};
 use tracing::instrument::WithSubscriber;
 
-use crate::fixtures::{Item, program, tar_gz, target, zip};
+use crate::fixtures::{Item, program, tar_gz, tar_xz, tar_zst, target, zip};
 use crate::server::{Asset, Server};
 
 /// Where everything is.
 const ROOT: &str = "/root";
+
+type Pack = fn(&[Item<'_>]) -> Vec<u8>;
+
+/// The formats which are a compressed tar archive.
+const TARS: &[(&str, Pack)] = &[("tar.gz", tar_gz), ("tar.xz", tar_xz), ("tar.zst", tar_zst)];
 
 struct Env {
     fs: MemoryFs,
@@ -443,8 +448,80 @@ async fn rejects_wrong_digests() {
 }
 
 #[tokio::test]
+async fn installs_every_format() {
+    for &(ext, pack) in TARS.iter().chain(&[("zip", zip as Pack)]) {
+        let env = Env::new().await;
+
+        let archive = pack(&[
+            Item::Program("tool-1.0/bin/tool", program("1")),
+            Item::File("tool-1.0/share/data", &[7; 300_000]),
+            Item::Link("tool-1.0/bin/alias", "tool"),
+        ]);
+
+        let file = format!("tool-1.0-{}.{ext}", target());
+        let assets = vec![Asset::new(&file, archive)];
+        env.server.release("owner/tool", "v1.0", assets);
+
+        let output = env.ok(&["inspect", "owner/tool"]).await;
+        assert!(output.stdout.contains(&file), "{output:#?}");
+        assert!(output.stdout.contains("prefix"), "{output:#?}");
+
+        env.ok(&["install", "owner/tool"]).await;
+        assert_eq!(env.read(env.path("bin/tool")), program("1"));
+        assert_eq!(env.read(env.package("tool/1.0/share/data")), [7; 300_000]);
+        env.ok(&["verify"]).await;
+
+        env.put(env.package("tool/1.0/share/data"), "changed");
+        env.fails(&["verify"], "").await;
+    }
+}
+
+#[tokio::test]
+async fn damaged_archives_leave_nothing_behind() {
+    // Does not compress, so that the damage is in the contents.
+    let mut state = 1u32;
+    let noise = std::iter::repeat_with(|| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 24) as u8
+    })
+    .take(200_000)
+    .collect::<Vec<_>>();
+
+    for &(ext, pack) in TARS.iter().filter(|(ext, _)| *ext != "tar.gz") {
+        let env = Env::new().await;
+
+        let archive = pack(&[
+            Item::Program("tool", program("1")),
+            Item::File("noise", &noise),
+        ]);
+
+        let path = env.path(&format!("tool-1.0.{ext}"));
+        let expected = format!("failed to read {ext} archive");
+
+        // The last of these is past the end of the tar archive.
+        for end in [20, 1000, archive.len() / 2, archive.len() - 1] {
+            env.put(&path, &archive[..end]);
+            env.fails(&["install", path.to_str().unwrap()], "").await;
+        }
+
+        let mut damaged = archive.clone();
+        damaged[archive.len() / 2] ^= 0x10;
+        env.put(&path, damaged);
+        let args = ["install", path.to_str().unwrap()];
+        env.fails(&args, &expected).await;
+
+        assert!(env.bin().is_empty());
+        assert_eq!(env.fs.list(env.package("")), [] as [PathBuf; 0]);
+
+        env.put(&path, &archive);
+        env.ok(&args).await;
+    }
+}
+
+#[tokio::test]
 async fn rejects_unsafe_archives() {
     let env = Env::new().await;
+
     for (name, items) in [
         ("parent", vec![Item::Raw("../../../../../outside", b"x")]),
         ("absolute", vec![Item::Raw("/outside", b"x")]),
@@ -460,13 +537,15 @@ async fn rejects_unsafe_archives() {
         ];
         all.extend(items);
 
-        let path = env.path(&format!("{name}-1.0.tar.gz"));
-        env.put(&path, tar_gz(&all));
-        env.fails(
-            &["install", path.to_str().unwrap()],
-            "entries which can't be unpacked",
-        )
-        .await;
+        for (ext, pack) in TARS {
+            let path = env.path(&format!("{name}-1.0.{ext}"));
+            env.put(&path, pack(&all));
+            env.fails(
+                &["install", path.to_str().unwrap()],
+                "entries which can't be unpacked",
+            )
+            .await;
+        }
     }
 
     let outside = |path: &PathBuf| path.ends_with("outside");

@@ -104,6 +104,9 @@ Archives with entries that lead outside of where they are unpacked are never
 installed. That goes for absolute paths, `..`, links to somewhere else, and
 things unpacked through links.
 
+A `.tar.xz` or `.tar.zst` which needs a window of more than 128 MiB to be
+decompressed is also refused. `xz -9` and `zstd --long=27` stay within that.
+
 ## If something goes wrong
 
 An installation is recorded once everything is in place. If it fails before

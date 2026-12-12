@@ -121,8 +121,8 @@ pub fn Home() -> Html {
                 <Stack gap={Gap::Loose}>
                     <h1 class={class::HERO_TITLE}>{ "Install release archives into your home directory" }</h1>
                     <p class={class::LEAD}>
-                        { "Many projects publish a .tar.gz or .zip with everything they need in it. \
-                           stuva unpacks those, makes what is in them available, and updates them when \
+                        { "Many projects publish a .tar.gz, .zip, .tar.xz or .tar.zst with everything they need \
+                           in it. stuva unpacks those, makes what is in them available, and updates them when \
                            there is a new release. It does not need root, and the name is Swedish for \
                            \"to stow\"." }
                     </p>

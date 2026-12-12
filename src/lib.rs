@@ -6,10 +6,10 @@
 //! Install prebuilt release archives into your home directory, and keep track of
 //! them.
 //!
-//! Many projects publish a `.tar.gz` or `.zip` with everything they need in it,
-//! and leave it up to you to unpack it somewhere, add it to your `PATH`, and
-//! remember to do it again for the next release. **stuva** does that for you.
-//! The name is Swedish for *to stow*.
+//! Many projects publish a `.tar.gz`, `.zip`, `.tar.xz` or `.tar.zst` with
+//! everything they need in it, and leave it up to you to unpack it somewhere,
+//! add it to your `PATH`, and remember to do it again for the next release.
+//! **stuva** does that for you. The name is Swedish for *to stow*.
 //!
 //! ```text
 //! > stuva install BurntSushi/ripgrep@14.1.0 sharkdp/fd
