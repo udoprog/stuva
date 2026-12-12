@@ -33,6 +33,7 @@ pub async fn describe(app: &App, packages: &[Package]) -> Result<String> {
         // What is in the menu goes by the version in use, even if it is not one
         // of those which are being described.
         let mut in_menu = false;
+        let mut uses_wine = false;
 
         for package in app.db.versions(name).await? {
             let links = app.db.links(package.id).await?;
@@ -41,6 +42,8 @@ pub async fn describe(app: &App, packages: &[Package]) -> Result<String> {
                 placed.path.is_some()
                     && matches!(placed.link.kind, LinkKind::Desktop | LinkKind::Launcher)
             });
+
+            uses_wine |= links.iter().any(|l| l.link.kind == LinkKind::Wine);
 
             if packages.iter().any(|p| p.id == package.id) {
                 versions.push((package, links));
@@ -63,6 +66,27 @@ pub async fn describe(app: &App, packages: &[Package]) -> Result<String> {
         writeln!(out, "{}", sanitize(name))?;
         field(&mut out, "  ", "platform", &platform)?;
         field(&mut out, "  ", "menu", menu)?;
+
+        let (prefix, [wine, proton]) = app.prefix(name).await?;
+
+        // These stay for as long as anything is installed, even if it has
+        // something for this platform by now.
+        if uses_wine || wine || proton {
+            writeln!(out, "  prefixes")?;
+
+            for (what, path, there) in [
+                ("wine", &prefix.wine, wine),
+                ("proton", &prefix.proton, proton),
+            ] {
+                let state = if there { "" } else { " (not used yet)" };
+                field(
+                    &mut out,
+                    "    ",
+                    what,
+                    &format!("{}{state}", path.display()),
+                )?;
+            }
+        }
 
         for (package, links) in &versions {
             version(&mut out, app, package, links)?;

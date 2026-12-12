@@ -3,6 +3,7 @@
 
 mod fixtures;
 mod info;
+mod prefixes;
 mod server;
 mod windows;
 

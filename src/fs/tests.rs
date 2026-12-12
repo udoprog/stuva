@@ -95,7 +95,15 @@ macro_rules! tests {
     };
 }
 
-tests!(files, directories, links, renaming, removing, locking);
+tests!(
+    files,
+    directories,
+    links,
+    renaming,
+    removing,
+    removing_links,
+    locking
+);
 
 fn files(env: Env) {
     assert_eq!(env.read("a"), Err(NotFound));
@@ -247,6 +255,42 @@ fn removing(env: Env) {
 
     env.fs.remove_dir_all(&dir).unwrap();
     assert_eq!(env.list("").unwrap(), ["a.txt"]);
+}
+
+/// Like those that Wine has in its prefixes, which lead to the entire system.
+fn removing_links(env: Env) {
+    let root = env.root.to_str().unwrap().to_owned();
+
+    env.mkdir("outside/dir").unwrap();
+    env.write("outside/dir/file", "kept");
+    env.mkdir("prefix/dosdevices").unwrap();
+    env.mkdir("prefix/drive_c/users").unwrap();
+    env.write("prefix/drive_c/file", "");
+    env.symlink("../drive_c", "prefix/dosdevices/c:");
+    env.symlink(&root, "prefix/dosdevices/z:");
+    env.symlink("/", "prefix/dosdevices/y:");
+    env.symlink("../../../outside/dir", "prefix/drive_c/users/Documents");
+    env.symlink(
+        &format!("{root}/outside/dir/file"),
+        "prefix/drive_c/users/file",
+    );
+    env.symlink("missing", "prefix/drive_c/users/dangling");
+    env.symlink("loop", "prefix/drive_c/users/loop");
+
+    env.fs.remove_dir_all(&env.path("prefix")).unwrap();
+    assert_eq!(env.list("").unwrap(), ["outside"]);
+    assert_eq!(env.read("outside/dir/file").as_deref(), Ok("kept"));
+
+    // Nor is it followed if it is the directory itself.
+    for target in ["outside", "missing"] {
+        env.symlink(target, "link");
+        env.fs.remove_dir_all(&env.path("link")).unwrap();
+        assert_eq!(env.list("").unwrap(), ["outside"]);
+    }
+
+    env.symlink("outside", "link");
+    env.fs.remove_file(&env.path("link")).unwrap();
+    assert_eq!(env.read("outside/dir/file").as_deref(), Ok("kept"));
 }
 
 fn locking(env: Env) {

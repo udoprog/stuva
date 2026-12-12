@@ -1,3 +1,6 @@
+# Any WINEPREFIX or STEAM_COMPAT_DATA_PATH which already is set is for something
+# else, so only STUVA_PREFIX changes which prefix is used.
+
 # What to run it with is found out every time, since it might be updated or
 # moved. STUVA_WINE is `wine`, `proton`, or the path of either.
 wine=${STUVA_WINE:-}
@@ -8,7 +11,11 @@ fi
 
 case "${wine:-proton}" in
 proton | */proton) ;;
-*) exec "$wine" "$program" "$@" ;;
+*)
+    export WINEPREFIX="${STUVA_PREFIX:-$wine_prefix}"
+    mkdir -p "$WINEPREFIX" || exit
+    exec "$wine" "$program" "$@"
+    ;;
 esac
 
 data=${XDG_DATA_HOME:-$HOME/.local/share}
@@ -60,7 +67,7 @@ fi
 
 # Proton does not run without these, which Steam otherwise sets.
 export STEAM_COMPAT_CLIENT_INSTALL_PATH="${STEAM_COMPAT_CLIENT_INSTALL_PATH:-$steam}"
-export STEAM_COMPAT_DATA_PATH="${STEAM_COMPAT_DATA_PATH:-$data/stuva/proton}"
+export STEAM_COMPAT_DATA_PATH="${STUVA_PREFIX:-$proton_prefix}"
 mkdir -p "$STEAM_COMPAT_DATA_PATH" || exit
 
 if [ "$graphical" = yes ]; then

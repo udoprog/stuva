@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 
 use crate::db::{Checksum, Placed};
-use crate::dirs::Dirs;
+use crate::dirs::{Dirs, Prefix};
 use crate::exe;
 use crate::format::{HEAD, is_graphical};
 use crate::fs::{Filesystem, Kind, optional};
@@ -18,7 +18,8 @@ use crate::unpack::checksum;
 /// Starts the line in generated files which tells which package they are for.
 const MARKER: &str = "# stuva-package: ";
 
-/// Runs `$program` through Wine or Proton, depending on if it is `$graphical`.
+/// Runs `$program` through Wine or Proton, depending on if it is `$graphical`,
+/// with `$wine_prefix` or `$proton_prefix`.
 const WINE: &str = include_str!("expose/wine.sh");
 
 /// Something which is ready to be put in place.
@@ -97,7 +98,8 @@ pub fn prepare(
                     .with_context(|| format!("reading {}", path.display()))?;
 
                 Content::File {
-                    data: wine(name, &source, is_graphical(&head))?.into_bytes(),
+                    data: wine(name, &source, is_graphical(&head), &dirs.prefix(name))?
+                        .into_bytes(),
                     executable: true,
                 }
             }
@@ -291,12 +293,14 @@ fn wrapper(name: &str, path: &Path) -> Result<String> {
 }
 
 /// A script which runs the program for Windows at `path` through Wine.
-fn wine(name: &str, path: &Path, graphical: bool) -> Result<String> {
+fn wine(name: &str, path: &Path, graphical: bool, prefix: &Prefix) -> Result<String> {
     let path = quote_path(path)?;
+    let wine = quote_path(&prefix.wine)?;
+    let proton = quote_path(&prefix.proton)?;
     let graphical = if graphical { "yes" } else { "no" };
 
     Ok(format!(
-        "{}program={path}\ngraphical={graphical}\n\n{WINE}",
+        "{}program={path}\ngraphical={graphical}\nwine_prefix={wine}\nproton_prefix={proton}\n\n{WINE}",
         script(name)
     ))
 }
@@ -466,6 +470,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{desktop, launcher, quote_exec, wrapper};
+    use crate::dirs::Prefix;
 
     /// Write a script which tells how it was run.
     fn fake(path: &Path, text: &str) {
@@ -533,9 +538,23 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             self.dir.path().join(path)
         }
 
+        fn prefix(&self) -> Prefix {
+            let dir = self.path("it's a prefix");
+
+            Prefix {
+                wine: dir.join("wine"),
+                proton: dir.join("proton"),
+                dir,
+            }
+        }
+
         fn run(&self, graphical: bool, wine: Option<&str>) -> String {
+            self.run_with(graphical, wine, None)
+        }
+
+        fn run_with(&self, graphical: bool, wine: Option<&str>, prefix: Option<&Path>) -> String {
             let system = self.path("system");
-            let script = super::wine("a", Path::new("/o'a b/x.exe"), graphical)
+            let script = super::wine("a", Path::new("/o'a b/x.exe"), graphical, &self.prefix())
                 .unwrap()
                 .replace("/usr/share/steam", system.to_str().unwrap());
             let path = self.path("script");
@@ -548,7 +567,14 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
                 .args(["1 2", "3"])
                 .env_clear()
                 .env("HOME", self.path("home"))
-                .env("PATH", self.path("bin"));
+                .env("PATH", self.path("bin"))
+                // Those of something else.
+                .env("WINEPREFIX", self.path("other"))
+                .env("STEAM_COMPAT_DATA_PATH", self.path("other"));
+
+            if let Some(prefix) = prefix {
+                command.env("STUVA_PREFIX", prefix);
+            }
 
             if let Some(wine) = wine {
                 command.env("STUVA_WINE", wine);
@@ -572,7 +598,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
         fake(&scripts.path("bin/proton"), "profiler");
         assert!(run(None).contains("needs Wine"));
 
-        let data = scripts.path("home/.local/share/stuva/proton");
+        let prefix = scripts.prefix();
 
         let finds = |path: &Path| {
             let name = path.file_name().unwrap().to_str().unwrap();
@@ -580,7 +606,10 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
 
             assert_eq!(
                 run(None),
-                format!("{name}: {} run /o'a b/x.exe 1 2 3\n", data.display())
+                format!(
+                    "{name}: {} run /o'a b/x.exe 1 2 3\n",
+                    prefix.proton.display()
+                )
             );
         };
 
@@ -621,9 +650,39 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
     }
 
     #[test]
+    fn uses_its_own_prefix() {
+        let scripts = Scripts::new();
+        let prefix = scripts.prefix();
+        let chosen = scripts.path("chosen/by me");
+
+        let wine = scripts.path("wine");
+        fake(&wine, "$WINEPREFIX:");
+        let proton = scripts.path("proton");
+        fake_proton(&proton, "proton");
+
+        for (program, own) in [(&wine, &prefix.wine), (&proton, &prefix.proton)] {
+            for graphical in [true, false] {
+                assert!(!own.exists() || !graphical);
+                let output = scripts.run(graphical, program.to_str());
+                assert!(output.contains(&format!("{}", own.display())), "{output}");
+                assert!(own.is_dir());
+
+                let output = scripts.run_with(graphical, program.to_str(), Some(&chosen));
+                assert!(
+                    output.contains(&format!("{}", chosen.display())),
+                    "{output}"
+                );
+                assert!(chosen.is_dir());
+            }
+        }
+
+        assert!(!scripts.path("other").exists());
+    }
+
+    #[test]
     fn sets_up_proton_for_terminals() {
         let scripts = Scripts::new();
-        let prefix = scripts.path("home/.local/share/stuva/proton");
+        let prefix = scripts.prefix().proton;
 
         let [a, b] = ["a", "b"].map(|name| {
             let path = scripts.path(name).join("proton");

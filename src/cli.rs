@@ -78,6 +78,9 @@ enum Command {
         force: bool,
     },
     /// Remove what is installed.
+    ///
+    /// Programs for Windows have a Wine prefix, which is removed along with the
+    /// last version. That includes anything which was saved in it.
     #[command(visible_alias = "rm")]
     Remove {
         /// What to remove, as <name>@<version> or <name> for all versions.

@@ -18,7 +18,7 @@ use crate::blocking::run_blocking;
 use crate::cache::{Cache, Cached};
 use crate::config::Config;
 use crate::db::{Db, NewPackage, Package, PlacedAt, Policy, Sha256};
-use crate::dirs::Dirs;
+use crate::dirs::{Dirs, Prefix};
 use crate::expose::{self, Occupant, Ready};
 use crate::fs::{Filesystem, Kind, Lock, optional};
 use crate::github::{self, Github, Pick};
@@ -1111,8 +1111,34 @@ impl App {
 
         run_blocking(move || remove_package(&*fs, &dir)).await?;
 
-        task.done(format!("Removed {name} {version}"));
+        // This also has what its programs have saved, so it comes after
+        // everything else that can fail.
+        let prefix = if self.db.versions(name).await?.is_empty() {
+            let (fs, path) = (self.fs.clone(), self.dirs.prefix(name).dir);
+
+            run_blocking(move || remove_prefix(&*fs, &path))
+                .await
+                .with_context(|| format!("{name} {version} was removed, but not its Wine prefix"))?
+        } else {
+            None
+        };
+
+        let prefix = prefix.unwrap_or_default();
+        task.done(format!("Removed {name} {version}{prefix}"));
         Ok(size)
+    }
+
+    /// The prefixes of a project, and whether those of Wine and Proton are
+    /// there, which they are once they have been used.
+    pub async fn prefix(&self, name: &str) -> Result<(Prefix, [bool; 2])> {
+        let prefix = self.dirs.prefix(name);
+        let fs = self.fs.clone();
+
+        run_blocking(move || {
+            let there = [&prefix.wine, &prefix.proton].map(|path| fs.canonicalize(path).is_ok());
+            Ok((prefix, there))
+        })
+        .await
     }
 
     /// Remove all but the last few versions of packages, followed by the
@@ -1440,6 +1466,33 @@ fn remove_package(fs: &dyn Filesystem, dir: &Path) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Remove the Wine prefixes of a project, if there are any. Returns a
+/// description of what was removed.
+///
+/// These have links to the rest of the system in them, none of which are
+/// followed.
+fn remove_prefix(fs: &dyn Filesystem, dir: &Path) -> Result<Option<String>> {
+    let context = || format!("removing {}", dir.display());
+
+    let Some(metadata) = optional(fs.metadata(dir)).with_context(context)? else {
+        return Ok(None);
+    };
+
+    // Somebody has moved it elsewhere.
+    if metadata.kind == Kind::Symlink {
+        let target = fs.read_link(dir).with_context(context)?;
+        fs.remove_file(dir).with_context(context)?;
+
+        return Ok(Some(format!(
+            ", but not its Wine prefix which is a link to {}",
+            target.display()
+        )));
+    }
+
+    fs.remove_dir_all(dir).with_context(context)?;
+    Ok(Some(format!(" and its Wine prefix in {}", dir.display())))
 }
 
 fn path_text(path: &Path) -> Result<String> {

@@ -6,7 +6,7 @@
 //!
 //! | Variable | Default | Used for |
 //! |-|-|-|
-//! | `XDG_DATA_HOME` | `~/.local/share` | Packages, the database and what is exposed other than programs |
+//! | `XDG_DATA_HOME` | `~/.local/share` | Packages, Wine prefixes, the database and what is exposed other than programs |
 //! | `XDG_CACHE_HOME` | `~/.cache` | Archives |
 //! | `XDG_CONFIG_HOME` | `~/.config` | The configuration |
 //!
@@ -34,12 +34,29 @@ pub struct Dirs {
     pub data: PathBuf,
     /// `~/.local/share/stuva/packages`, where archives are unpacked.
     pub packages: PathBuf,
+    /// `~/.local/share/stuva/prefixes`, where programs for Windows keep their
+    /// files.
+    pub prefixes: PathBuf,
     /// `~/.local/share/stuva/stuva.db`.
     pub database: PathBuf,
     /// Locked while anything is being changed.
     pub lock: PathBuf,
     /// `~/.cache/stuva/archives`, where archives are downloaded to.
     pub archives: PathBuf,
+}
+
+/// Where the programs for Windows of a project keep their files.
+///
+/// Wine and Proton have one each, since what runs a program can change from one
+/// time to the next, and they set up and upgrade theirs differently.
+#[derive(Debug, Clone)]
+pub struct Prefix {
+    /// What the others are in.
+    pub dir: PathBuf,
+    /// The `WINEPREFIX` of Wine.
+    pub wine: PathBuf,
+    /// The `STEAM_COMPAT_DATA_PATH` of Proton, which has the prefix in `pfx`.
+    pub proton: PathBuf,
 }
 
 impl Env {
@@ -110,6 +127,7 @@ impl Dirs {
         Ok(Self {
             bin,
             packages: own.join("packages"),
+            prefixes: own.join("prefixes"),
             database: own.join("stuva.db"),
             lock: own.join("lock"),
             archives: cache.join("stuva/archives"),
@@ -128,6 +146,17 @@ impl Dirs {
     /// The directory a package is unpacked in.
     pub fn package(&self, name: &str, version: &str) -> PathBuf {
         self.packages.join(name).join(version)
+    }
+
+    /// The prefixes of a project, which all of its versions share.
+    pub fn prefix(&self, name: &str) -> Prefix {
+        let dir = self.prefixes.join(name);
+
+        Prefix {
+            wine: dir.join("wine"),
+            proton: dir.join("proton"),
+            dir,
+        }
     }
 
     /// Whether programs are found where they are exposed.
