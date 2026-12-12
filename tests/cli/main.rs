@@ -673,6 +673,102 @@ async fn updates_stay_with_the_same_project() {
     assert_eq!(env.bin(), pairs(&[("one", "one/2.0/one")]));
 }
 
+/// Release something in a repository which is called something else.
+fn release_in(env: &Env, repo: &str, name: &str, version: &str) {
+    let asset = Asset::new(
+        &format!("{name}-{version}-{}.tar.gz", target()),
+        tar_gz(&[Item::Program(name, program(version))]),
+    );
+    env.server
+        .release(repo, &format!("{name}-{version}"), vec![asset]);
+}
+
+#[tokio::test]
+async fn repository_names() {
+    let env = Env::new().await;
+    release_in(&env, "owner/Project", "tool", "1.0");
+    env.ok(&["install", "owner/Project"]).await;
+    release_in(&env, "owner/Project", "tool", "2.0");
+
+    for name in ["project", "Project", "tool"] {
+        let output = env.ok(&["outdated", name]).await;
+        assert_eq!(output.stdout, "tool  1.0  ->  2.0\n", "{name}");
+    }
+
+    env.ok(&["update", "project", "tool"]).await;
+    assert_eq!(env.bin(), pairs(&[("tool", "tool/2.0/tool")]));
+
+    // Several versions of a package are still the same package.
+    let output = env.ok(&["verify", "tool@2.0", "project"]).await;
+    assert_eq!(output.stdout, "tool 2.0: ok\ntool 1.0: ok\n");
+
+    env.fails(&["use", "project"], "use tool@<version> to tell")
+        .await;
+    env.fails(
+        &["use", "project@3.0"],
+        "tool 3.0 is not installed, but 1.0, 2.0 is",
+    )
+    .await;
+    env.ok(&["use", "project@1.0"]).await;
+    assert_eq!(env.bin(), pairs(&[("tool", "tool/1.0/tool")]));
+
+    let output = env.ok(&["remove", "project@1.0"]).await;
+    assert!(
+        output.stderr.contains("tool 2.0 is still installed"),
+        "{output:#?}"
+    );
+
+    env.ok(&["install", "owner/Project@tool-1.0"]).await;
+    let output = env.ok(&["remove", "project", "tool"]).await;
+    assert!(!output.stderr.contains("still installed"), "{output:#?}");
+    assert_eq!(env.ok(&["list"]).await.stdout, "");
+    env.fails(&["remove", "project"], "project is not installed")
+        .await;
+}
+
+#[tokio::test]
+async fn overlapping_repository_names() {
+    let env = Env::new().await;
+
+    for (repo, name) in [
+        ("owner/mono", "one"),
+        ("owner/mono", "two"),
+        ("other/mono", "three"),
+        ("owner/single", "mono"),
+    ] {
+        release_in(&env, repo, name, "1.0");
+        env.ok(&["install", &format!("{repo}@{name}-1.0")]).await;
+    }
+
+    // The name of a package goes before that of a repository, even if it does
+    // not have the version.
+    let output = env.ok(&["verify", "mono"]).await;
+    assert_eq!(output.stdout, "mono 1.0: ok\n");
+    env.fails(&["use", "mono@2.0"], "mono 2.0 is not installed")
+        .await;
+    env.ok(&["remove", "mono"]).await;
+
+    let before = env.ok(&["list"]).await.stdout;
+    assert_eq!(before.lines().count(), 3);
+
+    for args in [
+        ["remove", "one", "mono"].as_slice(),
+        &["remove", "mono@1.0"],
+        &["use", "mono@1.0"],
+        &["verify", "mono"],
+        &["outdated", "mono"],
+        &["update", "mono"],
+    ] {
+        env.fails(args, "one, three, two").await;
+    }
+
+    assert_eq!(env.ok(&["list"]).await.stdout, before);
+
+    env.ok(&["remove", "two", "three"]).await;
+    env.ok(&["remove", "mono"]).await;
+    assert_eq!(env.ok(&["list"]).await.stdout, "");
+}
+
 #[tokio::test]
 async fn interrupted_installations_are_cleaned_up() {
     let env = Env::new().await;

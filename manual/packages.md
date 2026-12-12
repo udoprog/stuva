@@ -47,6 +47,20 @@ possible, or you want something else, use `--as`:
 stuva install ./build.tar.gz --as tool@1.0
 ```
 
+This can be something else than what the repository is called: `neovim/neovim`
+is installed as `nvim`, after its archives. Commands which take the name of an
+installed package also take the name of the repository it came from, so these do
+the same thing:
+
+```sh
+stuva remove nvim
+stuva remove neovim
+```
+
+If there is a package by that name, it is always the one which is meant. If
+several packages came from repositories by that name, stuva lists them and
+changes nothing, and you have to use the name of the package.
+
 ### Conflicts
 
 stuva does not replace files that something else has put in the way, and tells

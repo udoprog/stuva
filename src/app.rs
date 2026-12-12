@@ -1,6 +1,6 @@
 //! What stuva does, behind its command line.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -768,14 +768,13 @@ impl App {
         result
     }
 
-    /// Find what is installed by `<name>[@<version>]`.
+    /// Find what is installed by `<name>[@<version>]`, where the name is that
+    /// of a package or else of the repository that one came from.
     pub async fn find(&self, spec: &str) -> Result<Vec<Package>> {
         let (name, version) = parse_spec(spec)?;
-        let mut packages = self.db.versions(&name).await?;
-
-        if packages.is_empty() {
-            bail!("{name} is not installed");
-        }
+        let mut packages = self.db.packages().await?;
+        let name = installed_name(&packages, &name)?.to_owned();
+        packages.retain(|p| p.name == name);
 
         if let Some(version) = version {
             let available = versions_text(&packages);
@@ -793,11 +792,13 @@ impl App {
     pub async fn activate(&self, spec: &str, force: bool) -> Result<Package> {
         let packages = self.find(spec).await?;
 
-        let [package] = packages.as_slice() else {
-            bail!(
-                "use {spec}@<version> to tell which version to use out of {}",
+        let package = match packages.as_slice() {
+            [package] => package,
+            [Package { name, .. }, ..] => bail!(
+                "use {name}@<version> to tell which version to use out of {}",
                 versions_text(&packages)
-            );
+            ),
+            [] => bail!("{spec} is not installed"),
         };
 
         let _guard = self.commit.lock().await;
@@ -1105,6 +1106,36 @@ pub fn parse_spec(spec: &str) -> Result<(String, Option<String>)> {
     match name {
         Some(name) if valid => Ok((name, version.map(str::to_owned))),
         _ => bail!("expected <name> or <name>@<version>, but got {spec}"),
+    }
+}
+
+/// Find the name of the package that is meant by `name`. Its own name goes
+/// before that of the repository it came from.
+fn installed_name<'a>(packages: &'a [Package], name: &str) -> Result<&'a str> {
+    if let Some(package) = packages.iter().find(|p| p.name == name) {
+        return Ok(&package.name);
+    }
+
+    let names = packages
+        .iter()
+        .filter(|p| {
+            p.repo
+                .as_deref()
+                .and_then(|repo| repo.split_once('/'))
+                .is_some_and(|(_, repo)| repo.eq_ignore_ascii_case(name))
+        })
+        .map(|p| p.name.as_str())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+
+    match names.as_slice() {
+        [] => bail!("{name} is not installed"),
+        [name] => Ok(name),
+        _ => bail!(
+            "{name} is the repository of several packages, use the name of one of them instead: {}",
+            names.join(", ")
+        ),
     }
 }
 
