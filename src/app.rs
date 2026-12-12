@@ -19,7 +19,7 @@ use tokio::task::JoinSet;
 use tracing::instrument::WithSubscriber;
 
 use self::current::{Replaced, Target};
-use crate::archive::Archive;
+use crate::archive::{Archive, Selection};
 use crate::assets;
 use crate::blocking::run_blocking;
 use crate::cache::{Cache, Cached};
@@ -122,7 +122,7 @@ struct Resolved {
 /// An archive which has been read, and what can be told about it right away.
 struct Opened {
     cached: Cached,
-    archive: Archive,
+    selection: Selection,
     tree: Tree,
     identity: Identity,
     /// What has been decided about the package before.
@@ -138,7 +138,7 @@ enum Location {
 struct Inspected {
     cached: Cached,
     resolved: Resolved,
-    archive: Archive,
+    selection: Selection,
     inspection: Inspection,
     /// What has been decided before, and what has now.
     policies: (Policy, Policy),
@@ -508,7 +508,7 @@ impl App {
         let Inspected {
             cached,
             resolved,
-            archive,
+            selection,
             inspection,
             policies: (before, policy),
             wine_prefix,
@@ -528,7 +528,7 @@ impl App {
         }
 
         let Inspection {
-            tree,
+            mut tree,
             identity:
                 Identity {
                     name: Some(Found { value: name, .. }),
@@ -598,6 +598,29 @@ impl App {
             bail!(
                 "{name} {version} is already installed from a different archive, use --force to replace it"
             );
+        }
+
+        // Another one out of the same bundle has the same name and version.
+        if let Some(same) = same
+            && selection.is_part()
+        {
+            let files = self.db.files(same.id).await?;
+            let (fs, path) = (self.fs.clone(), cached.path.clone());
+            task.bytes("Comparing", tree.size());
+
+            let (is_same, scanned) = counted(task, move |progress| {
+                let is_same = unpack::has_files(&*fs, selection, &path, &tree, &files, progress)?;
+                Ok((is_same, tree))
+            })
+            .await?;
+
+            tree = scanned;
+
+            if !is_same {
+                bail!(
+                    "{name} {version} is already installed from another package in the same bundle, use --force to replace it"
+                );
+            }
         }
 
         let place = Place {
@@ -708,7 +731,7 @@ impl App {
         let (staging, files, unpacked_at) = {
             let (fs, path) = (self.fs.clone(), cached.path.clone());
             counted(task, move |progress| {
-                let files = unpack::unpack(&*fs, archive, &path, &tree, &staging, progress)?;
+                let files = unpack::unpack(&*fs, selection, &path, &tree, &staging, progress)?;
                 let unpacked_at = unpack::unpacked_at(&*fs, &staging, &files)?;
                 Ok((staging, files, unpacked_at))
             })
@@ -1404,11 +1427,15 @@ impl App {
 
         let (fs, path) = (self.fs.clone(), cached.path.clone());
 
-        let (archive, tree, package) = counted(task, move |progress| {
+        let (archive, bundle) = run_blocking(move || {
             let archive = Archive::detect(&*fs, &path)?;
-            let tree = Tree::scan(&*fs, archive, &path, progress)?;
-            let package = archive.metadata(&*fs, &path)?;
-            Ok((archive, tree, package))
+
+            let bundle = match archive {
+                Archive::MsixBundle => Selection::from(archive).metadata(&*fs, &path)?,
+                _ => None,
+            };
+
+            Ok((archive, bundle))
         })
         .await?;
 
@@ -1431,39 +1458,71 @@ impl App {
             .map(|i| i.name.as_str())
             .or(options.name.as_deref());
 
-        let identity = Identity::determine(&Evidence {
+        let evidence = Evidence {
             given: (given, options.version.as_deref()),
             file: resolved.asset.as_deref().unwrap_or(&cached.row.name),
-            root: tree.root.iter().next(),
+            root: None,
             repo: resolved.repo.as_deref(),
             tag: resolved.tag.as_deref(),
             segments: &segments,
+            package: None,
+        };
+
+        let mut platform = resolved.platform;
+
+        // What to read in a bundle depends on what has been decided about the
+        // package, which all that is in it has the name of.
+        if platform.is_none() && bundle.is_some() {
+            let identity = Identity::determine(&Evidence {
+                package: bundle.as_ref(),
+                ..evidence.clone()
+            });
+
+            platform = self.policy_before(&identity, resolved).await?.platform;
+        }
+
+        let host = self.target(platform);
+        let (fs, path) = (self.fs.clone(), cached.path.clone());
+
+        let (selection, tree, package) = counted(task, move |progress| {
+            let selection = archive.select(&*fs, &path, &host)?;
+            let tree = Tree::scan(&*fs, selection, &path, progress)?;
+            let package = selection.metadata(&*fs, &path)?;
+            Ok((selection, tree, package))
+        })
+        .await?;
+
+        let identity = Identity::determine(&Evidence {
+            root: tree.root.iter().next(),
             package: package.as_ref(),
+            ..evidence
         });
 
-        // What was decided about something else by the same name is of no
-        // concern.
-        let before = match &identity.name {
-            Some(name)
-                if self
-                    .db
-                    .installs_of(&name.value)
-                    .await?
-                    .iter()
-                    .any(|i| i.repo == resolved.repo) =>
-            {
-                self.db.policy(&name.value).await?
-            }
-            _ => Policy::default(),
-        };
+        let before = self.policy_before(&identity, resolved).await?;
 
         Ok(Opened {
             cached,
-            archive,
+            selection,
             tree,
             identity,
             before,
         })
+    }
+
+    /// What has been decided about a package that is being installed. What was
+    /// decided about something else by the same name is of no concern.
+    async fn policy_before(&self, identity: &Identity, resolved: &Resolved) -> Result<Policy> {
+        let Some(name) = &identity.name else {
+            return Ok(Policy::default());
+        };
+
+        let installs = self.db.installs_of(&name.value).await?;
+
+        if installs.iter().any(|i| i.repo == resolved.repo) {
+            self.db.policy(&name.value).await
+        } else {
+            Ok(Policy::default())
+        }
     }
 
     /// Find the recipe for an archive, if there is one. This might turn out to
@@ -1597,7 +1656,7 @@ impl App {
 
         let Opened {
             cached,
-            archive,
+            selection,
             tree,
             identity,
             before,
@@ -1745,7 +1804,7 @@ impl App {
         Ok(Inspected {
             cached,
             resolved,
-            archive,
+            selection,
             inspection,
             policies: (before, policy),
             wine_prefix,

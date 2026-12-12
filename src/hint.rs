@@ -103,6 +103,12 @@ pub fn only<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
     }
 }
 
+/// Whether something was installed from a bundle, going by its name.
+pub fn is_bundle(install: &Install) -> bool {
+    let file = install.asset.as_deref().unwrap_or(&install.url);
+    Archive::split_name(file).is_some_and(|(_, archive)| archive == Archive::MsixBundle)
+}
+
 /// The command which installs the same thing again, for options to be added to.
 /// With `same_file`, it is sure to be from the same file of a release.
 pub fn install(install: &Install, host: &Host, same_file: bool) -> String {

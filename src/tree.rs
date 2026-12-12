@@ -9,7 +9,7 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use relative_path::{RelativePath, RelativePathBuf};
 
-use crate::archive::{Archive, EntryKind};
+use crate::archive::{EntryKind, Selection};
 use crate::expose::desktop_runs;
 use crate::format::{Format, head_size, is_graphical};
 use crate::fs::Filesystem;
@@ -77,15 +77,16 @@ impl Tree {
     /// Read the structure of an archive.
     pub fn scan(
         fs: &dyn Filesystem,
-        archive: Archive,
+        selection: Selection,
         path: &Path,
         progress: &dyn Fn(u64),
     ) -> Result<Self> {
+        let is_rooted = selection.archive().is_rooted();
         let mut tree = Self::default();
         let mut index = 0;
         let mut head = Vec::new();
 
-        archive.read(fs, path, &mut |entry| {
+        selection.read(fs, path, &mut |entry| {
             let at = index;
             index += 1;
 
@@ -127,7 +128,7 @@ impl Tree {
                     runs = desktop_runs(file_name, &head);
                     let format = Format::detect(file_name, &head);
 
-                    if format == Format::Script && archive.is_rooted() {
+                    if format == Format::Script && is_rooted {
                         entry
                             .reader()
                             .take(MAX_SCRIPT)
@@ -140,7 +141,7 @@ impl Tree {
                     NodeKind::File(format)
                 }
                 // Dealt with once everything in the package is known.
-                EntryKind::Symlink(target) if archive.is_rooted() && target.starts_with('/') => {
+                EntryKind::Symlink(target) if is_rooted && target.starts_with('/') => {
                     NodeKind::Symlink(target.clone())
                 }
                 EntryKind::Symlink(target) => {
@@ -193,7 +194,7 @@ impl Tree {
         tree.resolve_absolute();
         tree.unwrap_root();
 
-        for name in archive.applications(fs, path)? {
+        for name in selection.applications(fs, path)? {
             tree.applications.extend(tree.find_any_case(&name));
         }
 

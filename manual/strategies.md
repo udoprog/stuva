@@ -122,8 +122,8 @@ Some scripts in packages run something else by its full path, like
 `/usr/lib/tool/tool`. That is not where it is when stuva has installed it, so the
 script might not work. stuva does not change it, but tells you about it.
 
-An `.msi` or `.msix` uses **windows**, which is described in [Programs for
-Windows](windows.md#what-is-exposed-from-a-package).
+An `.msi`, `.msix` or `.msixbundle` uses **windows**, which is described in
+[Programs for Windows](windows.md#what-is-exposed-from-a-package).
 
 Programs are recognized by their contents rather than by what they are called,
 and those for other platforms are ignored unless you ask for them with

@@ -7,6 +7,7 @@ use flate2::write::GzEncoder;
 use lzma_rust2::{XzOptions, XzWriter};
 use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 pub enum Item<'a> {
     Program(&'a str, Vec<u8>),
@@ -117,8 +118,44 @@ pub fn tar(items: &[Item<'_>]) -> Vec<u8> {
     builder.into_inner().unwrap()
 }
 
+/// An msix bundle. Each package in it has a name, the attributes which the
+/// manifest has for it, and its contents.
+pub fn bundle(packages: &[(&str, &str, Vec<u8>)]) -> Vec<u8> {
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
+
+    for (name, _, data) in packages {
+        writer.start_file(*name, stored).unwrap();
+        writer.write_all(data).unwrap();
+    }
+
+    // Where they are is a part of the manifest.
+    let mut archive = ZipArchive::new(writer.finish().unwrap()).unwrap();
+
+    let list = packages
+        .iter()
+        .map(|(name, attributes, data)| {
+            let offset = archive.by_name(name).unwrap().data_start().unwrap();
+            let size = data.len();
+            format!(
+                r#"<Package {attributes} Version="1.0.0.0" FileName="{name}" Offset="{offset}" Size="{size}"/>"#
+            )
+        })
+        .collect::<String>();
+
+    let manifest = format!(
+        r#"<Bundle xmlns="http://schemas.microsoft.com/appx/2013/bundle"><Identity Name="Tool" Version="9.0.0.0" Publisher="CN=a"/><Packages>{list}</Packages></Bundle>"#
+    );
+
+    let mut writer = ZipWriter::new_append(archive.into_inner()).unwrap();
+    let name = "AppxMetadata/AppxBundleManifest.xml";
+    writer.start_file(name, stored).unwrap();
+    writer.write_all(manifest.as_bytes()).unwrap();
+    writer.finish().unwrap().into_inner()
+}
+
 pub fn zip(items: &[Item<'_>]) -> Vec<u8> {
-    let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let mut writer = ZipWriter::new(Cursor::new(Vec::new()));
 
     for item in items {
         let options = SimpleFileOptions::default();

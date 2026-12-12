@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use kolli::{deb, msi, msix, rpm};
 use stuva::fs::Filesystem;
 
-use crate::fixtures::{Item, program, tar, tar_gz, target, xz_with_window, zip};
+use crate::fixtures::{Item, bundle, program, tar, tar_gz, target, xz_with_window, zip};
 use crate::server::Asset;
 use crate::windows::windows_program;
 use crate::{Env, Output, pairs};
@@ -16,6 +16,7 @@ const DEB: (&str, Pack) = ("tool.deb", tool_deb);
 const RPM: (&str, Pack) = ("tool.rpm", tool_rpm);
 const MSI: (&str, Pack) = ("setup.msi", tool_msi);
 const MSIX: (&str, Pack) = ("setup.msix", tool_msix);
+const BUNDLE: (&str, Pack) = ("setup.msixbundle", tool_bundle);
 
 /// A program for Linux on x86-64, whatever the test is running on.
 fn linux_program(text: &str) -> Vec<u8> {
@@ -73,15 +74,48 @@ fn tool_msi(version: &str) -> Vec<u8> {
 }
 
 fn tool_msix(version: &str) -> Vec<u8> {
-    let mut builder = msix::Builder::new("Tool", msix::Architecture::X64);
+    msix_for(msix::Architecture::X64, version)
+}
+
+fn msix_for(arch: msix::Architecture, version: &str) -> Vec<u8> {
+    let mut program = exe(version);
+
+    let machine = match arch {
+        msix::Architecture::X86 => 0x14cu16,
+        msix::Architecture::Arm64 => 0xaa64,
+        _ => 0x8664,
+    };
+
+    program[68..70].copy_from_slice(&machine.to_le_bytes());
+
+    let mut builder = msix::Builder::new("Tool", arch);
     builder.version(version);
-    builder.insert_binary("bin/tool.exe").contents(exe(version));
+    builder.insert_binary("bin/tool.exe").contents(program);
     let data = builder.insert_file("share/tool/data");
     data.contents(version.into());
 
     let mut out = Vec::new();
     builder.write_to(&mut out).unwrap();
     out
+}
+
+const X64: &str = r#"Type="application" Architecture="x64""#;
+const ARM64: &str = r#"Type="application" Architecture="arm64""#;
+const X86: &str = r#"Type="application" Architecture="x86""#;
+const NEUTRAL: &str = r#"Type="application" Architecture="neutral""#;
+
+/// Has something for two architectures, and what only goes along with them.
+fn tool_bundle(version: &str) -> Vec<u8> {
+    let package = |arch| msix_for(arch, version);
+    let resource = r#"Type="resource" Architecture="x64""#;
+    let stub = format!(r#"{X64} IsStub="true""#);
+
+    bundle(&[
+        ("language-sv.msix", resource, b"not a package".to_vec()),
+        ("stub.msix", &stub, b"not a package".to_vec()),
+        ("arm64.msix", ARM64, package(msix::Architecture::Arm64)),
+        ("x64.msix", X64, package(msix::Architecture::X64)),
+    ])
 }
 
 /// A deb with anything in it, which the builder does not allow.
@@ -275,21 +309,24 @@ async fn life_cycle_of_every_format() {
         (RPM, "usr/bin/tool", "", "usr/share/tool/data"),
         (MSI, "bin/tool.exe", "", "share/tool/data"),
         (MSIX, "bin/tool.exe", ".0", "share/tool/data"),
+        (BUNDLE, "bin/tool.exe", ".0", "share/tool/data"),
     ] {
         let env = Env::new().await;
         let [old, new] = ["1.2.3", "1.3.0"].map(|version| format!("{version}{suffix}"));
         let (old_data, new_data) = (format!("tool/{old}/{data}"), format!("tool/{new}/{data}"));
 
-        let output = env.install_package(name, pack("1.2.3")).await;
+        // Some of them have the time that they were made in them.
+        let package = pack("1.2.3");
+        let output = env.install_package(name, package.clone()).await;
         let installed = format!("Installed tool {old} (tool)");
         assert!(output.stderr.contains(&installed), "{output:#?}");
         assert_eq!(env.read(env.package(&old_data)), b"1.2.3");
         env.ok(&["verify"]).await;
 
         // The same one, and then the same one over what is there.
-        let output = env.install_package(name, pack("1.2.3")).await;
+        let output = env.install_package(name, package.clone()).await;
         assert!(output.stderr.contains("already installed"), "{output:#?}");
-        let mut args = env.package_file(name, pack("1.2.3"));
+        let mut args = env.package_file(name, package);
         args.push(String::from("--force"));
         env.ok(&args.iter().map(String::as_str).collect::<Vec<_>>())
             .await;
@@ -363,6 +400,15 @@ async fn identified_by_metadata() {
                 "platform  x86_64-windows",
             ],
         ),
+        (
+            BUNDLE,
+            "installer.msixbundle",
+            [
+                "name      tool (from the metadata of the package)",
+                "version   1.2.3.0 (from the metadata of the package)",
+                "platform  x86_64-windows",
+            ],
+        ),
     ] {
         let path = env.path(file);
         env.put(&path, pack("1.2.3"));
@@ -383,7 +429,7 @@ async fn identified_by_metadata() {
 
 #[tokio::test]
 async fn windows_is_asked_about() {
-    for (name, pack) in [MSI, MSIX] {
+    for (name, pack) in [MSI, MSIX, BUNDLE] {
         let env = Env::new().await;
         let path = env.path(name);
         env.put(&path, pack("1.0.0"));
@@ -631,6 +677,157 @@ async fn msix_goes_by_its_manifest() {
     assert!(script.contains("tool/1.0.0.0/app/tool.exe'"), "{script}");
 }
 
+/// Which machine the program that is installed is for.
+fn machine(env: &Env, version: &str) -> u16 {
+    let program = env.read(env.package(&format!("tool/{version}/bin/tool.exe")));
+    u16::from_le_bytes([program[68], program[69]])
+}
+
+#[tokio::test]
+async fn bundles_go_by_the_platform() {
+    let both = tool_bundle("1.0.0");
+    let only = |name: &'static str, attributes, arch| (name, attributes, msix_for(arch, "1.0.0"));
+    let x86 = || only("x86.msix", X86, msix::Architecture::X86);
+    let x64 = || only("x64.msix", X64, msix::Architecture::X64);
+    let neutral = || only("neutral.msix", NEUTRAL, msix::Architecture::Neutral);
+
+    for (platform, data, expected) in [
+        ("x86_64-windows", &both, 0x8664),
+        ("aarch64-windows", &both, 0xaa64),
+        // Runs on what it is not made for, with the closest one first.
+        ("x86_64-windows", &bundle(&[x86()]), 0x14c),
+        ("aarch64-windows", &bundle(&[x86(), x64()]), 0x8664),
+        ("x86_64-windows", &bundle(&[x86(), neutral()]), 0x8664),
+        (
+            "x86_64-windows",
+            &bundle(&[neutral(), x86(), x64()]),
+            0x8664,
+        ),
+        ("x86-windows", &bundle(&[x64(), x86()]), 0x14c),
+    ] {
+        let env = Env::new().await;
+        let path = env.path("tool.msixbundle");
+        env.put(&path, data);
+        let path = path.to_str().unwrap();
+
+        env.ok(&["install", path, "--platform", platform]).await;
+        assert_eq!(machine(&env, "1.0.0.0"), expected, "{platform}");
+        env.ok(&["verify"]).await;
+    }
+}
+
+#[tokio::test]
+async fn bundles_without_anything_that_fits() {
+    let package = |arch| msix_for(arch, "1.0.0");
+    let x64 = || package(msix::Architecture::X64);
+    let arm64 = || package(msix::Architecture::Arm64);
+    let odd = r#"Type="application" Architecture="x86a64""#;
+
+    for (data, expected) in [
+        (
+            bundle(&[("b", odd, x64()), ("a", ARM64, arm64())]),
+            "nothing in the bundle is for x86_64-windows, since what it has is for arm64, x86a64",
+        ),
+        (
+            bundle(&[("a", r#"Type="resource""#, x64())]),
+            "there is no application in the bundle",
+        ),
+        (
+            bundle(&[("a", X64, x64()), ("b", X64, x64())]),
+            "there are several packages for x64 in the bundle",
+        ),
+        (
+            bundle(&[("a", X64, arm64())]),
+            "a in the bundle is for arm64, while the bundle says that it is for x64",
+        ),
+        (
+            bundle(&[("a", X64, b"not a package".to_vec())]),
+            "failed to read msixbundle package",
+        ),
+    ] {
+        let env = Env::new().await;
+        let path = env.path("tool.msixbundle");
+        env.put(&path, data);
+        let args = ["install", path.to_str().unwrap()];
+        let args = [&args[..], &["--platform", "x86_64-windows"]].concat();
+        env.fails(&args, expected).await;
+        assert!(env.bin().is_empty());
+        assert_eq!(env.fs.list(env.unpacked("")), [] as [PathBuf; 0]);
+    }
+}
+
+#[tokio::test]
+async fn bundles_stay_with_the_platform() {
+    let env = Env::new().await;
+    let path = env.path("tool.msixbundle");
+    env.put(&path, tool_bundle("1.0.0"));
+    let args = ["install", path.to_str().unwrap()];
+    let with = |more: &[&'static str]| [&args[..], more].concat();
+
+    env.ok(&with(&["--platform", "aarch64-windows"])).await;
+    let output = env.ok(&args).await;
+    assert!(output.stderr.contains("already installed"), "{output:#?}");
+    env.ok(&with(&["--force"])).await;
+    assert_eq!(machine(&env, "1.0.0.0"), 0xaa64);
+
+    let output = env.ok(&["info", "tool"]).await;
+    let expected = "--as tool@1.0.0.0 --platform <PLATFORM> --force";
+    assert!(output.stdout.contains(expected), "{output:#?}");
+
+    // The other one has the same name and version, and is in the same file.
+    let other = with(&["--platform", "x86_64-windows"]);
+    let expected = "already installed from another package in the same bundle";
+    env.fails(&other, expected).await;
+    assert_eq!(machine(&env, "1.0.0.0"), 0xaa64);
+    env.ok(&["verify"]).await;
+
+    env.ok(&[&other[..], &["--force"]].concat()).await;
+    assert_eq!(machine(&env, "1.0.0.0"), 0x8664);
+    env.ok(&["verify"]).await;
+    env.ok(&["remove", "tool"]).await;
+}
+
+#[tokio::test]
+async fn bundles_from_releases() {
+    let env = Env::new().await;
+    let release = |version: &str| {
+        let name = format!("Tool_{version}_x86_x64_arm64.msixbundle");
+        let assets = vec![
+            Asset::new("notes.txt", b"notes".to_vec()),
+            Asset::new(&name, tool_bundle(version)),
+        ];
+        let tag = format!("v{version}");
+        env.server.release("owner/tool", &tag, assets);
+    };
+    release("1.0.0");
+
+    let args = ["install", "owner/tool"];
+    env.fails(&args, "use --platform windows").await;
+    let output = env.answer(&args, "y\n").await;
+    assert!(output.ok, "{output:#?}");
+    env.ok(&["remove", "tool"]).await;
+
+    env.ok(&[&args[..], &["--platform", "aarch64-windows"]].concat())
+        .await;
+    assert_eq!(machine(&env, "1.0.0"), 0xaa64);
+
+    release("1.1.0");
+    env.ok(&["update"]).await;
+    assert_eq!(machine(&env, "1.1.0"), 0xaa64);
+
+    // Installs the same one, without saying what it is for.
+    let output = env.ok(&["info", "tool@1.1.0"]).await;
+    let expected = "stuva install owner/tool@v1.1.0 --as tool@1.1.0 --asset Tool_1.1.0_x86_x64_arm64.msixbundle --current";
+    assert!(output.stdout.contains(expected), "{output:#?}");
+    let mut args = expected.split(' ').skip(1).collect::<Vec<_>>();
+    args.push("copy");
+    env.ok(&args).await;
+    let output = env.ok(&["info", "tool"]).await;
+    assert!(output.stdout.contains("current (copy)"), "{output:#?}");
+    assert_eq!(machine(&env, "1.1.0"), 0xaa64);
+    env.ok(&["verify"]).await;
+}
+
 #[tokio::test]
 async fn unsafe_packages() {
     let env = Env::new().await;
@@ -679,7 +876,7 @@ async fn unsafe_packages() {
 
 #[tokio::test]
 async fn truncated_packages_leave_nothing_behind() {
-    for (name, pack) in [DEB, RPM, MSI, MSIX] {
+    for (name, pack) in [DEB, RPM, MSI, MSIX, BUNDLE] {
         let env = Env::new().await;
         let package = pack("1.0.0");
 
@@ -688,6 +885,22 @@ async fn truncated_packages_leave_nothing_behind() {
         }
 
         env.install_package(name, package).await;
+    }
+}
+
+/// The end of the last package could be taken for that of the bundle.
+#[tokio::test]
+async fn bundles_cut_off_after_a_package() {
+    let env = Env::new().await;
+    let package = tool_msix("1.0.0");
+    let data = bundle(&[("a", X64, package.clone())]);
+    let at = data.windows(package.len()).position(|w| w == package);
+    let end = at.unwrap() + package.len();
+
+    for end in [end, end + 10] {
+        let expected = "the end of the zip archive is missing";
+        env.rejects_package("tool.msix", data[..end].to_vec(), expected)
+            .await;
     }
 }
 

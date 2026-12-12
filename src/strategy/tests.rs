@@ -69,7 +69,7 @@ fn scan(archive: Archive, data: &[u8]) -> Tree {
     let path = Path::new("/archive");
     let fs = MemoryFs::new();
     fs.put(path, data).unwrap();
-    Tree::scan(&fs, archive, path, &|_| {}).unwrap()
+    Tree::scan(&fs, archive.into(), path, &|_| {}).unwrap()
 }
 
 fn tar(items: &[Item]) -> Vec<u8> {

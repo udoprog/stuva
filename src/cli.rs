@@ -49,8 +49,8 @@ enum Command {
     /// Install archives, or the latest releases of projects.
     ///
     /// Each source is the URL or path of a .tar.gz, .zip, .tar.xz or .tar.zst
-    /// archive or of a .deb, .rpm, .msi or .msix package, or a GitHub
-    /// repository: <owner>/<repo>[@<tag>].
+    /// archive or of a .deb, .rpm, .msi, .msix or .msixbundle package, or a
+    /// GitHub repository: <owner>/<repo>[@<tag>].
     #[command(visible_alias = "add")]
     Install {
         /// What to install.

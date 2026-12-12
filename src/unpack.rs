@@ -1,14 +1,14 @@
 //! Unpacking archives, and telling if anything has changed since.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow, bail};
 use relative_path::{RelativePath, RelativePathBuf};
 use xxhash_rust::xxh3::Xxh3;
 
-use crate::archive::Archive;
+use crate::archive::Selection;
 use crate::db::{Checksum, FileRow};
 use crate::fs::{Filesystem, Kind};
 use crate::tree::{NodeKind, Tree};
@@ -18,7 +18,7 @@ use crate::tree::{NodeKind, Tree};
 /// The tree must come from the same archive, and have nothing rejected from it.
 pub fn unpack(
     fs: &dyn Filesystem,
-    archive: Archive,
+    selection: Selection,
     path: &Path,
     tree: &Tree,
     dest: &Path,
@@ -51,7 +51,7 @@ pub fn unpack(
     let mut rows = BTreeMap::<RelativePathBuf, FileRow>::new();
     let mut index = 0;
 
-    archive.read(fs, path, &mut |entry| {
+    selection.read(fs, path, &mut |entry| {
         let at = index;
         index += 1;
 
@@ -142,6 +142,47 @@ pub fn unpack(
     }
 
     Ok(rows.into_values().collect())
+}
+
+/// Test if the files in an archive are those of an install, going by what was
+/// stored about them when it was unpacked.
+pub fn has_files(
+    fs: &dyn Filesystem,
+    selection: Selection,
+    path: &Path,
+    tree: &Tree,
+    files: &[FileRow],
+    progress: &dyn Fn(u64),
+) -> Result<bool> {
+    let mut installed = files
+        .iter()
+        .filter_map(|row| Some((row.path.as_str(), row.checksum?)))
+        .collect::<HashMap<_, _>>();
+
+    let entries = tree
+        .iter()
+        .filter(|(_, node)| matches!(node.kind, NodeKind::File(..)))
+        .map(|(path, node)| (node.index, path))
+        .collect::<HashMap<_, _>>();
+
+    let mut index = 0;
+    let mut same = true;
+
+    selection.read(fs, path, &mut |entry| {
+        let at = index;
+        index += 1;
+
+        if let Some(path) = entries.get(&at).filter(|_| same) {
+            let (_, checksum) = copy(entry.reader(), &mut io::sink(), progress)
+                .with_context(|| format!("reading {path}"))?;
+
+            same = installed.remove(path.as_str()) == Some(checksum);
+        }
+
+        Ok::<_, anyhow::Error>(())
+    })?;
+
+    Ok(same && installed.is_empty())
 }
 
 fn copy(

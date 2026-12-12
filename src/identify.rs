@@ -41,11 +41,30 @@ pub fn parse_file(name: &str) -> Option<(Parsed, Archive)> {
         parsed.extra.retain(|word| !word.is_empty());
     }
 
+    // Those for several architectures can have all of them in their name.
+    if archive == Archive::MsixBundle && has_several_arches(stem) {
+        parsed.platform.arch = None;
+    }
+
     Some((parsed, archive))
 }
 
+fn has_several_arches(stem: &str) -> bool {
+    let mut arches =
+        tokenize(stem)
+            .into_iter()
+            .filter_map(|token| match platform_word(token.text)? {
+                Word::Arch(arch) | Word::Both(_, arch) => Some(arch),
+                _ => None,
+            });
+
+    arches
+        .next()
+        .is_some_and(|first| arches.any(|arch| arch != first))
+}
+
 /// Test if a word is what packages for any architecture have in place of one.
-fn is_any_arch(word: &str) -> bool {
+pub(crate) fn is_any_arch(word: &str) -> bool {
     ["all", "noarch", "neutral"]
         .iter()
         .any(|any| word.eq_ignore_ascii_case(any))
@@ -358,7 +377,7 @@ fn title_name(title: &str) -> Option<String> {
 
 /// The architecture that a package is for, or `None` if that is any or one that
 /// is not known.
-fn package_arch(text: &str) -> Option<Arch> {
+pub(crate) fn package_arch(text: &str) -> Option<Arch> {
     let text = text.to_ascii_lowercase();
 
     match Word::parse(&text) {
@@ -1041,6 +1060,9 @@ mod tests {
                 "",
             ),
             ("a_1.2.3.0_neutral.msix", "a", "1.2.3.0", "windows", ""),
+            ("a-1.0.msixbundle", "a", "1.0", "windows", ""),
+            ("a_1.0_arm64_x64.msixbundle", "a", "1.0", "windows", ""),
+            ("a_1.0_arm64.appxbundle", "a", "1.0", "aarch64-windows", ""),
             ("a-1.0.tar.gz", "a", "1.0", "unknown", ""),
             ("a-1.0-all.zip", "a", "1.0", "unknown", "all"),
         ] {

@@ -4,6 +4,7 @@ use std::io;
 use std::path::Path;
 
 use super::Archive;
+use crate::platform::Host;
 
 /// An error raised when reading an archive.
 #[derive(Debug)]
@@ -31,7 +32,14 @@ impl core::error::Error for Error {
             Kind::Open(e) | Kind::TarRead(_, e) | Kind::ZipLink(e) => Some(e),
             Kind::ZipOpen(e) | Kind::ZipByIndex(e, _) => Some(e),
             Kind::PackageRead(_, e) => Some(e),
-            Kind::Unsupported(..) | Kind::MsiOutside(..) | Kind::Stopped => None,
+            Kind::Unsupported(..)
+            | Kind::MsiOutside(..)
+            | Kind::ZipCutOff
+            | Kind::BundleEmpty
+            | Kind::BundleUnfit(..)
+            | Kind::BundleSeveral(..)
+            | Kind::BundleDiffers { .. }
+            | Kind::Stopped => None,
         }
     }
 }
@@ -62,8 +70,19 @@ pub(super) enum Kind {
     ZipOpen(zip::result::ZipError),
     ZipByIndex(zip::result::ZipError, usize),
     ZipLink(io::Error),
+    ZipCutOff,
     PackageRead(Archive, kolli::Error),
     MsiOutside(String),
+    BundleEmpty,
+    /// Along with the architectures that there are.
+    BundleUnfit(Host, Vec<String>),
+    /// Along with the architecture that they are for.
+    BundleSeveral(String),
+    BundleDiffers {
+        name: String,
+        listed: String,
+        architecture: String,
+    },
     Stopped,
 }
 
@@ -75,7 +94,7 @@ impl fmt::Display for Kind {
             Kind::Unsupported(found) => {
                 write!(
                     f,
-                    "expected a .tar.gz, .zip, .tar.xz or .tar.zst archive, or a .deb, .rpm, .msi or .msix package, but this is {found}"
+                    "expected a .tar.gz, .zip, .tar.xz or .tar.zst archive, or a .deb, .rpm, .msi, .msix or .msixbundle package, but this is {found}"
                 )
             }
             Kind::TarRead(format, _) => write!(f, "failed to read {format} archive"),
@@ -84,11 +103,36 @@ impl fmt::Display for Kind {
                 write!(f, "failed to access file at index {index} in zip archive")
             }
             Kind::ZipLink(..) => write!(f, "failed to read symbolic link in zip archive"),
+            Kind::ZipCutOff => write!(f, "the end of the zip archive is missing"),
             Kind::PackageRead(format, _) => write!(f, "failed to read {format} package"),
             Kind::MsiOutside(name) => {
                 write!(
                     f,
                     "{name} is not in the package but in a file that comes with it, which stuva can't read"
+                )
+            }
+            Kind::BundleEmpty => write!(f, "there is no application in the bundle"),
+            Kind::BundleUnfit(host, architectures) => {
+                write!(
+                    f,
+                    "nothing in the bundle is for {host}, since what it has is for {}",
+                    architectures.join(", ")
+                )
+            }
+            Kind::BundleSeveral(architecture) => {
+                write!(
+                    f,
+                    "there are several packages for {architecture} in the bundle, which stuva can't choose between"
+                )
+            }
+            Kind::BundleDiffers {
+                name,
+                listed,
+                architecture,
+            } => {
+                write!(
+                    f,
+                    "{name} in the bundle is for {architecture}, while the bundle says that it is for {listed}"
                 )
             }
             Kind::Stopped => write!(f, "reading the archive was stopped"),

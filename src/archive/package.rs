@@ -1,7 +1,7 @@
 //! Packages made for a package manager. Only the files in them are read, and
 //! nothing which they tell the system to run.
 
-use std::io::{self, BufReader, Read};
+use std::io::{self, BufReader, Read, Seek};
 use std::path::Path;
 
 use kolli::rpm::FileFlags;
@@ -9,8 +9,10 @@ use kolli::{deb, msi, msix, rpm};
 use roxmltree::Document;
 
 use super::error::{Error, Kind};
-use super::{Archive, Entry, EntryKind, MAX_PACKAGE_MEMORY};
+use super::{Archive, Entry, EntryKind, MAX_PACKAGE_MEMORY, Selection};
 use crate::fs::{Filesystem, ReadFile};
+use crate::identify::{is_any_arch, package_arch};
+use crate::platform::{Arch, Host, Platform};
 
 type Result<T> = core::result::Result<T, Error>;
 type Input = BufReader<Box<dyn ReadFile>>;
@@ -76,15 +78,112 @@ fn open_rpm(fs: &dyn Filesystem, path: &Path) -> Result<rpm::Reader<Input>> {
         .map_err(failed(Archive::Rpm))
 }
 
+fn open_msix(fs: &dyn Filesystem, path: &Path) -> Result<msix::Reader<Input>> {
+    msix::Reader::new(open(fs, path)?).map_err(failed(Archive::Msix))
+}
+
+fn open_bundle(fs: &dyn Filesystem, path: &Path) -> Result<msix::BundleReader<Input>> {
+    msix::BundleReader::new(open(fs, path)?).map_err(failed(Archive::MsixBundle))
+}
+
+/// Open a package in a bundle, which has to be for what it was picked by.
+fn open_bundled(
+    fs: &dyn Filesystem,
+    path: &Path,
+    index: usize,
+) -> Result<msix::Reader<msix::Window<Input>>> {
+    let bundle = open_bundle(fs, path)?;
+    let listed = bundle.packages().get(index).cloned();
+
+    let package = bundle
+        .into_package(index)
+        .map_err(failed(Archive::MsixBundle))?;
+
+    if let Some(listed) = listed
+        && !listed
+            .architecture()
+            .eq_ignore_ascii_case(package.architecture())
+    {
+        return Err(Kind::BundleDiffers {
+            name: listed.file_name().to_owned(),
+            listed: listed.architecture().to_owned(),
+            architecture: package.architecture().to_owned(),
+        }
+        .into());
+    }
+
+    Ok(package)
+}
+
+/// Pick the package in a bundle to install for `host`.
+///
+/// Every one of them is for Windows. If that is not what `host` is, this is the
+/// one which is used if the user agrees to that.
+pub(super) fn pick(fs: &dyn Filesystem, path: &Path, host: &Host) -> Result<usize> {
+    let bundle = open_bundle(fs, path)?;
+    let host = host.with(Platform::WINDOWS);
+
+    // The others are for a language or a scale, or only install the real one.
+    let applications = bundle
+        .packages()
+        .iter()
+        .enumerate()
+        .filter(|(_, package)| {
+            package.kind() == msix::PackageKind::Application && !package.is_stub()
+        })
+        .map(|(index, package)| (index, package.architecture()))
+        .collect::<Vec<_>>();
+
+    let mut fits = applications
+        .iter()
+        .filter_map(|&(index, text)| Some((distance(text, &host)?, index, text)))
+        .collect::<Vec<_>>();
+
+    fits.sort();
+
+    match fits.as_slice() {
+        [] if applications.is_empty() => Err(Kind::BundleEmpty.into()),
+        [] => {
+            let mut architectures = applications
+                .iter()
+                .map(|(_, text)| (*text).to_owned())
+                .collect::<Vec<_>>();
+
+            architectures.sort();
+            architectures.dedup();
+            Err(Kind::BundleUnfit(host, architectures).into())
+        }
+        [(a, ..), (b, _, text), ..] if a == b => {
+            Err(Kind::BundleSeveral((*text).to_owned()).into())
+        }
+        [(_, index, _), ..] => Ok(*index),
+    }
+}
+
+/// How far from ideal a package for an architecture is, or `None` if it does
+/// not run on `host`.
+fn distance(text: &str, host: &Host) -> Option<u8> {
+    let Some(arch) = package_arch(text) else {
+        return is_any_arch(text).then_some(1);
+    };
+
+    host.runs(arch).then_some(match arch {
+        _ if arch == host.arch => 0,
+        Arch::X86_64 => 2,
+        _ => 3,
+    })
+}
+
 fn failed(format: Archive) -> impl Fn(kolli::Error) -> Error {
     move |e| Kind::PackageRead(format, e).into()
 }
 
 pub(super) fn metadata(
-    format: Archive,
+    selection: Selection,
     fs: &dyn Filesystem,
     path: &Path,
 ) -> Result<Option<Metadata>> {
+    let format = selection.archive;
     let failed = failed(format);
 
     let found = |name: &str, version: Option<&str>, architecture: &str| {
@@ -110,9 +209,19 @@ pub(super) fn metadata(
             found(r.name(), Some(r.version()), r.architecture())
         }
         Archive::Msix => {
-            let r = msix::Reader::new(open(fs, path)?).map_err(failed)?;
+            let r = open_msix(fs, path)?;
             found(r.name(), Some(r.version()), r.architecture())
         }
+        Archive::MsixBundle => match selection.package {
+            Some(index) => {
+                let r = open_bundled(fs, path, index)?;
+                found(r.name(), Some(r.version()), r.architecture())
+            }
+            None => {
+                let r = open_bundle(fs, path)?;
+                found(r.name(), Some(r.version()), "neutral")
+            }
+        },
         Archive::TarGz | Archive::Zip | Archive::TarXz | Archive::TarZst => None,
     })
 }
@@ -238,13 +347,27 @@ pub(super) fn read_msi(
     Ok(())
 }
 
+/// Read an msix, or the one in a bundle that `bundled` is the index of.
 pub(super) fn read_msix(
     fs: &dyn Filesystem,
     path: &Path,
+    bundled: Option<usize>,
     reader: &mut dyn FnMut(&mut dyn Entry) -> Result<()>,
 ) -> Result<()> {
+    match bundled {
+        Some(index) => read_payload(open_bundled(fs, path, index)?, reader),
+        None => read_payload(open_msix(fs, path)?, reader),
+    }
+}
+
+fn read_payload<R>(
+    mut package: msix::Reader<R>,
+    reader: &mut dyn FnMut(&mut dyn Entry) -> Result<()>,
+) -> Result<()>
+where
+    R: Read + Seek,
+{
     let failed = failed(Archive::Msix);
-    let mut package = msix::Reader::new(open(fs, path)?).map_err(&failed)?;
     let mut files = package.files().map_err(&failed)?;
 
     while let Some(mut file) = files.next_file().map_err(&failed)? {
@@ -266,9 +389,22 @@ pub(super) fn read_msix(
 }
 
 /// The programs which the manifest of an msix has as its applications.
-pub(super) fn applications(fs: &dyn Filesystem, path: &Path) -> Result<Vec<String>> {
+pub(super) fn applications(
+    fs: &dyn Filesystem,
+    path: &Path,
+    bundled: Option<usize>,
+) -> Result<Vec<String>> {
+    match bundled {
+        Some(index) => read_applications(open_bundled(fs, path, index)?),
+        None => read_applications(open_msix(fs, path)?),
+    }
+}
+
+fn read_applications<R>(mut package: msix::Reader<R>) -> Result<Vec<String>>
+where
+    R: Read + Seek,
+{
     let failed = failed(Archive::Msix);
-    let mut package = msix::Reader::new(open(fs, path)?).map_err(&failed)?;
     let mut files = package.files().map_err(&failed)?;
 
     while let Some(file) = files.next_file().map_err(&failed)? {

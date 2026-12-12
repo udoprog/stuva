@@ -225,7 +225,11 @@ pub fn pick<'a>(release: &'a Release, host: &Host, pick: Pick<'_>) -> Result<&'a
             match score.archive {
                 Archive::TarGz | Archive::Zip => common.push((score, asset)),
                 Archive::TarXz | Archive::TarZst => other.push((score, asset)),
-                Archive::Deb | Archive::Rpm | Archive::Msi | Archive::Msix => {
+                Archive::Deb
+                | Archive::Rpm
+                | Archive::Msi
+                | Archive::Msix
+                | Archive::MsixBundle => {
                     packages.push((score, asset));
                 }
             }
@@ -263,7 +267,7 @@ pub fn pick<'a>(release: &'a Release, host: &Host, pick: Pick<'_>) -> Result<&'a
 
     match candidates.as_slice() {
         [] => bail!(
-            "none of the files in {} are a .tar.gz, .zip, .tar.xz, .tar.zst, .deb, .rpm, .msi or .msix for {host}{}{}{}{}",
+            "none of the files in {} are a .tar.gz, .zip, .tar.xz, .tar.zst, .deb, .rpm, .msi, .msix or .msixbundle for {host}{}{}{}{}",
             release.tag_name,
             match pick.filter {
                 Some(filter) => format!(" with {filter:?} in its name"),
@@ -411,6 +415,7 @@ fn score(name: &str, host: &Host) -> Option<Score> {
         Archive::TarZst => 3,
         Archive::Deb | Archive::Msi => 4,
         Archive::Rpm | Archive::Msix => 5,
+        Archive::MsixBundle => 6,
     };
 
     Some(Score {
@@ -755,6 +760,23 @@ pub(crate) mod tests {
             ),
             ("windows", vec!["a-x64.msix", "a-x64.msi"], "a-x64.msi"),
             ("windows", vec!["a-arm64.msix", "a-x64.msix"], "a-x64.msix"),
+            ("windows", vec!["a.msixbundle", "a-x64.msix"], "a-x64.msix"),
+            ("windows", vec!["a.msixbundle", "a-x86.msi"], "a-x86.msi"),
+            (
+                "windows",
+                vec!["a_neutral.msixbundle", "a_neutral.msix"],
+                "a_neutral.msix",
+            ),
+            (
+                "aarch64-windows",
+                vec!["a_x86_x64_arm64.msixbundle"],
+                "a_x86_x64_arm64.msixbundle",
+            ),
+            (
+                "windows",
+                vec!["a-arm64.msixbundle", "a-x64.msixbundle"],
+                "a-x64.msixbundle",
+            ),
         ] {
             let target = HOST.with(parse_platform(platform).unwrap());
             assert_eq!(
@@ -904,7 +926,7 @@ pub(crate) mod tests {
         let error = picked(&HOST, "v1", &["a-macos.zip"], Pick::default()).unwrap_err();
         assert!(!error.contains("--platform"), "{error}");
         assert!(
-            error.contains(".zip, .tar.xz, .tar.zst, .deb, .rpm, .msi or .msix"),
+            error.contains(".zip, .tar.xz, .tar.zst, .deb, .rpm, .msi, .msix or .msixbundle"),
             "{error}"
         );
 

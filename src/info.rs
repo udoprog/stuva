@@ -268,9 +268,11 @@ impl InUse<'_> {
         let package = argument(&self.install.name);
         let programs = programs(self.exposed);
 
-        // What is for another platform is another file of the same release.
+        // What is for another platform is another file of the same release, or in
+        // the same bundle.
         let other = hint::install(self.install, &app.host, false);
-        let force = self.install.repo.is_some() && replaceable;
+        let is_other = self.install.repo.is_some() || hint::is_bundle(self.install);
+        let force = is_other && replaceable;
         let force = if force { " --force" } else { "" };
         hints.add("platform", format!("{other} --platform <PLATFORM>{force}"));
 

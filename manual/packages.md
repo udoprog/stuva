@@ -25,7 +25,7 @@ stuva install ./tool-1.0.zip
 
 Archives can be `.tar.gz`, `.zip`, `.tar.xz` or `.tar.zst`. What they are is
 determined from what is in them rather than what they are called. A `.deb`,
-`.rpm`, `.msi` or `.msix` works as well, see [Packages for other
+`.rpm`, `.msi`, `.msix` or `.msixbundle` works as well, see [Packages for other
 systems](#packages-for-other-systems).
 
 For releases, stuva picks the file that is for your platform. If there are
@@ -75,8 +75,8 @@ changes nothing, and you have to use the name of the package.
 
 ### Packages for other systems
 
-A `.deb`, `.rpm`, `.msi`, `.msix` or `.appx` is unpacked into a directory of its
-own, like any other archive:
+A `.deb`, `.rpm`, `.msi`, `.msix`, `.msixbundle`, `.appx` or `.appxbundle` is
+unpacked into a directory of its own, like any other archive:
 
 ```sh
 stuva install ./tool_1.0-1_amd64.deb
@@ -103,15 +103,27 @@ Links in a `.deb` or `.rpm` to something else in it by its full path, like
 `/opt/tool/run`, are changed to lead to where it is unpacked. Those that lead to
 something outside of the package are left out, and you are told which ones.
 
+An `.msixbundle` has an `.msix` for each architecture in it, and stuva installs
+the one that is for yours. If there is none, one that is for any architecture is
+used, and then one that your architecture can run as well. To get another one,
+tell which architecture you want:
+
+```sh
+stuva install ./tool-1.0.msixbundle --platform aarch64-windows
+```
+
+Updates then stay with that architecture. What a bundle has for other languages
+and sizes of the screen is left out.
+
 An `.msi` with its files next to it, such as in a `.cab`, can't be installed.
-Neither can an `.msixbundle`, but it is a `.zip` which you can take the `.msix`
-for your architecture out of.
+Neither can anything that is encrypted, such as an `.emsixbundle`.
 
 If a release has an archive for your platform, that is what stuva picks. Without
 one, or if it does not say what it is for and so could be the source code, it
 picks the package that is for your platform. If there are several kinds of the
-same package, a `.deb` is used over an `.rpm`, and an `.msi` over an `.msix`. To
-get a package even if there is an archive, ask for it:
+same package, a `.deb` is used over an `.rpm`, and an `.msi` over an `.msix`,
+which is used over an `.msixbundle`. To get a package even if there is an
+archive, ask for it:
 
 ```sh
 stuva install owner/repo --asset .deb

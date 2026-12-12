@@ -15,7 +15,7 @@ use std::io::{self, BufReader, ErrorKind, Read};
 use std::path::Path;
 
 use crate::fs::{Filesystem, ReadFile};
-use crate::platform::Os;
+use crate::platform::{Host, Os};
 
 pub use self::entry::{Entry, EntryKind};
 pub use self::error::Error;
@@ -35,6 +35,16 @@ pub enum Archive {
     Rpm,
     Msi,
     Msix,
+    /// Several of the one above, such as for different architectures.
+    MsixBundle,
+}
+
+/// What to read in an archive, which is all of it unless it is a bundle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Selection {
+    archive: Archive,
+    /// Which of the packages in a bundle.
+    package: Option<usize>,
 }
 
 /// File extensions of the archives which are supported.
@@ -51,10 +61,15 @@ const EXTS: &[(&str, Archive)] = &[
     (".msi", Archive::Msi),
     (".msix", Archive::Msix),
     (".appx", Archive::Msix),
+    (".msixbundle", Archive::MsixBundle),
+    (".appxbundle", Archive::MsixBundle),
 ];
 
 /// What tells an msix from any other zip archive.
 const MSIX_MANIFEST: &str = "AppxManifest.xml";
+
+/// The same for a bundle of them.
+const BUNDLE_MANIFEST: &str = "AppxMetadata/AppxBundleManifest.xml";
 
 /// How much earlier data an archive can ask to be kept in memory while it is
 /// decompressed. This covers `xz -9` (64 MiB) and `zstd -19 --long=27`
@@ -104,11 +119,7 @@ impl Archive {
         let found = match magic.as_slice() {
             [0x1f, 0x8b, ..] => return Ok(Self::TarGz),
             [b'P', b'K', 3 | 5, 4 | 6, ..] => {
-                return Ok(if has_manifest(open()?) {
-                    Self::Msix
-                } else {
-                    Self::Zip
-                });
+                return zip_type(open()?).map_err(|e| e.with_path(path));
             }
             [0xfd, b'7', b'z', b'X', b'Z', 0, ..] => return Ok(Self::TarXz),
             [0x28, 0xb5, 0x2f, 0xfd, ..] => return Ok(Self::TarZst),
@@ -143,7 +154,7 @@ impl Archive {
     pub fn package_os(self) -> Option<Os> {
         match self {
             Self::Deb | Self::Rpm => Some(Os::Linux),
-            Self::Msi | Self::Msix => Some(Os::Windows),
+            Self::Msi | Self::Msix | Self::MsixBundle => Some(Os::Windows),
             Self::TarGz | Self::Zip | Self::TarXz | Self::TarZst => None,
         }
     }
@@ -159,6 +170,43 @@ impl Archive {
         matches!(self, Self::Deb | Self::Rpm)
     }
 
+    /// Select what to read to install this for `host`.
+    pub fn select(self, fs: &dyn Filesystem, path: &Path, host: &Host) -> Result<Selection> {
+        let package = match self {
+            Self::MsixBundle => {
+                Some(self::package::pick(fs, path, host).map_err(|e| e.with_path(path))?)
+            }
+            _ => None,
+        };
+
+        Ok(Selection {
+            archive: self,
+            package,
+        })
+    }
+}
+
+impl From<Archive> for Selection {
+    #[inline]
+    fn from(archive: Archive) -> Self {
+        Self {
+            archive,
+            package: None,
+        }
+    }
+}
+
+impl Selection {
+    /// The type of the archive that this is in.
+    pub fn archive(&self) -> Archive {
+        self.archive
+    }
+
+    /// Whether this is only a part of what is in the archive.
+    pub fn is_part(&self) -> bool {
+        self.package.is_some()
+    }
+
     /// Read what a package says about itself, or `None` if this is not one.
     pub fn metadata(&self, fs: &dyn Filesystem, path: &Path) -> Result<Option<Metadata>> {
         self::package::metadata(*self, fs, path).map_err(|e| e.with_path(path))
@@ -167,8 +215,10 @@ impl Archive {
     /// The paths of the programs which a package itself says that it is about,
     /// as they are written in it. Only an msix tells.
     pub fn applications(&self, fs: &dyn Filesystem, path: &Path) -> Result<Vec<String>> {
-        match self {
-            Self::Msix => self::package::applications(fs, path).map_err(|e| e.with_path(path)),
+        match self.archive {
+            Archive::Msix | Archive::MsixBundle => {
+                self::package::applications(fs, path, self.package).map_err(|e| e.with_path(path))
+            }
             _ => Ok(Vec::new()),
         }
     }
@@ -196,15 +246,17 @@ impl Archive {
                 }
             };
 
-            match self {
-                Self::TarGz => self::tar_gz::read(fs, path, reader),
-                Self::Zip => self::zip::read(fs, path, reader),
-                Self::TarXz => self::tar_xz::read(fs, path, reader),
-                Self::TarZst => self::tar_zst::read(fs, path, reader),
-                Self::Deb => self::package::read_deb(fs, path, reader),
-                Self::Rpm => self::package::read_rpm(fs, path, reader),
-                Self::Msi => self::package::read_msi(fs, path, reader),
-                Self::Msix => self::package::read_msix(fs, path, reader),
+            match self.archive {
+                Archive::TarGz => self::tar_gz::read(fs, path, reader),
+                Archive::Zip => self::zip::read(fs, path, reader),
+                Archive::TarXz => self::tar_xz::read(fs, path, reader),
+                Archive::TarZst => self::tar_zst::read(fs, path, reader),
+                Archive::Deb => self::package::read_deb(fs, path, reader),
+                Archive::Rpm => self::package::read_rpm(fs, path, reader),
+                Archive::Msi => self::package::read_msi(fs, path, reader),
+                Archive::Msix | Archive::MsixBundle => {
+                    self::package::read_msix(fs, path, self.package, reader)
+                }
             }
         };
 
@@ -216,11 +268,28 @@ impl Archive {
     }
 }
 
-/// Whether a zip archive has the manifest of an msix. One which is damaged is
-/// left to be dealt with once it is read.
-fn has_manifest(file: Box<dyn ReadFile>) -> bool {
-    ::zip::ZipArchive::new(BufReader::new(file))
-        .is_ok_and(|archive| archive.index_for_name(MSIX_MANIFEST).is_some())
+/// Tell what is based on a zip archive from any other one by the manifest in
+/// it. One which is damaged is left to be dealt with once it is read.
+fn zip_type(file: Box<dyn ReadFile>) -> Result<Archive> {
+    let Ok(archive) = ::zip::ZipArchive::new(BufReader::new(file)) else {
+        return Ok(Archive::Zip);
+    };
+
+    // It starts like one, so this is the end of another one that is stored in
+    // it, which is what is left if it has been cut off.
+    if archive.offset() != 0 {
+        return Err(Kind::ZipCutOff.into());
+    }
+
+    let has = |name| archive.index_for_name(name).is_some();
+
+    Ok(if has(MSIX_MANIFEST) {
+        Archive::Msix
+    } else if has(BUNDLE_MANIFEST) {
+        Archive::MsixBundle
+    } else {
+        Archive::Zip
+    })
 }
 
 impl fmt::Display for Archive {
@@ -235,6 +304,7 @@ impl fmt::Display for Archive {
             Self::Rpm => write!(f, "rpm"),
             Self::Msi => write!(f, "msi"),
             Self::Msix => write!(f, "msix"),
+            Self::MsixBundle => write!(f, "msixbundle"),
         }
     }
 }
@@ -248,7 +318,7 @@ mod tests {
     use lzma_rust2::{XzOptions, XzWriter};
     use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 
-    use super::{Archive, Error};
+    use super::{Archive, Error, Selection};
     use crate::fs::{Filesystem, MemoryFs};
 
     const PATH: &str = "/archive";
@@ -305,7 +375,7 @@ mod tests {
 
         let archive = Archive::detect(fs, path).map_err(chain)?;
 
-        archive
+        Selection::from(archive)
             .read(fs, path, &mut |entry| {
                 entry.reader().read_to_string(&mut out).unwrap();
                 Ok::<_, Error>(())
@@ -452,7 +522,9 @@ mod tests {
             ("a.MSI", Some(("a", Archive::Msi))),
             ("a.msix", Some(("a", Archive::Msix))),
             ("a.appx", Some(("a", Archive::Msix))),
-            ("a.msixbundle", None),
+            ("a.msixbundle", Some(("a", Archive::MsixBundle))),
+            ("a.AppxBundle", Some(("a", Archive::MsixBundle))),
+            ("a.emsixbundle", None),
             ("a.tar.bz2", None),
             ("a.xz", None),
         ] {
