@@ -33,7 +33,7 @@ impl Strategy for Flat {
         }
 
         // Scripts are just as likely to be for building or installing the
-        // project, so only one which is named after it is trusted.
+        // package, so only one which is named after it is trusted.
         if plan.links.is_empty()
             && let Some(path) = scripts
                 .iter()

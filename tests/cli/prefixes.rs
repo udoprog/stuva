@@ -42,7 +42,7 @@ impl Env {
 }
 
 #[tokio::test]
-async fn belong_to_the_project() {
+async fn belong_to_the_package() {
     let env = Env::new().await;
     release_vodka(&env, "0.6.1", 1);
     env.ok(&[INSTALL, &["--no-desktop"]].concat()).await;

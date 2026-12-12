@@ -54,7 +54,7 @@ detect = ["linux/run.sh", "linux/setup.sh", "bin/*.exe"]
   `--platform`. The recipe does not match when installing for anything else. It
   can be left out if they run anywhere.
 * `wine_prefix` is for scripts that run something through Wine or Proton. With
-  `true` they get a `WINEPREFIX` that belongs to the project.
+  `true` they get a `WINEPREFIX` that belongs to the package.
 * `keep` is what the programs save next to themselves, as a list of files and
   directories such as `["*.ini", "mods"]`. They are kept when switching to
   another version, [like what you have chosen to keep](files.md). Paths are
@@ -131,7 +131,7 @@ stuva install ./game-1.2.zip --recipe wine-scripts
 stuva install ./game-1.2.zip --recipe none
 ```
 
-What you choose is remembered for the project until you remove it, and is used
+What you choose is remembered for the package until you remove it, and is used
 when it is updated or installed again. `stuva info` shows it. If there is only
 one recipe that matches it is used without being remembered, so changing or
 removing the recipe has an effect the next time.

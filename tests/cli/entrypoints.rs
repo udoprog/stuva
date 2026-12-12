@@ -238,7 +238,7 @@ async fn explains_what_can_not_be_run() {
     // Even if it got there some other way.
     let link = env.package("kit/1.0/link");
     stuva::fs::Filesystem::symlink(&env.fs, &env.path("outside"), &link).unwrap();
-    env.fails(&add("link"), "leads to something outside of the package")
+    env.fails(&add("link"), "leads to something outside of the install")
         .await;
 
     let args = ["entry", "add", "kit", "tools/run", "--as", "../run"];
@@ -335,7 +335,7 @@ async fn menu_goes_by_the_name() {
     env.ok(&[&args[..], &["--desktop"]].concat()).await;
 
     // Another name for the same program, which goes by what was decided about
-    // the project.
+    // the package.
     let path = "vodka-launcher.exe";
     let args = ["entry", "add", "vodka", path, "--as", "drink"];
     let output = env.answer(&args, "").await;

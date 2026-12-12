@@ -34,10 +34,10 @@ impl Env {
             .release("owner/apps", &format!("v{version}"), vec![asset]);
     }
 
-    /// Where an icon that was chosen for something in a project is.
-    fn asset(&self, project: &str, data: &[u8], extension: &str) -> PathBuf {
+    /// Where an icon that was chosen for something in a package is.
+    fn asset(&self, package: &str, data: &[u8], extension: &str) -> PathBuf {
         let name = format!("{:032x}.{extension}", xxh3_128(data));
-        self.path("share/stuva/assets").join(project).join(name)
+        self.path("share/stuva/assets").join(package).join(name)
     }
 
     /// Everything that is in the directory of assets.
@@ -143,7 +143,7 @@ async fn default_for_windows() {
 }
 
 #[tokio::test]
-async fn chosen_ones_belong_to_the_project() {
+async fn chosen_ones_belong_to_the_package() {
     let env = Env::new().await;
     release_vodka(&env, "0.6.1", 1);
     let install = ["install", "owner/vodka", "--platform", "windows"];

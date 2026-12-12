@@ -17,7 +17,7 @@ impl Strategy for ByRecipe {
         };
 
         if cx.name.is_empty() {
-            return Err(String::from("the name of the project is not known"));
+            return Err(String::from("the name of the package is not known"));
         }
 
         let programs = recipe.programs(cx.name).map_err(|e| format!("{e:#}"))?;

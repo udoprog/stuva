@@ -65,7 +65,7 @@ enum Command {
         /// Name something to run in it, like `stuva entry add` does for what is
         /// installed. Can be repeated.
         ///
-        /// The path is relative to the directory of the package. Without a name
+        /// The path is relative to the directory of the install. Without a name
         /// it is run by that of the file. Put `./` before a path if there is a
         /// `=` in the first part of it.
         #[arg(long = "entry", value_name = "[NAME=]PATH")]
@@ -93,9 +93,9 @@ enum Command {
         #[arg(required = true, value_name = "PACKAGE")]
         packages: Vec<String>,
     },
-    /// Switch to another version which is installed.
+    /// Switch to another install of a package.
     Use {
-        /// The version to use, as <name>@<version>.
+        /// The install to use, as <name>@<version>.
         package: String,
         #[command(flatten)]
         missing: MissingArgs,
@@ -114,10 +114,10 @@ enum Command {
     /// Decide about files that were added or changed in a package since it was
     /// installed, such as settings that a program saves next to itself.
     ///
-    /// Every version of a package has a directory of its own. What you keep is
-    /// moved along to whichever version is in use, and what you ignore is
-    /// removed along with the version that it is in. A version with anything
-    /// else in it is not removed without --force.
+    /// Every install, which is one version of a package, has a directory of its
+    /// own. What you keep is moved along to whichever install is in use, and
+    /// what you ignore is removed along with the install that it is in. One
+    /// with anything else in it is not removed without --force.
     Files {
         #[command(subcommand)]
         command: FilesCommand,
@@ -125,7 +125,8 @@ enum Command {
     /// Remove what is installed.
     ///
     /// Programs for Windows have a Wine prefix, which is removed along with the
-    /// last version. That includes anything which was saved in it.
+    /// last install of the package. That includes anything which was saved in
+    /// it.
     #[command(visible_alias = "rm")]
     Remove {
         /// What to remove, as <name>@<version> or <name> for all versions.
@@ -135,18 +136,17 @@ enum Command {
         #[arg(short, long)]
         force: bool,
     },
-    /// Remove old versions of what is installed.
+    /// Remove old installs of packages.
     ///
-    /// This keeps the version in use and those that were used most recently,
-    /// up to `keep_versions` in the configuration, which is 2 by default. It
-    /// also removes the archives in the cache that are no longer needed.
+    /// This keeps the install in use and those that were used most recently, up
+    /// to `keep_versions` in the configuration, which is 2 by default. It also
+    /// removes the archives in the cache that are no longer needed.
     Prune {
-        /// The names of what to remove old versions of, which is everything by
-        /// default.
+        /// The names of the packages to remove old installs of, which is all of
+        /// them by default.
         #[arg(value_name = "PACKAGE")]
         packages: Vec<String>,
-        /// Remove versions even if they have changed since they were
-        /// installed.
+        /// Remove them even if they have changed since they were installed.
         #[arg(short, long)]
         force: bool,
     },
@@ -203,8 +203,8 @@ enum FilesCommand {
     Keep {
         /// The name of the package.
         package: String,
-        /// What to keep, relative to the directory of the package. This can also
-        /// be a pattern, where `*` is anything other than a `/`.
+        /// What to keep, relative to the directory of the install. This can
+        /// also be a pattern, where `*` is anything other than a `/`.
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<String>,
     },
@@ -240,8 +240,8 @@ enum EntryCommand {
     Add {
         /// The name of the package.
         package: String,
-        /// The file to run, relative to the directory of the package. What looks
-        /// like programs is listed if this is left out.
+        /// The file to run, relative to the directory of the install. What
+        /// looks like programs is listed if this is left out.
         path: Option<String>,
         /// What to run it by, instead of the name of the file.
         #[arg(long = "as", value_name = "NAME")]
@@ -264,7 +264,7 @@ enum EntryCommand {
         /// What to run it by from now on.
         #[arg(long = "as", value_name = "NAME")]
         new_name: Option<String>,
-        /// The file to run, relative to the directory of the package.
+        /// The file to run, relative to the directory of the install.
         #[arg(long)]
         path: Option<String>,
         #[command(flatten)]

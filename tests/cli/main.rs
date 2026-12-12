@@ -945,7 +945,7 @@ async fn removing_can_be_retried() {
 }
 
 impl Env {
-    /// Install versions of a project one after the other, keeping all of them.
+    /// Install versions of a package one after the other, keeping all of them.
     async fn install_versions(&self, name: &str, versions: &[&str]) {
         self.configure("keep_versions = 100\n");
 
@@ -958,7 +958,7 @@ impl Env {
         self.configure("");
     }
 
-    /// The versions of a project which are there, both recorded and on disk.
+    /// The versions of a package which are there, both recorded and on disk.
     async fn versions(&self, name: &str) -> Vec<String> {
         let output = self.ok(&["list"]).await.stdout;
 
@@ -1174,7 +1174,7 @@ async fn failing_to_remove_old_versions_does_not_fail_updates() {
             assert!(env.exists(env.path("share/man/man1/tool.1")), "{after}");
             env.ok(&["verify", "tool@2.0"]).await;
 
-            if output.stderr.contains("could not clean up old versions") {
+            if output.stderr.contains("could not clean up old installs") {
                 warned += 1;
             }
         }
@@ -1298,7 +1298,7 @@ async fn windows_is_asked_about_once() {
     assert!(env.text("bin/vodka").contains("vodka/0.7.0/vodka.exe"));
     assert!(env.text(DESKTOP).contains("vodka/0.7.0\n"));
 
-    // It is once the project is gone.
+    // It is once the package is gone.
     env.ok(&["remove", "vodka"]).await;
     let output = env.answer(&args, "").await;
     assert!(output.stderr.contains(ASKS_WINDOWS), "{output:#?}");

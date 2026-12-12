@@ -3552,7 +3552,7 @@ impl App {
         }
 
         for e in errors {
-            tracing::warn!("could not clean up old versions, see `stuva prune`: {e:#}");
+            tracing::warn!("could not clean up old installs, see `stuva prune`: {e:#}");
         }
     }
 
@@ -3898,7 +3898,7 @@ fn recover(fs: &dyn Filesystem, staging: &Path) -> Result<()> {
 /// fails.
 fn undo(fs: &dyn Filesystem, carried: Carried) {
     if let Err(e) = carried.undo(fs) {
-        tracing::warn!("could not undo what was carried over to another version: {e:#}");
+        tracing::warn!("could not undo what was carried over to another install: {e:#}");
     }
 }
 

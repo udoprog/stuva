@@ -315,7 +315,7 @@ async fn removing_the_only_copy() {
     env.ok(&["remove", "app", "--force"]).await;
     assert!(!env.exists(env.package("app")));
 
-    // What was decided is forgotten along with the rest of the project.
+    // What was decided is forgotten along with the rest of the package.
     env.ok(&["install", "owner/app"]).await;
     let output = env.ok(&["info", "app"]).await;
     assert!(!output.stdout.contains("keeps"), "{output:#?}");

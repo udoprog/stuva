@@ -15,8 +15,8 @@ pub struct Config {
     /// How many installs of each package to keep when old ones are removed,
     /// including the active one.
     pub keep_versions: NonZeroUsize,
-    /// How many of the last installations to keep the archives of, on top of
-    /// those of everything which is installed.
+    /// How many of the last things that were installed to keep the archives of,
+    /// on top of those of everything which is installed.
     pub keep_archives: u32,
     /// How many things to work on at the same time.
     pub parallel: NonZeroUsize,

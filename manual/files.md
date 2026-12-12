@@ -1,10 +1,10 @@
 # Files that programs save
 
 Some programs save their settings next to themselves, or have you put things
-like mods there. Every version of a package has [a directory of its
-own](strategies.md), so what is saved in one is not in the next. stuva tells you
-about such files, and you decide what to do with them: they are either kept or
-ignored.
+like mods there. Every install, which is one version of a package, has [a
+directory of its own](strategies.md), so what is saved in one is not in the
+next. stuva tells you about such files, and you decide what to do with them:
+they are either kept or ignored.
 
 ## When there is a new version
 
@@ -35,16 +35,16 @@ warning: game: game.ini is the one that was kept, and the one which came with th
 
 * What is **kept** follows along to whichever version is in use, both when
   updating and when going back with `stuva use`.
-* What is **ignored** stays where it is, and goes away along with the version
+* What is **ignored** stays where it is, and goes away along with the install
   that it is in. This is for logs, caches and other things that can be created
   again.
 
 ## Telling what to keep
 
-Paths are relative to the directory of the package. One of a directory is about
+Paths are relative to the directory of the install. One of a directory is about
 everything in it, including what is not there yet, so `mods` also keeps the mods
-that you add later. They can be patterns, where `*` is anything other than a `/`,
-and don't depend on case:
+that you add later. They can be patterns, where `*` is anything other than a
+`/`, and don't depend on case:
 
 ```sh
 stuva files keep game 'saves/*.dat'
@@ -58,7 +58,7 @@ stuva files keep game data
 stuva files ignore game data/cache
 ```
 
-What you decide is about every version of the package. Use `stuva files forget`
+What you decide is about every install of the package. Use `stuva files forget`
 to take it back, which does not move or remove anything:
 
 ```sh
@@ -101,7 +101,7 @@ of the same thing, along with what you have decided.
 
 ## When there are two of them
 
-There is only ever one copy of what is kept, as an ordinary file in the version
+There is only ever one copy of what is kept, as an ordinary file in the install
 that is in use. Nothing is replaced to make room for it:
 
 * If the new version comes with a file by the same name, the one that you kept is
@@ -120,10 +120,10 @@ had.
 
 ## When removing
 
-A version with files that you have not decided on is not removed, neither by
+An install with files that you have not decided on is not removed, neither by
 `stuva remove`, `stuva prune` nor once an update is in place. You are told what
 they are and how to keep or ignore them. The same goes for the only copy of
-something that is kept, so removing the last version of a package does not take
+something that is kept, so removing the last install of a package does not take
 your settings with it:
 
 ```text
@@ -136,13 +136,13 @@ error: game 1.3 has changed since it was installed, use --force to remove it any
 this is the only copy of what is kept
 ```
 
-If `stuva remove` is refused for one version of a package, none of the versions
-that you asked for are removed. Other packages in the same command still are.
+If `stuva remove` is refused for one install of a package, none of those that
+you asked for are removed. Other packages in the same command still are.
 
 `--force` removes them along with everything in them. Reinstalling a version with
 `stuva install --force` also goes past what is undecided, but brings along what
 is kept.
 
 Programs for Windows that save things in places like `AppData` do so in [their
-Wine prefix](windows.md#where-they-keep-their-files) instead, which all versions
-share already.
+Wine prefix](windows.md#where-they-keep-their-files) instead, which all installs
+of a package share already.

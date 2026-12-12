@@ -223,7 +223,7 @@ fn nested() {
 }
 
 #[test]
-fn script_named_after_the_project() {
+fn script_named_after_the_package() {
     check(
         "neofetch",
         &[Script("n/neofetch"), Script("n/install.sh")],

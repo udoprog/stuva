@@ -4,11 +4,11 @@ stuva works without any configuration, since everything has a default. If you
 want to change something, do so in `~/.config/stuva/config.toml`:
 
 ```toml
-# How many versions of each package to keep when old ones are removed, including
+# How many installs of each package to keep when old ones are removed, including
 # the one in use. This is at least 1.
 keep_versions = 2
 
-# How many of the last installations to keep the archives of.
+# How many of the last things that were installed to keep the archives of.
 keep_archives = 5
 
 # How many things to work on at the same time.
@@ -48,9 +48,9 @@ they have changed. Those that are no longer needed are removed once something
 has been installed or updated, and by `stuva prune`. The ones that are kept
 belong to:
 
-* Every version that is installed.
-* The last `keep_archives` installations, even if those have been removed
-  since.
+* Every install.
+* The last `keep_archives` things that were installed, even if they have been
+  removed since.
 
 ```sh
 # What is in it

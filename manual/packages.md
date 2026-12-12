@@ -86,7 +86,9 @@ belongs to another package is never replaced.
 *  ripgrep  16.0.0  github.com/BurntSushi/ripgrep
 ```
 
-The versions in use are marked with a `*`.
+Each line is an **install**, which is one version of a package. A package can
+have several installs next to each other, and the one that is in use is marked
+with a `*`.
 
 To see everything about something that is installed, ask for it by name:
 
@@ -117,12 +119,12 @@ ripgrep
 ```
 
 The platform, whether it is in the menu of applications and any
-[recipe](recipes.md) that you have chosen are about the package as a whole, and so
-is [what to keep or ignore](files.md), while the rest is told for each version.
-What you have [named yourself](entrypoints.md) is marked as explicit, and what
-you have changed as modified. `<name>@<version>` limits it to one of them. Something which was not
-installed from GitHub is shown with the URL that it came from, and programs for
-Windows with [where they keep their
+[recipe](recipes.md) that you have chosen are about the package as a whole, and
+so is [what to keep or ignore](files.md), while the rest is told for each
+install. What you have [named yourself](entrypoints.md) is marked as explicit,
+and what you have changed as modified. `<name>@<version>` limits it to one of
+them. Something which was not installed from GitHub is shown with the URL that
+it came from, and programs for Windows with [where they keep their
 files](windows.md#where-they-keep-their-files).
 
 ## Updating
@@ -168,7 +170,7 @@ Files that you [keep](files.md) follow along in both directions.
 
 ## Old versions
 
-Once an update is in place, versions of the same package from before the
+Once an update is in place, installs of the same package from before the
 previous one are removed:
 
 ```text
@@ -195,7 +197,7 @@ updating, either for every package or for those that you name:
 This also removes archives from [the cache](configuration.md#the-cache) which
 are no longer needed, and what is freed includes those.
 
-There are two versions left of each package, unless you set
+There are two installs left of each package, unless you set
 [`keep_versions`](configuration.md) to something else. The one in use is never
 removed. Neither is one where anything has been modified or added since it was
 installed, unless you have decided to [ignore it](files.md): `stuva prune` lists
@@ -233,12 +235,12 @@ stuva remove ripgrep@14.1.0
 ```
 
 If anything has been modified or added since it was installed, it is listed and
-the package is left alone unless you use `--force`. That includes every version
-which you asked to remove, even if only one of them has changed. This does not go
-for what you have decided to ignore, but does for [the only copy of what you
+the package is left alone unless you use `--force`. That includes every install
+which you asked to remove, even if only one of them has changed. This does not
+go for what you have decided to ignore, but does for [the only copy of what you
 keep](files.md#when-removing).
 
-Removing the last version of something for Windows also removes [its Wine
+Removing the last install of something for Windows also removes [its Wine
 prefix](windows.md#removing-them), including anything that was saved in it.
 
 ## In scripts

@@ -41,9 +41,9 @@ stuva install skuza-oss/vodka --platform windows --desktop
 
 ## What is remembered
 
-Your answers are stored for the project, whether you gave them as options or
+Your answers are stored for the package, whether you gave them as options or
 when asked. Updating it or installing it again goes by them without asking, and
-they are forgotten once you remove the last version of it.
+they are forgotten once you remove the last install of it.
 
 To change your mind, install it again with another option. If that version is
 already installed, what was unpacked is left as it is:
@@ -106,7 +106,7 @@ STUVA_WINE=proton
 ## Where they keep their files
 
 Wine and Proton keep a directory with a `C:` drive and settings, which is called
-a prefix. Every project gets its own, so what one program does to its settings
+a prefix. Every package gets its own, so what one program does to its settings
 does not affect another. `stuva info` shows where they are:
 
 ```text
@@ -126,7 +126,7 @@ If you switch between the two, what you have saved with one is not there with th
 other. Each is created the first time that it is used, which takes a moment and
 can take up more than a gigabyte.
 
-All programs of a project use the same ones, and so do all of its versions.
+All programs of a package use the same ones, and so do all of its installs.
 Updating it or switching to another version keeps your saves and settings. This
 is not so for what a program saves next to itself rather than on the `C:` drive,
 which you can [have stuva keep](files.md).
@@ -156,7 +156,7 @@ up. You can still ask for it with `--platform windows`.
 
 ### Removing them
 
-The prefixes are removed along with the last version of a project, and **so is
+The prefixes are removed along with the last install of a package, and **so is
 everything in them, such as saves and settings**. Make a copy first if there is
 something that you want to keep:
 
@@ -167,7 +167,7 @@ something that you want to keep:
 
 This does not need `--force`. Links in a prefix are removed, but never what they
 lead to, such as the rest of your system which is the `Z:` drive. As long as any
-version is left the prefixes are too, so `stuva prune` and `stuva update` do not
+install is left the prefixes are too, so `stuva prune` and `stuva update` do not
 touch them.
 
 ### Using another one

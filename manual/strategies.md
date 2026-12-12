@@ -59,7 +59,7 @@ Directories that everything in the archive is wrapped in are ignored.
    `bin` directory at the root, in `usr` or in `usr/local`.
 2. **flat** is for archives with programs at the root, next to whatever they
    need. A script is only exposed if there are no other programs, and it is
-   named after the project.
+   named after the package.
 3. **lone** is for archives with a single program somewhere inside of them.
 
 Programs are recognized by their contents rather than by what they are called,
@@ -117,6 +117,6 @@ decompressed is also refused. `xz -9` and `zstd --long=27` stay within that.
 
 ## If something goes wrong
 
-An installation is recorded once everything is in place. If it fails before
-that, what was there before is restored. If stuva is killed, running the same
-command again picks up from there.
+An install is recorded once everything is in place. If it fails before that,
+what was there before is restored. If stuva is killed, running the same command
+again picks up from there.

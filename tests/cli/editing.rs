@@ -371,7 +371,7 @@ async fn menu_for_any_program() {
     assert_eq!(env.menu(), ["b.desktop", "tool.desktop"]);
     assert!(env.entry("b").contains("\nName=b\n"));
 
-    // The answer for the project is about something else.
+    // The answer for the package is about something else.
     env.ok(&["install", "owner/tool", "--no-desktop"]).await;
     assert_eq!(env.menu(), ["b.desktop", "tool.desktop"]);
     env.tool("2.0", &["tool"]);
@@ -384,7 +384,7 @@ async fn menu_for_any_program() {
 }
 
 #[tokio::test]
-async fn menu_goes_before_the_project() {
+async fn menu_goes_before_the_package() {
     let env = Env::new().await;
     release_vodka(&env, "0.6.1", 1);
     let install = ["install", "owner/vodka", "--platform", "windows"];
@@ -396,7 +396,7 @@ async fn menu_goes_before_the_project() {
     edit(&env, name, &["--title", "Drink"]).await;
     assert!(env.menu().is_empty());
 
-    // The rest of it still goes by the project.
+    // The rest of it still goes by the package.
     let with = |option| [&install[..], &[option]].concat();
     env.ok(&with("--desktop")).await;
     assert!(env.entry("vodka-launcher").contains("\nName=Drink\n"));

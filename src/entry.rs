@@ -327,7 +327,7 @@ impl File {
         };
 
         if !real.starts_with(fs.canonicalize(dir).with_context(context)?) {
-            bail!("{path} leads to something outside of the package");
+            bail!("{path} leads to something outside of the install");
         }
 
         let metadata = fs.metadata(&real).with_context(context)?;
@@ -845,7 +845,7 @@ mod tests {
 
         for path in ["d", "../outside"] {
             let error = look(path).unwrap_err().to_string();
-            assert!(error.contains("outside of the package"), "{error}");
+            assert!(error.contains("outside of the install"), "{error}");
         }
     }
 }
