@@ -1,3 +1,4 @@
+use std::io::Write;
 use std::path::Path;
 
 use flate2::Compression;
@@ -23,6 +24,10 @@ pub(crate) enum Item {
     Gui(&'static str),
     Script(&'static str),
     Text(&'static str),
+    /// A script with something in it.
+    Run(&'static str, &'static str),
+    /// Any other file with something in it.
+    File(&'static str, &'static str),
     Man(&'static str),
     Link(&'static str, &'static str),
     Hard(&'static str, &'static str),
@@ -31,11 +36,50 @@ pub(crate) enum Item {
 use Item::*;
 
 pub(crate) fn tree(items: &[Item]) -> Tree {
-    let encoder = GzEncoder::new(Vec::new(), Compression::fast());
-    let mut builder = tar::Builder::new(encoder);
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(&tar(items)).unwrap();
+    scan(Archive::TarGz, &encoder.finish().unwrap())
+}
+
+/// The same for what is in a deb.
+fn deb(items: &[Item]) -> Tree {
+    let control = File(
+        "control",
+        "Package: tool\nVersion: 1.0-1\nArchitecture: all\n",
+    );
+
+    let mut out = b"!<arch>\n".to_vec();
+
+    for (name, data) in [
+        ("debian-binary", b"2.0\n".to_vec()),
+        ("control.tar", tar(&[control])),
+        ("data.tar", tar(items)),
+    ] {
+        let size = data.len();
+        let header = format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{size:<10}`\n", 0, 0, 0, 644);
+        out.extend(header.as_bytes());
+        out.extend(&data);
+        out.resize(out.len().next_multiple_of(2), b'\n');
+    }
+
+    scan(Archive::Deb, &out)
+}
+
+fn scan(archive: Archive, data: &[u8]) -> Tree {
+    let path = Path::new("/archive");
+    let fs = MemoryFs::new();
+    fs.put(path, data).unwrap();
+    Tree::scan(&fs, archive, path, &|_| {}).unwrap()
+}
+
+fn tar(items: &[Item]) -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
 
     for item in items {
         let mut header = tar::Header::new_gnu();
+        header.set_uid(0);
+        header.set_gid(0);
+        header.set_mtime(0);
 
         let (name, mode, data) = match *item {
             Elf(name) => (name, 0o755, elf_program(62)),
@@ -44,6 +88,8 @@ pub(crate) fn tree(items: &[Item]) -> Tree {
             Gui(name) => (name, 0o644, pe_program(0x8664, 2)),
             Script(name) => (name, 0o755, b"#!/bin/sh\n".to_vec()),
             Text(name) => (name, 0o644, b"text".to_vec()),
+            Run(name, text) => (name, 0o755, format!("#!/bin/sh\n{text}\n").into_bytes()),
+            File(name, text) => (name, 0o644, text.as_bytes().to_vec()),
             Man(name) => (name, 0o644, b".TH A 1\n".to_vec()),
             Link(name, target) | Hard(name, target) => {
                 header.set_entry_type(if matches!(item, Link(..)) {
@@ -66,12 +112,7 @@ pub(crate) fn tree(items: &[Item]) -> Tree {
             .unwrap();
     }
 
-    let data = builder.into_inner().unwrap().finish().unwrap();
-    let path = Path::new("/a.tar.gz");
-    let fs = MemoryFs::new();
-    fs.put(path, &data).unwrap();
-
-    Tree::scan(&fs, Archive::TarGz, path, &|_| {}).unwrap()
+    builder.into_inner().unwrap()
 }
 
 #[track_caller]
@@ -82,14 +123,27 @@ fn check(name: &str, items: &[Item], strategy: &str, expected: &[&str]) {
 #[track_caller]
 fn check_for(host: &Host, name: &str, items: &[Item], strategy: &str, expected: &[&str]) {
     let tree = tree(items);
+    check_tree(&tree, host, None, name, strategy, expected);
+}
+
+/// Returns the notes, where `package` is what it is for if it is a package.
+#[track_caller]
+fn check_tree(
+    tree: &Tree,
+    host: &Host,
+    package: Option<Platform>,
+    name: &str,
+    strategy: &str,
+    expected: &[&str],
+) -> Vec<String> {
     assert!(tree.rejected.is_empty(), "{:?}", tree.rejected);
 
     let cx = Context {
-        tree: &tree,
+        tree,
         host,
         name,
         recipe: None,
-        package: None,
+        package,
     };
 
     match decide(&cx) {
@@ -114,6 +168,7 @@ fn check_for(host: &Host, name: &str, items: &[Item], strategy: &str, expected: 
             links.sort();
             assert_eq!(links, expected);
             assert_eq!(found, strategy);
+            plan.notes
         }
         Outcome::Rejected(reasons) => panic!("rejected: {reasons:?}"),
     }
@@ -363,6 +418,275 @@ fn rejects() {
     }
 }
 
+const LINUX: Platform = Platform {
+    os: Some(Os::Linux),
+    arch: Some(Arch::X86_64),
+    libc: None,
+};
+
+#[track_caller]
+fn check_deb(items: &[Item], expected: &[&str]) -> Vec<String> {
+    check_tree(&deb(items), &HOST, Some(LINUX), "a", "system", expected)
+}
+
+#[track_caller]
+fn check_windows(tree: &Tree, name: &str, expected: &[&str]) -> Vec<String> {
+    let host = HOST.with(Platform::WINDOWS);
+    check_tree(
+        tree,
+        &host,
+        Some(Platform::WINDOWS),
+        name,
+        "windows",
+        expected,
+    )
+}
+
+#[track_caller]
+fn rejection(tree: &Tree, host: &Host, package: Platform) -> String {
+    let cx = Context {
+        tree,
+        host,
+        name: "a",
+        recipe: None,
+        package: Some(package),
+    };
+
+    match decide(&cx) {
+        Outcome::Planned(strategy, plan) => panic!("{strategy}: {plan:?}"),
+        Outcome::Rejected(reasons) => reasons[0].1.clone(),
+    }
+}
+
+#[test]
+fn packages_with_an_application_in_opt() {
+    let notes = check_deb(
+        &[
+            Elf("opt/My App/app"),
+            Elf("opt/My App/app-cli"),
+            Elf("opt/My App/chrome-sandbox"),
+            Elf("opt/My App/helper"),
+            File(
+                "usr/share/applications/app.desktop",
+                "[Desktop Entry]\nExec=\"/opt/My App/app\" %U\n[Desktop Action x]\nExec=\"/opt/My App/helper\" x\n",
+            ),
+            Text("usr/share/icons/hicolor/16x16/apps/app.png"),
+        ],
+        &[
+            "bin/app -> opt/My App/app",
+            "bin/helper -> opt/My App/helper",
+            "data/applications/app.desktop ~> usr/share/applications/app.desktop",
+            "data/icons/hicolor/16x16/apps/app.png -> usr/share/icons/hicolor/16x16/apps/app.png",
+        ],
+    );
+
+    assert!(notes.is_empty(), "{notes:?}");
+}
+
+#[test]
+fn packages_with_links_to_an_application() {
+    // Through a link to a directory, and with an entry which is one itself.
+    check_deb(
+        &[
+            Elf("opt/a-1.0/run"),
+            Link("opt/a", "/opt/a-1.0"),
+            Link("usr/bin/a", "/opt/a/run"),
+            Link(
+                "usr/share/applications/a.desktop",
+                "../../../opt/a-1.0/a.desktop",
+            ),
+            File("opt/a-1.0/a.desktop", "[Desktop Entry]\nExec=/opt/a/run\n"),
+        ],
+        &[
+            "bin/a -> usr/bin/a",
+            "bin/run -> opt/a/run",
+            "data/applications/a.desktop ~> usr/share/applications/a.desktop",
+        ],
+    );
+}
+
+#[test]
+fn every_directory_for_programs_in_packages() {
+    check_deb(
+        &[
+            Elf("usr/bin/a"),
+            // Not the same as what is named after the platform in an archive.
+            Elf("usr/bin/x86_64-linux-gnu-b"),
+            Elf("sbin/c"),
+            Script("usr/sbin/d"),
+            Elf("usr/games/e"),
+            Elf("usr/local/bin/f"),
+            Arm("usr/bin/g"),
+            Text("usr/bin/h"),
+            Man("usr/share/man/man8/c.8"),
+            Man("usr/local/share/man/man1/f.1"),
+        ],
+        &[
+            "bin/a -> usr/bin/a",
+            "bin/c -> sbin/c",
+            "bin/d => usr/sbin/d",
+            "bin/e -> usr/games/e",
+            "bin/f -> usr/local/bin/f",
+            "bin/x86_64-linux-gnu-b -> usr/bin/x86_64-linux-gnu-b",
+            "data/man/man1/f.1 -> usr/local/share/man/man1/f.1",
+            "data/man/man8/c.8 -> usr/share/man/man8/c.8",
+        ],
+    );
+}
+
+#[test]
+fn applications_in_packages_with_the_same_name() {
+    let notes = check_deb(
+        &[
+            Elf("opt/a/run"),
+            Elf("opt/b/run"),
+            File(
+                "usr/share/applications/a.desktop",
+                "[Desktop Entry]\nExec=/opt/a/run\n",
+            ),
+            File(
+                "usr/share/applications/b.desktop",
+                "[Desktop Entry]\nExec=/opt/b/run\n",
+            ),
+        ],
+        &[
+            "bin/run -> opt/a/run",
+            "data/applications/a.desktop ~> usr/share/applications/a.desktop",
+        ],
+    );
+
+    assert!(
+        matches!(notes.as_slice(), [note] if note.contains("b.desktop is left out")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn scripts_in_packages_with_full_paths() {
+    for (script, found) in [
+        ("exec /usr/lib/a/a \"$@\"", Some("/usr/lib/a/a")),
+        ("cd /usr/lib/a && ./a", Some("/usr/lib/a")),
+        (". \"/etc/default/a\"", Some("/etc/default/a")),
+        ("exec \"$(dirname \"$0\")/../lib/a/a\"", None),
+        (
+            "# /usr/lib/a/a\nPATH=/usr/bin:/usr/lib exec python3 /usr/bin/a",
+            None,
+        ),
+    ] {
+        let notes = check_deb(
+            &[
+                Run("usr/bin/a", script),
+                Elf("usr/lib/a/a"),
+                Text("etc/default/a"),
+            ],
+            &["bin/a => usr/bin/a"],
+        );
+
+        let expected = found.map(|path| {
+            format!(
+                "usr/bin/a uses {path}, which is not where that is installed, so it might not work"
+            )
+        });
+
+        assert_eq!(notes, Vec::from_iter(expected), "{script}");
+    }
+}
+
+#[test]
+fn unclear_packages() {
+    let package = deb(&[
+        Elf("opt/a/x"),
+        Elf("opt/a/y"),
+        // Not in the package, and not a program.
+        File(
+            "usr/share/applications/a.desktop",
+            "[Desktop Entry]\nExec=/opt/b/x\n",
+        ),
+        File(
+            "usr/share/applications/b.desktop",
+            "[Desktop Entry]\nExec=/opt/a/data\n",
+        ),
+        Text("opt/a/data"),
+    ]);
+
+    let reason = rejection(&package, &HOST, LINUX);
+    assert!(reason.contains("nothing that can be run here"), "{reason}");
+
+    let windows = HOST.with(Platform::WINDOWS);
+    let package = tree(&[Exe("x/b.exe"), Exe("y/c.exe"), Exe("z/unins000.exe")]);
+    let reason = rejection(&package, &windows, Platform::WINDOWS);
+    assert!(reason.ends_with("for the application: x, y"), "{reason}");
+
+    let package = tree(&[Exe("x/Setup.exe"), Text("a")]);
+    let reason = rejection(&package, &windows, Platform::WINDOWS);
+    assert!(reason.contains("no programs for Windows"), "{reason}");
+}
+
+#[test]
+fn packages_for_windows() {
+    // What else there is comes with what is in the outermost directory.
+    let notes = check_windows(
+        &tree(&[
+            Text("Common/Vendor/shared.dll"),
+            Gui("PFiles/Vendor/App/app.exe"),
+            Exe("PFiles/Vendor/App/app-cli.exe"),
+            Gui("PFiles/Vendor/App/Uninstall.exe"),
+            Exe("PFiles/Vendor/App/crashpad_handler.exe"),
+            Exe("PFiles/Vendor/App/resources/elevate.exe"),
+        ]),
+        "a",
+        &[
+            "bin/app w> PFiles/Vendor/App/app.exe",
+            "bin/app-cli w> PFiles/Vendor/App/app-cli.exe",
+        ],
+    );
+
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(notes[0].starts_with("Uninstall.exe is only used internally"));
+
+    // Next to what it needs.
+    check_windows(
+        &tree(&[
+            Text("other/a"),
+            Exe("nu/bin/nu.exe"),
+            Exe("nu/bin/less.exe"),
+            Exe("nu/lib/x/y.exe"),
+            Man("nu/share/man/man1/nu.1"),
+        ]),
+        "a",
+        &[
+            "bin/less w> nu/bin/less.exe",
+            "bin/nu w> nu/bin/nu.exe",
+            "data/man/man1/nu.1 -> nu/share/man/man1/nu.1",
+        ],
+    );
+
+    // Named after the package, even if it sounds like something internal.
+    check_windows(
+        &tree(&[Exe("Tools/other.exe"), Gui("App/My Installer.exe")]),
+        "my-installer",
+        &["bin/My Installer w> App/My Installer.exe"],
+    );
+}
+
+#[test]
+fn applications_of_an_msix() {
+    let items = [
+        Gui("app/App.exe"),
+        Exe("app/resources/svc.exe"),
+        Exe("tools/x.exe"),
+    ];
+
+    let mut tree = tree(&items);
+    tree.applications = vec!["app/App.exe".into(), "app/App.exe".into()];
+    check_windows(&tree, "a", &["bin/App w> app/App.exe"]);
+
+    // Goes by the structure if that does not lead anywhere.
+    tree.applications = vec!["tools".into()];
+    let reason = rejection(&tree, &HOST.with(Platform::WINDOWS), Platform::WINDOWS);
+    assert!(reason.contains("app, app/resources, tools"), "{reason}");
+}
+
 #[test]
 fn unwraps_only_when_links_survive() {
     let t = tree(&[Text("a/b"), Link("a/c", "../a/b")]);
@@ -371,6 +695,18 @@ fn unwraps_only_when_links_survive() {
     let t = tree(&[Text("a/b"), Link("a/c", "b"), Hard("a/d", "a/b")]);
     assert_eq!(t.root.as_str(), "a");
     assert!(t.file("d".as_ref()).is_some());
+
+    // Through a link to a directory.
+    let t = tree(&[
+        Text("a/b"),
+        Link("c", "a"),
+        Link("d", "c/b"),
+        Link("e", "e/b"),
+    ]);
+    assert!(t.file("d".as_ref()).is_some());
+    assert!(t.file("c/b".as_ref()).is_some());
+    assert!(t.file("c".as_ref()).is_none());
+    assert!(t.file("e".as_ref()).is_none());
 }
 
 #[test]

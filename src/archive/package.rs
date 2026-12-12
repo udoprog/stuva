@@ -6,6 +6,7 @@ use std::path::Path;
 
 use kolli::rpm::FileFlags;
 use kolli::{deb, msi, msix, rpm};
+use roxmltree::Document;
 
 use super::error::{Error, Kind};
 use super::{Archive, Entry, EntryKind};
@@ -16,6 +17,9 @@ type Input = BufReader<Box<dyn ReadFile>>;
 
 /// Set for a file of an msi which is next to it rather than in a cabinet.
 const MSI_NONCOMPRESSED: u16 = 0x2000;
+
+/// How much is read of the manifest of an msix.
+const MAX_MANIFEST: u64 = 1024 * 1024;
 
 /// What a package says about itself. None of it is to be trusted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,9 +255,85 @@ pub(super) fn read_msix(
     Ok(())
 }
 
+/// The programs which the manifest of an msix has as its applications.
+pub(super) fn applications(fs: &dyn Filesystem, path: &Path) -> Result<Vec<String>> {
+    let failed = failed(Archive::Msix);
+    let mut package = msix::Reader::new(open(fs, path)?).map_err(&failed)?;
+    let mut files = package.files().map_err(&failed)?;
+
+    while let Some(file) = files.next_file().map_err(&failed)? {
+        if file.kind() != msix::FileKind::Manifest {
+            continue;
+        }
+
+        let mut text = String::new();
+
+        // What is in it can be worked out from the files instead.
+        return Ok(match file.take(MAX_MANIFEST).read_to_string(&mut text) {
+            Ok(..) => listed(text.trim_start_matches('\u{feff}')),
+            Err(..) => Vec::new(),
+        });
+    }
+
+    Ok(Vec::new())
+}
+
+/// The programs in a manifest which are shown to the user, or all of them if
+/// none are.
+fn listed(manifest: &str) -> Vec<String> {
+    let Ok(document) = Document::parse(manifest) else {
+        return Vec::new();
+    };
+
+    // The namespaces depend on the version of Windows that it is for.
+    let applications = document
+        .root_element()
+        .children()
+        .filter(|node| node.tag_name().name() == "Applications")
+        .flat_map(|node| node.children())
+        .filter(|node| node.tag_name().name() == "Application")
+        .filter_map(|node| Some((node.attribute("Executable")?, node)));
+
+    let (shown, hidden) = applications.partition::<Vec<_>, _>(|(_, node)| {
+        !node.children().any(|node| {
+            node.tag_name().name() == "VisualElements"
+                && node.attribute("AppListEntry") == Some("none")
+        })
+    });
+
+    let listed = if shown.is_empty() { hidden } else { shown };
+    listed.iter().map(|(path, _)| (*path).to_owned()).collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::upstream;
+    use super::{listed, upstream};
+
+    #[test]
+    fn applications_in_a_manifest() {
+        let manifest = |applications: &str| {
+            format!(
+                r#"<?xml version="1.0"?><Package xmlns="a" xmlns:uap="b"><Applications>{applications}</Applications></Package>"#
+            )
+        };
+
+        let shown = r#"<Application Id="A" Executable="app\A.exe"><uap:VisualElements DisplayName="A"/></Application>"#;
+        let hidden = r#"<Application Id="B" Executable="app\b.exe"><uap:VisualElements AppListEntry="none"/></Application>"#;
+        let hosted = r#"<Application Id="C" StartPage="https://example.com"/>"#;
+
+        for (text, expected) in [
+            (
+                manifest(&[shown, hidden, hosted].concat()),
+                &["app\\A.exe"][..],
+            ),
+            (manifest(hidden), &["app\\b.exe"]),
+            (manifest(hosted), &[]),
+            (String::from("<Package/>"), &[]),
+            (String::from("not a manifest"), &[]),
+        ] {
+            assert_eq!(listed(&text), expected, "{text}");
+        }
+    }
 
     #[test]
     fn upstream_versions() {

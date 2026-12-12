@@ -2,7 +2,7 @@
 
 use core::ops::Bound;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
 
@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use relative_path::{RelativePath, RelativePathBuf};
 
 use crate::archive::{Archive, EntryKind};
-use crate::expose::desktop_commands;
+use crate::expose::desktop_runs;
 use crate::format::{Format, head_size, is_graphical};
 use crate::fs::Filesystem;
 
@@ -22,6 +22,9 @@ const MEANINGFUL: &[&str] = &[
 
 /// How many symbolic links are followed before giving up.
 const MAX_FOLLOW: usize = 32;
+
+/// How much of a script is searched for paths.
+const MAX_SCRIPT: u64 = 256 * 1024;
 
 /// How many of the links which are left out are named.
 const MAX_OMITTED: usize = 4;
@@ -47,7 +50,11 @@ pub struct Node {
     /// Whether it is a program for Windows which has a window.
     pub graphical: bool,
     /// What it runs if it is a desktop entry, starting with what it is for.
+    /// These are either full paths or the names of programs.
     pub runs: Vec<String>,
+    /// The full paths in it, if it is a script in a package which is made for
+    /// the root of a system.
+    pub mentions: BTreeSet<String>,
 }
 
 /// The structure of an archive, without the directories that everything in it
@@ -62,6 +69,8 @@ pub struct Tree {
     /// Links in a package to something outside of it, which are not extracted,
     /// and where they lead.
     omitted: Vec<(RelativePathBuf, String)>,
+    /// The programs which the package itself says that it is about.
+    pub applications: Vec<RelativePathBuf>,
 }
 
 impl Tree {
@@ -100,6 +109,7 @@ impl Tree {
             let size = entry.size();
             let mut graphical = false;
             let mut runs = Vec::new();
+            let mut mentions = BTreeSet::new();
 
             let kind = match entry.kind() {
                 EntryKind::Dir => NodeKind::Dir,
@@ -114,8 +124,20 @@ impl Tree {
                         .with_context(|| format!("reading {name}"))?;
 
                     graphical = is_graphical(&head);
-                    runs = desktop_commands(file_name, &head);
-                    NodeKind::File(Format::detect(file_name, &head))
+                    runs = desktop_runs(file_name, &head);
+                    let format = Format::detect(file_name, &head);
+
+                    if format == Format::Script && archive.is_rooted() {
+                        entry
+                            .reader()
+                            .take(MAX_SCRIPT)
+                            .read_to_end(&mut head)
+                            .with_context(|| format!("reading {name}"))?;
+
+                        mentions = absolute_paths(&String::from_utf8_lossy(&head));
+                    }
+
+                    NodeKind::File(format)
                 }
                 // Dealt with once everything in the package is known.
                 EntryKind::Symlink(target) if archive.is_rooted() && target.starts_with('/') => {
@@ -157,6 +179,7 @@ impl Tree {
                 executable: entry.mode().is_some_and(|mode| mode & 0o111 != 0),
                 graphical,
                 runs,
+                mentions,
             };
 
             progress(size);
@@ -169,6 +192,10 @@ impl Tree {
         tree.reject_invalid();
         tree.resolve_absolute();
         tree.unwrap_root();
+
+        for name in archive.applications(fs, path)? {
+            tree.applications.extend(tree.find_any_case(&name));
+        }
 
         // Archives made on systems without permissions say that nothing can be
         // executed, rather than that they do not know.
@@ -278,9 +305,24 @@ impl Tree {
         })
     }
 
-    /// Whether there is something at `path` once the package is unpacked at the
-    /// root of a system, following links on the way there.
+    /// Whether there is something at `path`, following links on the way there.
     fn has(&self, path: &RelativePath) -> bool {
+        let Some(at) = self.resolve(path) else {
+            return false;
+        };
+
+        // Directories are not always listed, and what is in one comes right
+        // after it.
+        let after = (Bound::Included(at.as_ref()), Bound::Unbounded);
+        let mut after = self.nodes.range::<RelativePath, _>(after);
+
+        !at.as_str().is_empty() && after.next().is_some_and(|(path, _)| path.starts_with(&at))
+    }
+
+    /// Where `path` leads once every link on the way there has been followed,
+    /// whether there is something there or not. `None` if it leads out of the
+    /// tree or never ends.
+    pub fn resolve(&self, path: &RelativePath) -> Option<RelativePathBuf> {
         let parts = |path: &str| {
             let parts = path.split('/').rev();
             let parts = parts.filter(|part| !matches!(*part, "" | "."));
@@ -294,7 +336,7 @@ impl Tree {
         while let Some(part) = rest.pop() {
             if part == ".." {
                 if !at.pop() {
-                    return false;
+                    return None;
                 }
 
                 continue;
@@ -306,7 +348,7 @@ impl Tree {
                 followed += 1;
 
                 if followed > MAX_FOLLOW {
-                    return false;
+                    return None;
                 }
 
                 if target.starts_with('/') {
@@ -319,12 +361,30 @@ impl Tree {
             }
         }
 
-        // Directories are not always listed, and what is in one comes right
-        // after it.
-        let after = (Bound::Included(at.as_ref()), Bound::Unbounded);
-        let mut after = self.nodes.range::<RelativePath, _>(after);
+        Some(at)
+    }
 
-        !at.as_str().is_empty() && after.next().is_some_and(|(path, _)| path.starts_with(&at))
+    /// Where in the tree the full path `path` is, once the package is unpacked
+    /// at the root of a system. `None` if it is not in the package.
+    pub fn locate(&self, path: &str) -> Option<RelativePathBuf> {
+        let path = path.strip_prefix('/')?.trim_start_matches('/');
+        let path = confine(RelativePath::new(""), path)?;
+        let path = path.strip_prefix(&self.root).ok()?;
+        self.has(path).then(|| path.to_owned())
+    }
+
+    /// The path of the file which is called `name` in an archive for Windows,
+    /// where neither case nor the kind of separator matters.
+    fn find_any_case(&self, name: &str) -> Option<RelativePathBuf> {
+        let name = confine(RelativePath::new(""), &name.replace('\\', "/"))?;
+
+        self.nodes
+            .keys()
+            .find(|path| {
+                let full = self.root.join(path);
+                full.as_str().to_lowercase() == name.as_str().to_lowercase()
+            })
+            .cloned()
     }
 
     /// Whether every symbolic link still leads to something inside of the
@@ -419,20 +479,18 @@ impl Tree {
 
     /// The file at `path`, following links.
     pub fn file(&self, path: &RelativePath) -> Option<(&Format, &Node)> {
-        let mut path = path.to_owned();
+        let mut path = self.resolve(path)?;
 
-        for _ in 0..MAX_FOLLOW {
+        loop {
             let node = self.nodes.get(&path)?;
 
             path = match &node.kind {
                 NodeKind::File(format) => return Some((format, node)),
-                NodeKind::Dir => return None,
+                // Only ever leads to an earlier entry, so this ends.
                 NodeKind::Hardlink(target) => target.clone(),
-                NodeKind::Symlink(target) => confine(path.parent()?, target)?,
+                NodeKind::Dir | NodeKind::Symlink(..) => return None,
             };
         }
-
-        None
     }
 
     /// What there is to know about what was left out.
@@ -492,6 +550,50 @@ pub fn confine(base: &RelativePath, target: &str) -> Option<RelativePathBuf> {
     Some(RelativePathBuf::from(out.join("/")))
 }
 
+/// The full paths in a script, as far as that can be told without running it.
+/// Those that start with something else, like `$HERE/lib`, are not included.
+fn absolute_paths(text: &str) -> BTreeSet<String> {
+    const QUOTES: [char; 2] = ['"', '\''];
+
+    let starts = |before: &str| {
+        let before = before.trim_end_matches(QUOTES);
+
+        before.ends_with(":-")
+            || before
+                .chars()
+                .next_back()
+                .is_none_or(|c| c.is_whitespace() || "=:(;|&<>,[{!`".contains(c))
+    };
+
+    let mut out = BTreeSet::new();
+
+    for line in text.lines() {
+        if line.trim_start().starts_with('#') && !line.starts_with("#!") {
+            continue;
+        }
+
+        for (at, _) in line.match_indices('/') {
+            let Some((before, rest)) = line.split_at_checked(at) else {
+                continue;
+            };
+
+            if !starts(before) {
+                continue;
+            }
+
+            let is_path = |c: char| c.is_alphanumeric() || "/._-+@".contains(c);
+            out.extend(rest.split(|c| !is_path(c)).next().map(str::to_owned));
+
+            // Can have spaces in it.
+            if let Some(quote) = before.chars().next_back().filter(|c| QUOTES.contains(c)) {
+                out.extend(rest.split([quote, '$', '`']).next().map(str::to_owned));
+            }
+        }
+    }
+
+    out
+}
+
 /// Files that macOS leaves behind in archives.
 fn is_junk(path: &RelativePath) -> bool {
     path.iter().next() == Some("__MACOSX")
@@ -504,7 +606,28 @@ fn is_junk(path: &RelativePath) -> bool {
 mod tests {
     use relative_path::RelativePath;
 
-    use super::confine;
+    use super::{absolute_paths, confine};
+
+    #[test]
+    fn paths_in_scripts() {
+        for (text, expected) in [
+            ("#!/opt/a/python\n", &["/opt/a/python"][..]),
+            ("exec /usr/lib/a/a \"$@\"", &["/usr/lib/a/a"]),
+            ("exec '/opt/A b/a' -x", &["/opt/A", "/opt/A b/a"]),
+            (
+                "PATH=/a/bin:/b/bin; cd \"/c/$D\"",
+                &["/a/bin", "/b/bin", "/c/"],
+            ),
+            ("a ${A:-/opt/a} `/b`", &["/b", "/opt/a"]),
+            (
+                "  # /opt/a\n$HERE/lib ${A}/lib \"$A\"/lib ../lib ~/lib a/b",
+                &[],
+            ),
+        ] {
+            let found = absolute_paths(text);
+            assert_eq!(found.iter().collect::<Vec<_>>(), expected, "{text}");
+        }
+    }
 
     #[test]
     fn confines() {

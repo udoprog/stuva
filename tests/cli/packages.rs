@@ -493,12 +493,122 @@ async fn absolute_links() {
             assert_eq!(link(path).as_deref(), target, "{path}");
         }
 
-        assert_eq!(env.commands(), ["tool"]);
+        assert_eq!(env.commands(), ["through", "tool"]);
         let through = env.package("tool/1.0/usr/bin/through");
         assert_eq!(env.read(through), script);
         env.ok(&["verify"]).await;
         env.ok(&["remove", "tool"]).await;
     }
+}
+
+#[tokio::test]
+async fn application_in_opt() {
+    let entry = b"[Desktop Entry]\nName=App\nExec=\"/opt/My App/app\" %U\nIcon=app\nPath=/opt/My App\n[Desktop Action new]\nExec=\"/opt/My App/app\" --new\nIcon=/opt/My App/new.png\n";
+    let script = b"#!/bin/sh\nexec '/opt/My App/app' --cli\n";
+
+    for icon in [
+        "usr/share/pixmaps/app.png",
+        "usr/share/icons/hicolor/16x16/apps/app.png",
+    ] {
+        let items = || {
+            [
+                Item::Program("opt/My App/app", linux_program("1")),
+                Item::Program("opt/My App/chrome-sandbox", linux_program("2")),
+                Item::File("opt/My App/new.png", b"new"),
+                Item::Script("usr/sbin/app-cli", script),
+                Item::File("usr/share/applications/app.desktop", entry),
+                Item::File(icon, b"icon"),
+            ]
+        };
+
+        let env = Env::new().await;
+        let output = env.install_package("tool.deb", deb_of(&items())).await;
+        let expected =
+            "usr/sbin/app-cli uses /opt/My App/app, which is not where that is installed";
+        assert!(output.stderr.contains(expected), "{output:#?}");
+
+        assert_eq!(env.commands(), ["app", "app-cli"]);
+        let program = env.package("tool/1.0/opt/My App/app");
+        assert!(env.read(program).ends_with(b"1"));
+
+        let dir = env.unpacked("tool/1.0");
+        let dir = dir.to_str().unwrap();
+        let app = env.path("bin/app");
+        let app = app.to_str().unwrap();
+
+        let icon = if icon.contains("pixmaps") {
+            format!("{dir}/{icon}")
+        } else {
+            assert!(env.exists(env.path("share/icons/hicolor/16x16/apps/app.png")));
+            String::from("app")
+        };
+
+        assert_eq!(
+            env.text("share/applications/app.desktop"),
+            format!(
+                "# stuva-package: tool\n[Desktop Entry]\nName=App\nExec={app} %U\nIcon={icon}\nPath={dir}/opt/My App\n[Desktop Action new]\nExec={app} --new\nIcon={dir}/opt/My App/new.png\n"
+            )
+        );
+
+        env.ok(&["verify"]).await;
+        env.ok(&["remove", "tool"]).await;
+        assert!(env.bin().is_empty());
+        assert!(!env.exists(env.path("share/applications/app.desktop")));
+    }
+}
+
+#[tokio::test]
+async fn nested_msi() {
+    let mut builder = msi::Builder::new("App", msi::Architecture::X64);
+    builder.version("1.0.0");
+
+    for path in [
+        "PFiles/Vendor/App/app.exe",
+        "PFiles/Vendor/App/Uninstall.exe",
+        "PFiles/Vendor/App/resources/elevate.exe",
+    ] {
+        builder.insert_file(path).contents(exe(path));
+    }
+
+    let shared = builder.insert_file("Common/Vendor/shared.dll");
+    shared.contents(b"MZ".to_vec());
+
+    let mut package = Vec::new();
+    builder.write_to(&mut package).unwrap();
+
+    let env = Env::new().await;
+    let output = env.install_package("app.msi", package).await;
+    assert!(
+        output.stderr.contains("Uninstall.exe is only used"),
+        "{output:#?}"
+    );
+    assert_eq!(env.commands(), ["app"]);
+    let script = env.text("bin/app");
+    assert!(
+        script.contains("app/1.0.0/PFiles/Vendor/App/app.exe'"),
+        "{script}"
+    );
+    env.ok(&["verify"]).await;
+    env.ok(&["remove", "app"]).await;
+}
+
+#[tokio::test]
+async fn msix_goes_by_its_manifest() {
+    // The case is not always the same, and neither are the separators.
+    let manifest = br#"<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"><Identity Name="tool" Version="1.0.0.0" Publisher="CN=a" ProcessorArchitecture="x64"/><Applications><Application Id="A" Executable="App\Tool.exe"/></Applications></Package>"#;
+
+    let package = zip(&[
+        Item::File("AppxManifest.xml", manifest),
+        Item::Program("app/tool.exe", exe("1")),
+        Item::Program("app/other.exe", exe("2")),
+        Item::Program("svc/service.exe", exe("3")),
+    ]);
+
+    let env = Env::new().await;
+    env.install_package("tool.msix", package).await;
+    assert_eq!(env.commands(), ["tool"]);
+    let script = env.text("bin/tool");
+    assert!(script.contains("tool/1.0.0.0/app/tool.exe'"), "{script}");
 }
 
 #[tokio::test]

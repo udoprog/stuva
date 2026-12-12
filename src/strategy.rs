@@ -9,6 +9,9 @@
 //! recognize the structure of an archive is used. To support another type of
 //! project, implement [`Strategy`] and add it to the list.
 //!
+//! Packages are laid out for the system that they are made for, so there are
+//! other lists for those: [`LINUX`] and [`WINDOWS`].
+//!
 //! What can't be recognized goes in a [`Recipe`] instead. If it tells which
 //! programs to expose, none of the strategies in the list are tried.
 
@@ -17,6 +20,8 @@ mod flat;
 mod lone;
 mod prefix;
 mod recipe;
+mod system;
+mod windows;
 
 use std::collections::BTreeSet;
 
@@ -30,6 +35,12 @@ use crate::tree::{NodeKind, Tree};
 
 /// The strategies in the order they are tried.
 pub const STRATEGIES: &[&dyn Strategy] = &[&prefix::Prefix, &flat::Flat, &lone::Lone];
+
+/// Those for packages which are made for the root of a Linux system.
+const LINUX: &[&dyn Strategy] = &[&system::System, &flat::Flat, &lone::Lone];
+
+/// Those for packages which are made for Windows.
+const WINDOWS: &[&dyn Strategy] = &[&windows::Windows];
 
 /// Where a strategy does not apply, and why.
 pub type Rejection = String;
@@ -203,7 +214,11 @@ pub fn decide(cx: &Context<'_>) -> Outcome {
         Some(recipe) if recipe.has_programs() => &[&recipe::ByRecipe],
         // Even what could run here expects to be on another system.
         _ if cx.mismatch().is_some() => &[],
-        _ => STRATEGIES,
+        _ => match cx.package.and_then(|package| package.os) {
+            Some(Os::Linux) => LINUX,
+            Some(Os::Windows) => WINDOWS,
+            _ => STRATEGIES,
+        },
     };
 
     for strategy in strategies {

@@ -16,7 +16,7 @@ use clap::ValueEnum;
 use relative_path::{RelativePath, RelativePathBuf};
 
 use crate::db::Policy;
-use crate::expose::desktop_commands;
+use crate::expose::{desktop_commands, program_name};
 use crate::format::{Format, head_size, is_graphical};
 use crate::fs::{self, Filesystem, optional};
 use crate::icon::Icon;
@@ -328,7 +328,11 @@ impl File {
             format: format.clone(),
             executable: node.executable,
             graphical: node.graphical,
-            runs: node.runs.clone(),
+            runs: node
+                .runs
+                .iter()
+                .map(|run| program_name(run).to_owned())
+                .collect(),
         })
     }
 

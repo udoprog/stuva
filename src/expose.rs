@@ -16,6 +16,7 @@ use crate::format::{HEAD, is_graphical};
 use crate::fs::{Filesystem, Kind, optional};
 use crate::icon;
 use crate::strategy::{Area, Link, LinkKind};
+use crate::tree::confine;
 use crate::unpack::checksum;
 use crate::wine::{RUNNERS, Runner};
 
@@ -295,7 +296,10 @@ pub fn prepare(
                     .as_deref()
                     .or(generated.as_ref().map(|icon| icon.path.as_path()));
 
-                let Some(text) = desktop(name, &text, &program, title, icon)? else {
+                let packaged =
+                    |key: &str, value: &str| packaged(fs, dir, install, links, link, key, value);
+
+                let Some(text) = desktop(name, &text, &program, &packaged, title, icon)? else {
                     tracing::warn!(
                         "leaving out {}, since it does not run any of the programs in {name}",
                         link.source
@@ -587,17 +591,33 @@ pub fn title_and_icon(text: &str) -> [Option<String>; 2] {
     found.map(|value| value.filter(|value| !value.is_empty()))
 }
 
-/// The programs that a file runs if it is a desktop entry, starting with the
-/// one that it is for.
-pub fn desktop_commands(name: &str, data: &[u8]) -> Vec<String> {
+/// What a file runs if it is a desktop entry, starting with what it is for.
+/// These are as they are written, so either a path or the name of a program.
+pub fn desktop_runs(name: &str, data: &[u8]) -> Vec<String> {
     if !name.ends_with(".desktop") {
         return Vec::new();
     }
 
-    commands(&String::from_utf8_lossy(data))
+    runs(&String::from_utf8_lossy(data))
+}
+
+/// The names of the programs that a file runs if it is a desktop entry,
+/// starting with the one that it is for.
+pub fn desktop_commands(name: &str, data: &[u8]) -> Vec<String> {
+    let runs = desktop_runs(name, data);
+    runs.iter()
+        .map(|run| program_name(run).to_owned())
+        .collect()
 }
 
 fn commands(text: &str) -> Vec<String> {
+    let runs = runs(text);
+    runs.iter()
+        .map(|run| program_name(run).to_owned())
+        .collect()
+}
+
+fn runs(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut others = Vec::new();
     let mut group = None;
@@ -608,7 +628,8 @@ fn commands(text: &str) -> Vec<String> {
         }
 
         if let Some((key @ ("Exec" | "TryExec"), value)) = key_value(line) {
-            let command = command_name(value).to_owned();
+            let (command, _) = split_command(value);
+            let command = command.to_owned();
 
             if key == "Exec" && group == Some(MAIN_GROUP) && out.is_empty() {
                 out.push(command);
@@ -651,17 +672,67 @@ fn has_icon(text: &str) -> bool {
 /// The name of the program that is run by the value of `Exec`.
 fn command_name(value: &str) -> &str {
     let (command, _) = split_command(value);
+    program_name(command)
+}
+
+/// The name of a program which is run by its name or its path.
+pub fn program_name(command: &str) -> &str {
     command.rsplit_once('/').map_or(command, |(_, name)| name)
+}
+
+/// Where something that the desktop entry `link` names is going to be, if it is
+/// in the package without being found by what it is called there. That goes for
+/// full paths, and for icons in the directory from before there were themes.
+fn packaged(
+    fs: &dyn Filesystem,
+    dir: &Path,
+    install: &Path,
+    links: &[Link],
+    link: &Link,
+    key: &str,
+    value: &str,
+) -> Option<PathBuf> {
+    let root = RelativePath::new("");
+
+    let find = |path: RelativePathBuf| {
+        let found = !path.as_str().is_empty() && fs.canonicalize(&path.to_path(dir)).is_ok();
+        found.then(|| path.to_path(install))
+    };
+
+    if value.starts_with('/') {
+        return find(confine(root, value.trim_start_matches('/'))?);
+    }
+
+    if key != "Icon" || value.is_empty() || value.contains('/') {
+        return None;
+    }
+
+    let themed = links.iter().any(|link| {
+        link.dest.starts_with("icons")
+            && (link.dest.file_stem() == Some(value) || link.dest.file_name() == Some(value))
+    });
+
+    if themed {
+        return None;
+    }
+
+    let pixmaps = link.source.parent()?.parent()?.join("pixmaps");
+
+    ["", ".png", ".svg", ".xpm"]
+        .iter()
+        .find_map(|ext| find(pixmaps.join(format!("{value}{ext}"))))
 }
 
 /// Rewrite a desktop entry to run the exposed programs by their full path,
 /// since `~/.local/bin` is not always in the `PATH` of desktops. `None` if what
-/// it runs is not one of them. A `title` and an `icon` replace those that it
-/// has, in every language.
+/// it runs is not one of them. What else it names is replaced by where it is
+/// `packaged`. A `title` and an `icon` replace those that it has, in every
+/// language.
 fn desktop<'a>(
     name: &str,
     text: &str,
     program: &dyn Fn(&str) -> Option<&'a Path>,
+    packaged: &dyn Fn(&str, &str) -> Option<PathBuf>,
     title: Option<&str>,
     icon: Option<&Path>,
 ) -> Result<Option<String>> {
@@ -722,6 +793,11 @@ fn desktop<'a>(
             // Needs a service to be installed along with it.
             Some(("DBusActivatable", _)) => {}
             Some((key, _)) if main && is_replaced(key) => {}
+            Some((key @ ("Icon" | "Path"), value))
+                if let Some(path) = packaged(key, &unescape(value)) =>
+            {
+                out.push_str(&format!("{key}={}\n", escape_path(&path)?));
+            }
             _ => {
                 out.push_str(line);
                 out.push('\n');
@@ -1421,6 +1497,36 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
         );
     }
 
+    /// For when nothing that a desktop entry names is in the package.
+    fn nowhere(_: &str, _: &str) -> Option<PathBuf> {
+        None
+    }
+
+    #[test]
+    fn files_in_desktop_entries() {
+        let program = |name: &str| (name == "a").then_some(Path::new("/h/a"));
+
+        let packaged = |key: &str, value: &str| {
+            let found = matches!(
+                (key, value),
+                ("Icon", "a" | "/opt/a/a.png") | ("Path", "/opt/a")
+            );
+            found.then(|| PathBuf::from(format!("/p/{}", value.trim_start_matches('/'))))
+        };
+
+        let text = "[Desktop Entry]\nIcon=/opt/a/a.png\nPath=/opt/a\nExec=a\n[Desktop Action x]\nIcon=a\nExec=a\n[Desktop Action y]\nIcon=b\nPath=/b\nExec=a\n";
+        let expected = "# stuva-package: p\n[Desktop Entry]\nIcon=/p/opt/a/a.png\nPath=/p/opt/a\nExec=/h/a\n[Desktop Action x]\nIcon=/p/a\nExec=/h/a\n[Desktop Action y]\nIcon=b\nPath=/b\nExec=/h/a\n";
+
+        let out = desktop("p", text, &program, &packaged, None, None).unwrap();
+        assert_eq!(out.as_deref(), Some(expected));
+
+        // What the user has chosen goes first.
+        let icon = Some(Path::new("/h/i.png"));
+        let out = desktop("p", text, &program, &packaged, None, icon).unwrap();
+        let expected = expected.replace("/p/opt/a/a.png", "/h/i.png");
+        assert_eq!(out, Some(expected));
+    }
+
     #[test]
     fn desktop_entries() {
         let program = |name: &str| (name == "nvim").then_some(Path::new("/h/bin/nvim"));
@@ -1428,7 +1534,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
         let text = "[Desktop Entry]\nName=Neovim\nTryExec=nvim\nExec=/usr/bin/nvim --x %F\nDBusActivatable=true\n\n[Desktop Action new]\nExec=\"nvim\" new\n";
 
         assert_eq!(
-            desktop("nvim", text, &program, None, None)
+            desktop("nvim", text, &program, &nowhere, None, None)
                 .unwrap()
                 .as_deref(),
             Some(
@@ -1441,7 +1547,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             "[Desktop Entry]\nName=a\n",
             "[Other]\nExec=nvim\n",
         ] {
-            let out = desktop("nvim", text, &program, None, None).unwrap();
+            let out = desktop("nvim", text, &program, &nowhere, None, None).unwrap();
             assert_eq!(out, None, "{text}");
         }
     }
@@ -1457,7 +1563,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             ("a\nExec=b\r\n[c]", r"a\nExec=b\r\n[c]"),
         ] {
             assert_eq!(
-                desktop("p", text, &program, Some(title), None)
+                desktop("p", text, &program, &nowhere, Some(title), None)
                     .unwrap()
                     .unwrap(),
                 format!(
@@ -1492,7 +1598,8 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             assert_eq!(has_icon(&text), expected, "{text}");
 
             let path = Some(Path::new("/h/i\nExec=b.png"));
-            let out = desktop("p", &text, &program, None, path).unwrap().unwrap();
+            let out = desktop("p", &text, &program, &nowhere, None, path);
+            let out = out.unwrap().unwrap();
             let expected = with("Icon=/h/i\\nExec=b.png\n").replace("Exec=a", "Exec=/h/a");
             assert_eq!(out, format!("# stuva-package: p\n{expected}"));
         }

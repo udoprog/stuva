@@ -160,6 +160,15 @@ impl Archive {
         self::package::metadata(*self, fs, path).map_err(|e| e.with_path(path))
     }
 
+    /// The paths of the programs which a package itself says that it is about,
+    /// as they are written in it. Only an msix tells.
+    pub fn applications(&self, fs: &dyn Filesystem, path: &Path) -> Result<Vec<String>> {
+        match self {
+            Self::Msix => self::package::applications(fs, path).map_err(|e| e.with_path(path)),
+            _ => Ok(Vec::new()),
+        }
+    }
+
     /// Read every entry of the archive, in the order they are stored.
     pub fn read<E>(
         &self,

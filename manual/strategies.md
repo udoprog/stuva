@@ -73,8 +73,10 @@ Most of it is exposed through symbolic links, apart from:
   by. These are exposed through a small script that runs them by their path in
   `current`.
 * **Desktop entries**, which are copied with the programs they run changed to
-  full paths, since `~/.local/bin` is not always in the `PATH` of desktops. Those
-  without an icon are [given one](entrypoints.md#icons).
+  full paths, since `~/.local/bin` is not always in the `PATH` of desktops. The
+  same goes for icons and directories in the package that they have the full path
+  of, and for icons in `share/pixmaps`. Those without an icon are [given
+  one](entrypoints.md#icons).
 * **[Programs for Windows](windows.md)**, which are exposed through a script that
   runs them with Wine or Proton. Their desktop entries are generated.
 
@@ -103,6 +105,25 @@ Directories that everything in the archive is wrapped in are ignored.
    need. A script is only exposed if there are no other programs, and it is
    named after the package.
 3. **lone** is for archives with a single program somewhere inside of them.
+
+[Packages for other systems](packages.md#packages-for-other-systems) are laid out
+for the system that they are made for, so there are others for those.
+
+A `.deb` or `.rpm` uses **system**, followed by **flat** and **lone**. It exposes:
+
+* Programs in `bin`, `sbin` and `games`, whether those are at the root, in `usr`
+  or in `usr/local`.
+* Programs that a desktop entry in the package has the full path of. This is how
+  applications in a directory of their own are found, such as those in `opt`.
+  The link to them in `/usr/bin` is often made by a script in the package, which
+  is not run.
+
+Some scripts in packages run something else by its full path, like
+`/usr/lib/tool/tool`. That is not where it is when stuva has installed it, so the
+script might not work. stuva does not change it, but tells you about it.
+
+An `.msi` or `.msix` uses **windows**, which is described in [Programs for
+Windows](windows.md#what-is-exposed-from-a-package).
 
 Programs are recognized by their contents rather than by what they are called,
 and those for other platforms are ignored unless you ask for them with

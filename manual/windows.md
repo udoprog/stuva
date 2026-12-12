@@ -22,6 +22,21 @@ It has to be an archive with the programs in it, or an [`.msi` or
 `.msix`](packages.md#packages-for-other-systems). Other installers, such as a
 `setup.exe`, are not supported.
 
+### What is exposed from a package
+
+An `.msix` has a list of its applications, and those that it would add to the
+start menu are exposed. If there is no such list, and for an `.msi`, stuva looks
+for the directory that the application is in, which can be something like
+`PFiles/Vendor/App`. That is the first of these:
+
+1. The directory that every other one with programs in it is inside of, or `bin`
+   in the one that they have in common.
+2. The only one with a program that is named after the package.
+
+Every program directly in that directory is exposed, apart from those which
+install, update or clean up after others. If it is not clear which directory it
+is, nothing is installed, and you can [name what to run](entrypoints.md) yourself.
+
 ## Deciding up front
 
 Nothing is assumed if there is no one to ask, such as in a script. The
