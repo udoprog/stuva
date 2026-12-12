@@ -119,6 +119,7 @@ mod format;
 pub mod fs;
 mod github;
 mod hex;
+mod hint;
 mod http;
 mod icon;
 mod identify;

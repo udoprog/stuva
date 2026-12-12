@@ -70,6 +70,9 @@ To decide about a single program instead, or to give it another title or
 stuva entry edit vodka vodka-launcher --title Vodka
 ```
 
+[`stuva entry info vodka-launcher`](entrypoints.md#seeing-everything-about-one)
+shows what it has now, and everything that can be changed.
+
 The desktop entry, the icon and the script that runs the program are generated
 by stuva. They are still checked by `stuva verify` and removed by
 `stuva remove`, just like everything else.

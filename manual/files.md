@@ -115,10 +115,12 @@ game  1.2  ignored  added     logs/today.log
 game  1.3  kept     modified  game.ini
 game  1.3  kept     added     mods/hats.dat
 game  1.3  kept     added     mods/map.dat
+· use `stuva files keep|ignore|forget <package> <path>` to change what is decided
 ```
 
 Those which you have not decided on are `undecided`. `stuva info` has a summary
-of the same thing, along with what you have decided.
+of the same thing, along with what you have decided and the commands to change
+that.
 
 ## When there are two of them
 

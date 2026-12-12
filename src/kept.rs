@@ -25,7 +25,7 @@ use relative_path::{RelativePath, RelativePathBuf};
 
 use crate::db::FileRow;
 use crate::entry::File;
-use crate::expose::quote_shell;
+use crate::expose::argument;
 use crate::fs::{Filesystem, Kind};
 use crate::tree::confine;
 use crate::unpack::{self, Change};
@@ -205,7 +205,7 @@ fn is_default(fs: &dyn Filesystem, dirs: &[&Path], path: &str, row: &FileRow) ->
 }
 
 /// A few paths, as either a directory which all of them are in or a file.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     path: String,
     /// The number of files if it is a directory.
@@ -281,30 +281,11 @@ pub fn group<'a>(paths: impl IntoIterator<Item = &'a str>, rows: &[FileRow]) -> 
 
 /// Write groups as arguments on a command line, for something to copy.
 pub fn arguments(groups: &[Group]) -> String {
-    let mut out = String::new();
-
-    for Group { path, .. } in groups {
-        let plain = path
-            .chars()
-            .all(|c| c.is_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | '+'));
-
-        // Would be taken for an option.
-        let path = if path.starts_with('-') {
-            format!("./{path}")
-        } else {
-            path.clone()
-        };
-
+    groups.iter().fold(String::new(), |mut out, group| {
         out.push(' ');
-
-        if plain {
-            out.push_str(&path);
-        } else {
-            out.push_str(&quote_shell(&path));
-        }
-    }
-
-    out
+        out.push_str(&argument(&group.path));
+        out
+    })
 }
 
 /// The directory of an install, and what was unpacked to it.

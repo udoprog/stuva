@@ -117,6 +117,13 @@ ripgrep
       /home/you/.local/share/fish/vendor_completions.d/rg.fish links to complete/rg.fish
       /home/you/.local/share/man/man1/rg.1 links to doc/rg.1
       /home/you/.local/share/zsh/site-functions/_rg links to complete/_rg
+
+  to change
+    platform  stuva install BurntSushi/ripgrep@16.0.0 --platform <PLATFORM> --force
+    menu      stuva entry edit ripgrep rg --desktop
+    current   stuva install BurntSushi/ripgrep@16.0.0 --current <hardlink|copy|symlink>
+    entries   stuva entry info ripgrep rg
+    in use    stuva use ripgrep@14.1.0
 ```
 
 The platform, whether it is in the menu of applications and any
@@ -128,6 +135,11 @@ yourself](entrypoints.md) is marked as explicit, and what you have changed as
 modified. `<name>@<version>` limits it to one of them. Something which was not installed from GitHub is shown with the URL that
 it came from, and programs for Windows with [where they keep their
 files](windows.md#where-they-keep-their-files).
+
+Last are the commands that change what is shown, for you to copy. Replace what
+is in `<` and `>` with what you want. Those which install something name the
+version that you have, so they do not update it. `stuva entry info` shows the
+same for [a single program](entrypoints.md#seeing-everything-about-one).
 
 ## Updating
 

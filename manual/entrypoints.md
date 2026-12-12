@@ -106,6 +106,45 @@ It does not make stuva install something that it does not know how to, which
 still takes `--stow`. Only one thing can be installed at a time with it. If there
 is a `=` in the first part of a path, put `./` before it.
 
+## Seeing everything about one
+
+`stuva entry info` shows how something is run, which files there are for it, and
+the commands that change it:
+
+```text
+> stuva entry info vodka-launcher
+vodka-launcher
+  package   vodka 0.6.1
+  runs      vodka-launcher.exe
+  kind      wine
+  origin    automatic
+  menu      yes
+  title     VODKA
+  icon      /home/you/.local/share/stuva/icons/vodka-launcher.png
+  prefixes
+    wine      /home/you/.local/share/stuva/prefixes/vodka/wine (not used yet)
+    proton    /home/you/.local/share/stuva/prefixes/vodka/proton (not used yet)
+  files
+    /home/you/.local/bin/vodka-launcher uses Wine to run vodka-launcher.exe
+    /home/you/.local/share/applications/vodka-launcher.desktop starts vodka-launcher.exe
+    /home/you/.local/share/stuva/icons/vodka-launcher.png is the icon of vodka-launcher.exe
+
+  to change
+    runs      stuva entry edit vodka vodka-launcher --path <PATH>
+    name      stuva entry edit vodka vodka-launcher --as <NAME>
+    kind      stuva entry edit vodka vodka-launcher --kind <link|script|wine>
+    menu      stuva entry edit vodka vodka-launcher --no-desktop
+    title     stuva entry edit vodka vodka-launcher --title <TEXT>
+    icon      stuva entry edit vodka vodka-launcher --icon <PATH>
+    prefixes  STUVA_PREFIX=<DIR> vodka-launcher
+    wine      STUVA_WINE=<wine|proton|PATH> vodka-launcher
+    remove    stuva entry remove vodka vodka-launcher
+```
+
+The name is enough, unless several packages have something by that name. You are
+then told which ones, and can put the package first: `stuva entry info vodka
+vodka-launcher`.
+
 ## Changing how something is run
 
 `stuva entry edit` takes the same options as `stuva entry add`, along with
@@ -130,6 +169,7 @@ This also works for what stuva came up with on its own:
 
 > stuva entry list nvim
 nvim  vi  link  modified  bin/nvim
+· use `stuva entry info <name>` to see how to change one of them
 ```
 
 It is then listed as modified. Only what you changed is remembered, and the rest
@@ -201,6 +241,7 @@ you name one. `stuva info` has it as well:
 workbench  viewer            wine    explicit  windows/viewer.exe
 workbench  workbench         link    explicit  engine/workbench
 workbench  workbench-export  script  explicit  scripts/export.sh
+· use `stuva entry info <name>` to see how to change one of them
 
 > stuva entry remove workbench viewer
 ✓ Removed viewer from workbench

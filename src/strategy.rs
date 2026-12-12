@@ -373,7 +373,7 @@ fn is_helper(name: &str) -> bool {
 
 /// Programs which install, remove or update the project, or deal with it having
 /// crashed, rather than being what it is about.
-fn is_chore(name: &str) -> bool {
+pub fn is_chore(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
 
     ["crash", "install", "setup", "unins", "updater"]

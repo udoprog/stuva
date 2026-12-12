@@ -288,6 +288,17 @@ enum EntryCommand {
         #[arg(short, long)]
         force: bool,
     },
+    /// Show everything about something that a package is run by, and how to
+    /// change it.
+    #[command(allow_missing_positional = true)]
+    Info {
+        /// The name of the package, which is only needed if several of them have
+        /// something by that name.
+        package: Option<String>,
+        /// What it is run by.
+        #[arg(required = true)]
+        name: String,
+    },
     /// List what packages are run by.
     #[command(visible_alias = "ls")]
     List {
@@ -615,8 +626,15 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                 app.edit_entrypoint(&package, &name, options).await?;
                 Ok(true)
             }
+            EntryCommand::Info { package, name } => {
+                let text = info::describe_entry(&app, package.as_deref(), &name).await?;
+                ui.close();
+                ui.print(&text);
+                Ok(true)
+            }
             EntryCommand::List { package } => {
                 let listed = app.list_entrypoints(package.as_deref()).await?;
+                let any = !listed.is_empty();
                 ui.close();
 
                 let rows = listed.into_iter().map(|entry| {
@@ -630,6 +648,13 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                 });
 
                 ui.print(&table(rows.collect()));
+
+                if any {
+                    tracing::info!(
+                        "use `stuva entry info <name>` to see how to change one of them"
+                    );
+                }
+
                 Ok(true)
             }
             EntryCommand::Remove { package, name } => {
@@ -646,6 +671,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                 FilesCommand::List { packages } => {
                     let installs = select(&app, &packages).await?;
                     let differing = app.differing(installs).await?;
+                    let any = !differing.is_empty();
                     ui.close();
 
                     let rows = differing.into_iter().map(|d| {
@@ -660,6 +686,13 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                     });
 
                     ui.print(&table(rows.collect()));
+
+                    if any {
+                        tracing::info!(
+                            "use `stuva files keep|ignore|forget <package> <path>` to change what is decided"
+                        );
+                    }
+
                     return Ok(true);
                 }
             };

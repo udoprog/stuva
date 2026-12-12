@@ -277,7 +277,7 @@ pub struct App {
     pub ui: Ui,
     pub db: Db,
     pub host: Host,
-    fs: Arc<dyn Filesystem>,
+    pub fs: Arc<dyn Filesystem>,
     cache: Cache,
     github: Github,
     recipes: OnceCell<Recipes>,
@@ -2585,7 +2585,7 @@ impl App {
     }
 
     /// Determine what an install exposes.
-    async fn exposure(&self, install: &Install, entrypoints: Entrypoints) -> Result<Exposure> {
+    pub async fn exposure(&self, install: &Install, entrypoints: Entrypoints) -> Result<Exposure> {
         let policy = self.db.policy(&install.name).await?;
         let planned = self.db.links(install.id).await?;
         let dir = self.live(install).await?;
@@ -2693,7 +2693,7 @@ impl App {
 
     /// Find every install of the package `<name>`, for what is not about any
     /// one of them.
-    async fn package(&self, spec: &str) -> Result<Vec<Install>> {
+    pub async fn package(&self, spec: &str) -> Result<Vec<Install>> {
         if let (name, Some(_)) = parse_spec(spec)? {
             bail!("this is about every version of {name}, so leave out which one it is");
         }
@@ -2854,7 +2854,8 @@ impl App {
         Ok(())
     }
 
-    async fn file(&self, install: &Install, path: &RelativePath) -> Result<Option<File>> {
+    /// Look at a file in an install.
+    pub async fn file(&self, install: &Install, path: &RelativePath) -> Result<Option<File>> {
         let dir = self.live(install).await?;
         let (fs, path) = (self.fs.clone(), path.to_owned());
         run_blocking(move || File::on_disk(&*fs, &dir, &path)).await

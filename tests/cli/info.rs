@@ -1,3 +1,5 @@
+use crate::fixtures::{Item, program, tar_gz};
+use crate::server::Asset;
 use crate::{Env, release_vodka, target, vodka_zip};
 
 #[tokio::test]
@@ -28,20 +30,39 @@ async fn versions_and_where_they_are_from() {
         env.path("share/man/man1/tool.1").display()
     );
 
+    let change = |others: &str| {
+        format!(
+            "
+  to change
+    platform  stuva install owner/tool@v2.0 --platform <PLATFORM> --force
+    menu      stuva entry edit tool tool --desktop
+    current   stuva install owner/tool@v2.0 --current <hardlink|copy|symlink>
+    entries   stuva entry info tool tool
+{others}"
+        )
+    };
+    let switch = change("    in use    stuva use tool@1.0\n");
+
     let output = env.ok(&["info", "tool"]).await;
     assert_eq!(
         output.stdout,
         format!(
-            "{header}{}{unused}{}{used}",
+            "{header}{}{unused}{}{used}{switch}",
             block("1.0", ""),
             block("2.0", " (in use)")
         )
     );
 
+    let output = env.ok(&["info", "tool@2.0"]).await;
+    assert_eq!(
+        output.stdout,
+        format!("{header}{}{used}{}", block("2.0", " (in use)"), change(""))
+    );
+
     let output = env.ok(&["info", "tool@1.0"]).await;
     assert_eq!(
         output.stdout,
-        format!("{header}{}{unused}", block("1.0", ""))
+        format!("{header}{}{unused}{switch}", block("1.0", ""))
     );
 
     env.fails(&["info", "tool@3.0"], "tool 3.0 is not installed")
@@ -100,4 +121,410 @@ async fn from_a_file() {
     let from = format!("    from      file://{}\n", path.display());
     assert!(output.stdout.contains(&from), "{output:#?}");
     assert!(!output.stdout.contains(" tag "), "{output:#?}");
+}
+
+/// The commands which are shown for changing something, by what that is.
+fn hints(stdout: &str) -> Vec<(String, String)> {
+    let (_, hints) = stdout.split_once("\n  to change\n").unwrap();
+    let mut last = "";
+
+    hints
+        .lines()
+        .map(|line| {
+            let (what, command) = line.strip_prefix("    ").unwrap().split_at(10);
+
+            if !what.trim().is_empty() {
+                last = what.trim();
+            }
+
+            (last.to_owned(), command.to_owned())
+        })
+        .collect()
+}
+
+/// Split a command like a shell does, without the name of the program.
+fn split(command: &str) -> Vec<String> {
+    let mut args = vec![String::new()];
+    let mut quoted = false;
+
+    for c in command.chars() {
+        match c {
+            '\'' => quoted = !quoted,
+            ' ' if !quoted => args.push(String::new()),
+            c => args.last_mut().unwrap().push(c),
+        }
+    }
+
+    assert!(!quoted, "{command}");
+    assert_eq!(args.remove(0), "stuva", "{command}");
+    args
+}
+
+/// Something with a setting of every kind, where one program is not in the menu
+/// and another one has a name that has to be quoted.
+async fn changed_vodka() -> Env {
+    let env = Env::new().await;
+    release_vodka(&env, "0.6.1", 1);
+    env.ok(&["install", "owner/vodka@v0.6.1", "--platform", "windows"])
+        .await;
+    release_vodka(&env, "0.7.0", 2);
+    env.ok(&["update"]).await;
+    // What is hinted at is not to update it.
+    release_vodka(&env, "0.8.0", 3);
+
+    env.ok(&["entry", "add", "vodka", "vodka.exe", "--as", "other"])
+        .await;
+    env.ok(&["entry", "edit", "vodka", "vodka", "--title", "It's"])
+        .await;
+    env.ok(&["files", "keep", "vodka", "saves"]).await;
+    env.ok(&["files", "ignore", "vodka", "logs"]).await;
+    env.put(env.package("vodka/0.7.0/my notes.txt"), "mine");
+    env.put(
+        env.path("icon.svg"),
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+    );
+    env
+}
+
+#[tokio::test]
+async fn what_is_hinted_at_works() {
+    let shows: [&[&str]; 2] = [&["info", "vodka"], &["entry", "info", "vodka"]];
+
+    for show in shows {
+        let output = changed_vodka().await.ok(show).await.stdout;
+        let hints = hints(&output);
+        assert!(hints.len() > 7, "{output}");
+
+        for (what, command) in hints {
+            if matches!(what.as_str(), "prefixes" | "wine") {
+                assert!(command.starts_with("STUVA_"), "{command}");
+                continue;
+            }
+
+            let path = match what.as_str() {
+                "runs" => "vodka-launcher.exe",
+                "icon" => "icon.svg",
+                "ignores" => "logs",
+                _ => "saves",
+            };
+
+            let filled = command
+                .replace("<PATH>", path)
+                .replace("<PLATFORM>", "windows")
+                .replace("<hardlink|copy|symlink>", "copy")
+                .replace("<link|script|wine>", "script")
+                .replace("<TEXT>", "Title")
+                .replace("--as <NAME>", "--as renamed")
+                .replace("<NAME>", "vodka");
+            assert!(!filled.contains('<'), "{command}");
+
+            let env = changed_vodka().await;
+            let before = env.ok(&["list"]).await.stdout;
+            let args = split(&filled);
+            let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+
+            // Does not lose what has not been decided on.
+            if what == "platform" {
+                assert!(!command.contains("--force"), "{command}");
+            }
+
+            let output = env.ok(&args).await;
+
+            for already in ["already is like that", " is already installed"] {
+                let same = output.stderr.contains(already);
+                assert!(!same || what == "platform", "{command}: {output:#?}");
+            }
+
+            if what != "in use" {
+                assert_eq!(env.ok(&["list"]).await.stdout, before, "{command}");
+            }
+        }
+    }
+}
+
+/// Those which are only there once something has been decided.
+#[tokio::test]
+async fn what_is_hinted_at_after_deciding_works() {
+    let env = Env::new().await;
+    release_vodka(&env, "0.6.1", 1);
+    let args = ["install", "owner/vodka", "--platform", "windows"];
+    env.ok(&[&args[..], &["--recipe", "none"]].concat()).await;
+    env.ok(&["entry", "remove", "vodka", "vodka"]).await;
+    env.ok(&["install", "owner/vodka", "--stow"]).await;
+
+    for (what, expected, gone) in [
+        ("entries", "stuva entry add vodka <PATH>", "entry add"),
+        (
+            "stowed",
+            "stuva install owner/vodka@v0.6.1 --no-stow",
+            "  stowed ",
+        ),
+        (
+            "removed",
+            "stuva entry edit vodka vodka --reset",
+            "  removed ",
+        ),
+        (
+            "recipe",
+            "stuva install owner/vodka@v0.6.1 --recipe <NAME>",
+            "",
+        ),
+    ] {
+        let output = env.ok(&["info", "vodka"]).await.stdout;
+        let hints = hints(&output);
+        let found = hints.iter().find(|(other, _)| other == what);
+        assert_eq!(found.unwrap().1, expected, "{output}");
+        assert!(output.contains(gone), "{output}");
+
+        let filled = expected
+            .replace("<PATH>", "vodka-launcher.exe")
+            .replace("<NAME>", "none");
+        let args = split(&filled);
+        env.ok(&args.iter().map(String::as_str).collect::<Vec<_>>())
+            .await;
+
+        if !gone.is_empty() {
+            let output = env.ok(&["info", "vodka"]).await.stdout;
+            assert!(!output.contains(gone), "{output}");
+        }
+    }
+}
+
+/// Installing it again by what is shown has to be about the same package, and
+/// the same file.
+#[tokio::test]
+async fn installs_the_same_thing_again() {
+    let env = Env::new().await;
+    let file = |name: &str| {
+        let items = [Item::Program("tool", program(name))];
+        Asset::new(
+            &format!("tool-1.0-{}{name}.tar.gz", target()),
+            tar_gz(&items),
+        )
+    };
+    let assets = vec![file(""), file("-debug")];
+    env.server.release("owner/tool", "v1.0", assets);
+
+    let path = env.path("my tool-2.0.tar.gz");
+    env.put(&path, tar_gz(&[Item::Program("tool", program("2.0"))]));
+    let path = path.to_str().unwrap();
+
+    let current = " --current <hardlink|copy|symlink>";
+    let url = "file:///root/my%20tool-2.0.tar.gz";
+
+    for (args, name, expected) in [
+        (
+            vec!["owner/tool"],
+            "tool",
+            String::from("stuva install owner/tool@v1.0"),
+        ),
+        (
+            vec!["owner/tool", "--asset", "debug", "--as", "other"],
+            "other",
+            format!(
+                "stuva install owner/tool@v1.0 --as other@1.0 --asset tool-1.0-{}-debug.tar.gz",
+                target()
+            ),
+        ),
+        (
+            vec![path, "--as", "file@3"],
+            "file",
+            format!("stuva install '{url}' --as file@3"),
+        ),
+    ] {
+        env.ok(&[&["install"], &args[..]].concat()).await;
+        let output = env.ok(&["info", name]).await.stdout;
+        let hints = hints(&output);
+        let (_, command) = hints.iter().find(|(what, _)| what == "current").unwrap();
+        assert_eq!(*command, format!("{expected}{current}"));
+
+        let command = command.replace(current, " --current copy");
+        let args = split(&command);
+        env.ok(&args.iter().map(String::as_str).collect::<Vec<_>>())
+            .await;
+        let output = env.ok(&["info", name]).await.stdout;
+        assert!(output.contains("current (copy)\n"), "{output}");
+        env.ok(&["remove", name]).await;
+        assert_eq!(env.ok(&["list"]).await.stdout, "");
+    }
+}
+
+/// What is for another platform is another file, which takes the place of the
+/// same version.
+#[tokio::test]
+async fn changes_the_platform() {
+    let env = Env::new().await;
+    let tool = tar_gz(&[Item::Program("vodka", program("1.0"))]);
+    let assets = vec![
+        Asset::new(&format!("vodka-1.0-{}.tar.gz", target()), tool),
+        Asset::new("vodka-1.0-win64.zip", vodka_zip(1)),
+    ];
+    env.server.release("owner/vodka", "v1.0", assets);
+    env.ok(&["install", "owner/vodka"]).await;
+
+    let output = env.ok(&["info", "vodka"]).await.stdout;
+    let (what, command) = hints(&output).remove(0);
+    assert_eq!(what, "platform");
+
+    let args = split(&command.replace("<PLATFORM>", "windows"));
+    env.ok(&args.iter().map(String::as_str).collect::<Vec<_>>())
+        .await;
+    let output = env.ok(&["info", "vodka"]).await.stdout;
+    assert!(output.contains("  platform  windows, as chosen\n"));
+    assert!(output.contains("\n  1.0 (in use)\n"), "{output}");
+}
+
+#[tokio::test]
+async fn entries() {
+    let env = Env::new().await;
+    release_vodka(&env, "0.6.1", 1);
+    let args = ["install", "owner/vodka", "--platform", "windows"];
+    env.ok(&[&args[..], &["--desktop"]].concat()).await;
+
+    let expected = "vodka-launcher
+  package   vodka 0.6.1
+  runs      vodka-launcher.exe
+  kind      wine
+  origin    automatic
+  menu      yes
+  title     VODKA
+  icon      /root/share/stuva/icons/vodka-launcher.png
+  prefixes
+    wine      /root/share/stuva/prefixes/vodka/wine (not used yet)
+    proton    /root/share/stuva/prefixes/vodka/proton (not used yet)
+  files
+    /root/bin/vodka-launcher uses Wine to run vodka-launcher.exe
+    /root/share/applications/vodka-launcher.desktop starts vodka-launcher.exe
+    /root/share/stuva/icons/vodka-launcher.png is the icon of vodka-launcher.exe
+
+  to change
+    runs      stuva entry edit vodka vodka-launcher --path <PATH>
+    name      stuva entry edit vodka vodka-launcher --as <NAME>
+    kind      stuva entry edit vodka vodka-launcher --kind <link|script|wine>
+    menu      stuva entry edit vodka vodka-launcher --no-desktop
+    title     stuva entry edit vodka vodka-launcher --title <TEXT>
+    icon      stuva entry edit vodka vodka-launcher --icon <PATH>
+    prefixes  STUVA_PREFIX=<DIR> vodka-launcher
+    wine      STUVA_WINE=<wine|proton|PATH> vodka-launcher
+    remove    stuva entry remove vodka vodka-launcher
+";
+
+    for args in [&["vodka-launcher"][..], &["vodka", "vodka-launcher"]] {
+        let output = env.ok(&[&["entry", "info"], args].concat()).await;
+        assert_eq!(output.stdout, expected);
+    }
+
+    let name = ["entry", "edit", "vodka", "vodka-launcher"];
+    let choices = ["--no-desktop", "--title", r"A \n b", "--as", "start"];
+    env.ok(&[&name[..], &choices].concat()).await;
+    let output = env.ok(&["entry", "info", "start"]).await.stdout;
+
+    for expected in [
+        "  origin    modified\n  menu      no, as chosen\n  title     A \\n b, as chosen\n",
+        "    menu      stuva entry edit vodka start --desktop\n",
+        "    reset     stuva entry edit vodka start --reset\n",
+    ] {
+        assert!(output.contains(expected), "{output}");
+    }
+
+    env.ok(&["entry", "remove", "vodka", "vodka"]).await;
+    let get_back = "use `stuva entry edit vodka vodka --reset` to get it back";
+    env.fails(&["entry", "info", "vodka", "vodka"], get_back)
+        .await;
+    env.fails(&["entry", "info", "vodka"], "see `stuva entry list vodka`")
+        .await;
+    env.fails(&["entry", "info", "vodka", "no"], "not an entrypoint of")
+        .await;
+    env.fails(&["entry", "info", "no"], "see `stuva entry list` for")
+        .await;
+    env.fails(&["entry", "info", "no", "start"], "no is not installed")
+        .await;
+}
+
+/// The desktop entry of an archive is not named after what it runs.
+#[tokio::test]
+async fn entries_with_their_own_desktop_entry() {
+    let env = Env::new().await;
+    let text = "[Desktop Entry]\nName=The Tool\nIcon=tool\nExec=tool %U\n\n[Desktop Action x]\nName=X\nExec=tool x\n";
+    let items = [
+        Item::Program("bin/tool", program("1.0")),
+        Item::Program("bin/plain", program("1.0")),
+        Item::File("share/applications/org.example.desktop", text.as_bytes()),
+    ];
+    let name = format!("tool-1.0-{}.tar.gz", target());
+    let assets = vec![Asset::new(&name, tar_gz(&items))];
+    env.server.release("owner/tool", "v1.0", assets);
+    env.ok(&["install", "owner/tool"]).await;
+
+    let shown = "  menu      yes\n  title     The Tool\n  icon      tool\n";
+    let output = env.ok(&["entry", "info", "tool"]).await.stdout;
+    assert!(output.contains(shown), "{output}");
+    assert!(output.contains("org.example.desktop adapted from"));
+
+    env.ok(&["entry", "edit", "tool", "tool", "--as", "new"])
+        .await;
+    let output = env.ok(&["entry", "info", "new"]).await.stdout;
+    assert!(output.contains(shown), "{output}");
+
+    let output = env.ok(&["entry", "info", "plain"]).await.stdout;
+    assert!(output.contains("  menu      no\n  files\n"), "{output}");
+    assert!(!output.contains("org.example"), "{output}");
+}
+
+#[tokio::test]
+async fn entries_that_are_not_exposed() {
+    let env = Env::new().await;
+    env.kit("1.0", &["tools/run"]);
+    env.ok(&["install", "owner/kit", "--stow"]).await;
+    env.ok(&["entry", "add", "kit", "tools/run"]).await;
+    env.kit("2.0", &["tools/run"]);
+    env.ok(&["update"]).await;
+    env.ok(&["remove", "kit@2.0"]).await;
+
+    let output = env.ok(&["entry", "info", "run"]).await.stdout;
+    assert!(
+        output.contains("  exposed   no, since no version of kit is in use\n"),
+        "{output}"
+    );
+    assert!(
+        output.ends_with("\n  to change\n    in use    stuva use kit@1.0\n"),
+        "{output}"
+    );
+
+    // Nothing has the name for now, so something else can.
+    env.release("run", "1.0");
+    env.ok(&["install", "owner/run"]).await;
+
+    env.fails(
+        &["entry", "info", "run"],
+        "several packages have run, so tell which one it is about:\n  stuva entry info kit run\n  stuva entry info run run\n",
+    )
+    .await;
+
+    for package in ["kit", "run"] {
+        let output = env.ok(&["entry", "info", package, "run"]).await.stdout;
+        assert!(output.contains(&format!("  package   {package}")));
+    }
+}
+
+#[tokio::test]
+async fn lists_tell_where_to_look() {
+    let env = Env::new().await;
+    let entry = "use `stuva entry info <name>`";
+    let files = "use `stuva files keep|ignore|forget <package> <path>`";
+
+    for (args, hint) in [(["entry", "list"], entry), (["files", "list"], files)] {
+        assert!(!env.ok(&args).await.stderr.contains(hint));
+    }
+
+    env.release("tool", "1.0");
+    env.ok(&["install", "owner/tool"]).await;
+    assert!(!env.ok(&["files", "list"]).await.stderr.contains(files));
+    env.put(env.package("tool/1.0/notes"), "mine");
+
+    for (args, hint) in [(["entry", "list"], entry), (["files", "list"], files)] {
+        let output = env.ok(&args).await;
+        assert!(output.stderr.contains(hint), "{output:#?}");
+        assert!(!output.stdout.contains("use `"), "{output:#?}");
+    }
 }

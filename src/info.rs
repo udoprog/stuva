@@ -1,17 +1,20 @@
 //! Describing what is installed.
 
 use std::fmt::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 
-use crate::app::App;
+use crate::app::{App, Listed};
+use crate::blocking::run_blocking;
 use crate::current::How;
-use crate::db::{Install, Placed};
-use crate::entry::{Entrypoints, Origin};
-use crate::kept::Group;
+use crate::db::{Install, Placed, Policy};
+use crate::entry::{Choices, Entrypoints, Exposure, Kind, Origin};
+use crate::expose::{argument, title_and_icon};
+use crate::hint::{self, Hints};
+use crate::kept::{self, Group};
 use crate::report::how;
-use crate::strategy::{Area, LinkKind};
+use crate::strategy::{Area, LinkKind, is_chore};
 use crate::ui::sanitize;
 
 /// Describe the given installs, grouped by the package they are of. Text which
@@ -35,6 +38,7 @@ pub async fn describe(app: &App, installs: &[Install]) -> Result<String> {
         let policy = app.db.policy(name).await?;
         let entrypoints = app.db.entrypoints(name).await?;
         let mut described = Vec::new();
+        let mut active = None;
 
         // What is in the menu goes by the install in use, even if it is not one
         // of those which are being described.
@@ -58,6 +62,10 @@ pub async fn describe(app: &App, installs: &[Install]) -> Result<String> {
 
             uses_wine |= kinds.contains(&LinkKind::Wine);
             scripts_use_wine |= kinds.contains(&LinkKind::WineWrapper);
+
+            if install.active {
+                active = Some((install.clone(), exposed.clone()));
+            }
 
             if installs.iter().any(|i| i.id == install.id) {
                 described.push((install, exposed));
@@ -121,40 +129,27 @@ pub async fn describe(app: &App, installs: &[Install]) -> Result<String> {
             field(&mut out, "  ", "ignores", &rules.ignore.join(", "))?;
         }
 
-        let (prefix, [wine, proton, scripts]) = app.prefix(name).await?;
+        let [uses_wine, scripts_use_wine] =
+            prefixes(&mut out, app, name, [uses_wine, scripts_use_wine], true).await?;
 
-        // These stay for as long as anything is installed, even if it has
-        // something for this platform by now.
-        let uses_wine = uses_wine || wine || proton;
-        let scripts_use_wine = scripts_use_wine || scripts;
-
-        if uses_wine || scripts_use_wine {
-            writeln!(out, "  prefixes")?;
-
-            for (what, path, there, shown) in [
-                ("wine", &prefix.wine, wine, uses_wine),
-                ("proton", &prefix.proton, proton, uses_wine),
-                ("scripts", &prefix.scripts, scripts, scripts_use_wine),
-            ] {
-                if !shown {
-                    continue;
-                }
-
-                let state = if there { "" } else { " (not used yet)" };
-                field(
-                    &mut out,
-                    "    ",
-                    what,
-                    &format!("{}{state}", path.display()),
-                )?;
-            }
-        }
+        let mut others = Vec::new();
+        let mut undecided_in_any = Vec::new();
 
         for (install, exposed) in &described {
             let current = app.current(install).await?;
             version(&mut out, app, install, exposed, &entrypoints, current)?;
 
+            if !install.active {
+                others.push(install.version.as_str());
+            }
+
             let [kept, ignored, undecided] = app.grouped(install).await?;
+
+            for group in &undecided {
+                if !undecided_in_any.contains(group) {
+                    undecided_in_any.push(group.clone());
+                }
+            }
 
             for (what, groups) in [
                 ("kept", kept),
@@ -167,8 +162,453 @@ pub async fn describe(app: &App, installs: &[Install]) -> Result<String> {
                 }
             }
         }
+
+        let mut hints = Hints::default();
+
+        if let Some((install, exposed)) = &active {
+            // Replacing it would lose what has not been decided on.
+            let replaceable = if described.iter().any(|(other, _)| other.id == install.id) {
+                undecided_in_any.is_empty()
+            } else {
+                let [.., undecided] = app.grouped(install).await?;
+                undecided.is_empty()
+            };
+
+            let in_use = InUse {
+                install,
+                exposed,
+                policy: &policy,
+                entrypoints: &entrypoints,
+            };
+
+            in_use.hints(app, &mut hints, in_menu, replaceable).await?;
+
+            if uses_wine || scripts_use_wine {
+                let kind = if uses_wine {
+                    LinkKind::Wine
+                } else {
+                    LinkKind::WineWrapper
+                };
+
+                let programs = exposed
+                    .iter()
+                    .filter(|placed| placed.link.kind == kind)
+                    .map(|placed| placed.link.dest.as_str());
+
+                hints.wine(&hint::only(programs), uses_wine);
+            }
+        }
+
+        let package = argument(name);
+
+        if !rules.keep.is_empty() {
+            hints.add("keeps", format!("stuva files forget {package} <PATH>"));
+        } else if rules.keeps() {
+            hints.add("keeps", format!("stuva files ignore {package} <PATH>"));
+        }
+
+        if !rules.ignore.is_empty() {
+            hints.add("ignores", format!("stuva files forget {package} <PATH>"));
+        }
+
+        if !undecided_in_any.is_empty() {
+            let paths = if undecided_in_any.len() > hint::EACH {
+                String::from(" <PATH>")
+            } else {
+                kept::arguments(&undecided_in_any)
+            };
+
+            for verb in ["keep", "ignore"] {
+                let command = format!("stuva files {verb} {package}{paths}");
+                hints.add("undecided", command);
+            }
+        }
+
+        hints.each("in use", others, "<VERSION>", |version| {
+            format!("stuva use {package}@{version}")
+        });
+
+        hints.write(&mut out)?;
     }
 
+    Ok(out)
+}
+
+/// What an install is run by.
+fn programs(exposed: &[Placed]) -> Vec<&str> {
+    exposed
+        .iter()
+        .filter(|placed| placed.link.area == Area::Bin)
+        .map(|placed| placed.link.dest.as_str())
+        .collect()
+}
+
+/// The install of a package that is in use, which is what changes when what has
+/// been decided about the package does.
+struct InUse<'a> {
+    install: &'a Install,
+    exposed: &'a [Placed],
+    policy: &'a Policy,
+    entrypoints: &'a Entrypoints,
+}
+
+impl InUse<'_> {
+    async fn hints(
+        &self,
+        app: &App,
+        hints: &mut Hints,
+        in_menu: bool,
+        replaceable: bool,
+    ) -> Result<()> {
+        let again = hint::install(self.install, &app.host, true);
+        let package = argument(&self.install.name);
+        let programs = programs(self.exposed);
+
+        // What is for another platform is another file of the same release.
+        let other = hint::install(self.install, &app.host, false);
+        let force = self.install.repo.is_some() && replaceable;
+        let force = if force { " --force" } else { "" };
+        hints.add("platform", format!("{other} --platform <PLATFORM>{force}"));
+
+        let option = menu_option(in_menu);
+
+        if self.policy.desktop != Some(!in_menu) && self.is_graphical(app).await {
+            hints.add("menu", format!("{again} {option}"));
+        } else if !programs.is_empty() {
+            let entry = hint::only(programs.iter().copied());
+            hints.add(
+                "menu",
+                format!("stuva entry edit {package} {entry} {option}"),
+            );
+        }
+
+        if self.policy.recipe.is_some() {
+            hints.add("recipe", format!("{again} --recipe <NAME>"));
+        }
+
+        if self.policy.stow {
+            hints.add("stowed", format!("{again} --no-stow"));
+        }
+
+        let removed = self.entrypoints.removed.iter().map(String::as_str);
+        hints.each("removed", removed, "<NAME>", |entry| {
+            format!("stuva entry edit {package} {entry} --reset")
+        });
+
+        if app.current(self.install).await?.is_some() {
+            let command = format!("{again} --current <hardlink|copy|symlink>");
+            hints.add("current", command);
+        }
+
+        if programs.is_empty() {
+            hints.add("entries", format!("stuva entry add {package} <PATH>"));
+        }
+
+        hints.each("entries", programs, "<NAME>", |entry| {
+            format!("stuva entry info {package} {entry}")
+        });
+
+        Ok(())
+    }
+
+    /// Whether it has graphical programs for Windows, which are in the menu or
+    /// not by what is decided for the package.
+    async fn is_graphical(&self, app: &App) -> bool {
+        for Placed { link, .. } in self.exposed {
+            if link.kind == LinkKind::Wine
+                && !is_chore(link.dest.as_str())
+                && self.entrypoints.follows_package(link)
+                && let Ok(Some(file)) = app.file(self.install, &link.source).await
+                && file.graphical
+            {
+                return true;
+            }
+        }
+
+        false
+    }
+}
+
+fn menu_option(in_menu: bool) -> &'static str {
+    if in_menu { "--no-desktop" } else { "--desktop" }
+}
+
+/// Describe the Wine prefixes of a package, for what uses Wine and for its own
+/// scripts. With `all`, this includes those which are there without anything
+/// using them anymore. Returns which of the two were described.
+async fn prefixes(
+    out: &mut String,
+    app: &App,
+    name: &str,
+    [uses_wine, scripts_use_wine]: [bool; 2],
+    all: bool,
+) -> Result<[bool; 2]> {
+    let (prefix, [wine, proton, scripts]) = app.prefix(name).await?;
+
+    // These stay for as long as anything is installed, even if it has something
+    // for this platform by now.
+    let uses_wine = uses_wine || (all && (wine || proton));
+    let scripts_use_wine = scripts_use_wine || (all && scripts);
+
+    if uses_wine || scripts_use_wine {
+        writeln!(out, "  prefixes")?;
+
+        for (what, path, there, shown) in [
+            ("wine", &prefix.wine, wine, uses_wine),
+            ("proton", &prefix.proton, proton, uses_wine),
+            ("scripts", &prefix.scripts, scripts, scripts_use_wine),
+        ] {
+            if shown {
+                let state = if there { "" } else { " (not used yet)" };
+                let value = format!("{}{state}", path.display());
+                field(out, "    ", what, &value)?;
+            }
+        }
+    }
+
+    Ok([uses_wine, scripts_use_wine])
+}
+
+/// Find what is run by `name`, in the package `spec` if there is one.
+async fn find_entry(app: &App, spec: Option<&str>, name: &str) -> Result<Listed> {
+    let mut found = app.list_entrypoints(spec).await?;
+    found.retain(|listed| listed.name == name);
+
+    if found.len() > 1 {
+        let commands = found.iter().fold(String::new(), |mut out, listed| {
+            let (package, name) = (argument(&listed.package), argument(name));
+            out.push_str(&format!("\n  stuva entry info {package} {name}"));
+            out
+        });
+
+        bail!("several packages have {name}, so tell which one it is about:{commands}");
+    }
+
+    if let Some(listed) = found.pop() {
+        return Ok(listed);
+    }
+
+    let Some(spec) = spec else {
+        let of = match app.find(name).await {
+            Ok(installs) => installs.first().map(|i| format!(" {}", argument(&i.name))),
+            Err(..) => None,
+        };
+
+        bail!(
+            "there is no entrypoint called {name}, see `stuva entry list{}` for what there is",
+            of.unwrap_or_default()
+        );
+    };
+
+    let installs = app.package(spec).await?;
+    let package = installs.first().map_or(spec, |i| i.name.as_str());
+
+    if app.db.entrypoints(package).await?.removed.contains(name) {
+        bail!(
+            "{name} has been removed from {package}, use `stuva entry edit {} {} --reset` to get it back",
+            argument(package),
+            argument(name)
+        );
+    }
+
+    bail!(
+        "{name} is not an entrypoint of {package}, see `stuva entry list {}` for what there is",
+        argument(package)
+    );
+}
+
+/// Describe something that a package is run by, which is looked for in all of
+/// them unless `spec` is one.
+pub async fn describe_entry(app: &App, spec: Option<&str>, name: &str) -> Result<String> {
+    let Listed {
+        package,
+        path,
+        kind,
+        origin,
+        ..
+    } = find_entry(app, spec, name).await?;
+
+    let policy = app.db.policy(&package).await?;
+    let entrypoints = app.db.entrypoints(&package).await?;
+
+    let choices = entrypoints
+        .get(name, &[])
+        .map(|(_, choices)| choices.clone())
+        .unwrap_or_default();
+
+    let installs = app.db.installs_of(&package).await?;
+    let install = installs.iter().find(|install| install.active);
+
+    let (exposed, exposure) = match install {
+        Some(install) => {
+            let exposed = app.db.exposed(install.id).await?;
+
+            let exposure = match app.exposure(install, entrypoints.clone()).await {
+                Ok(exposure) => exposure,
+                // The rest of it is still of use.
+                Err(e) => {
+                    tracing::warn!("{e:#}");
+                    Exposure::default()
+                }
+            };
+
+            (exposed, exposure)
+        }
+        None => Default::default(),
+    };
+
+    let mut files = Vec::new();
+
+    for placed in exposed {
+        let link = &placed.link;
+
+        let is_for = match (link.kind, install) {
+            // What comes with the package is not named after what it runs.
+            (LinkKind::Desktop, Some(install)) => match app.file(install, &link.source).await {
+                Ok(Some(file)) => {
+                    let command = file.runs.first();
+                    command.is_some_and(|command| exposure.names.exposed(command) == name)
+                }
+                _ => false,
+            },
+            _ => link.program() == Some(name),
+        };
+
+        if is_for {
+            files.push(placed);
+        }
+    }
+
+    let is_exposed = files.iter().any(|placed| placed.link.area == Area::Bin);
+
+    let menu = files
+        .iter()
+        .find(|placed| matches!(placed.link.kind, LinkKind::Desktop | LinkKind::Launcher));
+
+    let [title, icon] = match menu {
+        Some(placed) => {
+            let (fs, path) = (app.fs.clone(), PathBuf::from(&placed.path));
+            let text = run_blocking(move || Ok(fs.read(&path)?)).await;
+            text.map(|text| title_and_icon(&String::from_utf8_lossy(&text)))
+                .unwrap_or_default()
+        }
+        None => [None, None],
+    };
+
+    let chosen = |chosen: bool| if chosen { ", as chosen" } else { "" };
+    let mut out = String::new();
+    writeln!(out, "{}", sanitize(name))?;
+
+    let mut put = |what, value: &str| field(&mut out, "  ", what, value);
+
+    put(
+        "package",
+        &match install {
+            Some(install) => format!("{package} {}", install.version),
+            None => package.clone(),
+        },
+    )?;
+
+    put("runs", path.as_deref().unwrap_or("not known"))?;
+
+    if let Some(kind) = kind {
+        let chosen = chosen(choices.kind.is_some());
+        put("kind", &format!("{}{chosen}", kind.as_str()))?;
+    }
+
+    put("origin", origin.as_str())?;
+
+    let missing = exposure.missing.iter().find(|missing| missing.name == name);
+
+    if !is_exposed {
+        let reason = match missing {
+            _ if install.is_none() => format!(", since no version of {package} is in use"),
+            Some(missing) => format!(", since {}", missing.reason),
+            None if policy.stow => format!(", since {package} is only stowed"),
+            None => String::new(),
+        };
+
+        put("exposed", &format!("no{reason}"))?;
+    }
+
+    let in_menu = if menu.is_some() { "yes" } else { "no" };
+    let menu_chosen = chosen(choices.desktop == Some(menu.is_some()));
+    put("menu", &format!("{in_menu}{menu_chosen}"))?;
+
+    if let Some(title) = choices.title.as_ref().or(title.as_ref()) {
+        let chosen = chosen(choices.title.is_some());
+        put("title", &format!("{title}{chosen}"))?;
+    }
+
+    let own_icon = choices.icon.map(|icon| app.dirs.icon(&package, &icon));
+
+    if let Some(icon) = own_icon
+        .as_deref()
+        .map(Path::to_string_lossy)
+        .or(icon.map(Into::into))
+    {
+        let chosen = chosen(own_icon.is_some());
+        put("icon", &format!("{icon}{chosen}"))?;
+    }
+
+    let uses = |kind| files.iter().any(|placed| placed.link.kind == kind);
+    let uses_wine = uses(LinkKind::Wine) || (files.is_empty() && kind == Some(Kind::Wine));
+    let scripts_use_wine = uses(LinkKind::WineWrapper);
+
+    prefixes(
+        &mut out,
+        app,
+        &package,
+        [uses_wine, scripts_use_wine],
+        false,
+    )
+    .await?;
+
+    if !files.is_empty() {
+        writeln!(out, "  files")?;
+    }
+
+    for Placed { link, path, .. } in &files {
+        exposes(&mut out, "    ", path, link.kind, link.source.as_str())?;
+    }
+
+    let mut hints = Hints::default();
+    let (package, entry) = (argument(&package), argument(name));
+
+    if install.is_none() {
+        let versions = installs.iter().map(|install| install.version.as_str());
+
+        hints.each("in use", versions, "<VERSION>", |version| {
+            format!("stuva use {package}@{version}")
+        });
+    } else {
+        let edit = |option: &str| format!("stuva entry edit {package} {entry} {option}");
+        hints.add("runs", edit("--path <PATH>"));
+
+        // Nothing else can be changed until there is something to run.
+        if missing.is_none() {
+            hints.add("name", edit("--as <NAME>"));
+            hints.add("kind", edit("--kind <link|script|wine>"));
+            hints.add("menu", edit(menu_option(menu.is_some())));
+            hints.add("title", edit("--title <TEXT>"));
+            hints.add("icon", edit("--icon <PATH>"));
+        }
+
+        if uses_wine || scripts_use_wine {
+            hints.wine(&entry, uses_wine);
+        }
+
+        if missing.is_none()
+            && (origin == Origin::Modified
+                || (origin == Origin::Explicit && choices != Choices::default()))
+        {
+            hints.add("reset", edit("--reset"));
+        }
+
+        hints.add("remove", format!("stuva entry remove {package} {entry}"));
+    }
+
+    hints.write(&mut out)?;
     Ok(out)
 }
 
@@ -230,30 +670,37 @@ fn version(
             origin => format!(" ({})", origin.as_str()),
         };
 
-        writeln!(
-            out,
-            "      {} {} {}{origin}",
-            sanitize(path),
-            how(link.kind),
-            sanitize(link.source.as_str())
-        )?;
+        let source = format!("{}{origin}", link.source);
+        exposes(out, "      ", path, link.kind, &source)?;
 
         // This is not a part of any install, but of what is run by it.
         if link.area == Area::Bin
             && let Some((_, choices)) = entrypoints.get(link.dest.as_str(), &[])
             && let Some(icon) = &choices.icon
         {
-            writeln!(
-                out,
-                "      {} {} {}",
-                sanitize(&app.dirs.icon(&install.name, icon).to_string_lossy()),
-                how(LinkKind::Icon),
-                sanitize(link.source.as_str())
-            )?;
+            let path = app.dirs.icon(&install.name, icon);
+            let path = path.to_string_lossy();
+            exposes(out, "      ", &path, LinkKind::Icon, link.source.as_str())?;
         }
     }
 
     Ok(())
+}
+
+fn exposes(
+    out: &mut String,
+    indent: &str,
+    path: &str,
+    kind: LinkKind,
+    source: &str,
+) -> std::fmt::Result {
+    writeln!(
+        out,
+        "{indent}{} {} {}",
+        sanitize(path),
+        how(kind),
+        sanitize(source)
+    )
 }
 
 fn field(out: &mut String, indent: &str, what: &str, value: &str) -> std::fmt::Result {

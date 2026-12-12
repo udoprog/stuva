@@ -515,6 +515,48 @@ pub fn quote_shell(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
+/// Write something as an argument on a command line, for the user to copy.
+pub fn argument(text: &str) -> String {
+    // Would be taken for an option.
+    let text = match text.strip_prefix('-') {
+        Some(..) => format!("./{text}"),
+        None => text.to_owned(),
+    };
+
+    let plain = !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_alphanumeric() || matches!(c, '/' | '.' | '-' | '_' | '+' | '@' | ':'));
+
+    if plain { text } else { quote_shell(&text) }
+}
+
+/// The title and icon that a desktop entry has in the menu of applications.
+pub fn title_and_icon(text: &str) -> [Option<String>; 2] {
+    let mut group = None;
+    let mut found = [None, None];
+
+    for line in text.lines() {
+        if let Some(header) = header(line) {
+            group = Some(header);
+        }
+
+        if group != Some(MAIN_GROUP) {
+            continue;
+        }
+
+        let [title, icon] = &mut found;
+
+        match key_value(line) {
+            Some(("Name", value)) => *title = Some(unescape(value)),
+            Some(("Icon", value)) => *icon = Some(unescape(value)),
+            _ => {}
+        }
+    }
+
+    found.map(|value| value.filter(|value| !value.is_empty()))
+}
+
 /// The programs that a file runs if it is a desktop entry, starting with the
 /// one that it is for.
 pub fn desktop_commands(name: &str, data: &[u8]) -> Vec<String> {
@@ -700,6 +742,28 @@ fn escape(text: &str) -> String {
     text.replace('\\', r"\\")
         .replace('\n', r"\n")
         .replace('\r', r"\r")
+}
+
+/// The inverse of [`escape`].
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+
+    while let Some(c) = chars.next() {
+        out.push(match c {
+            '\\' => match chars.next() {
+                Some('n') => '\n',
+                Some('r') => '\r',
+                Some('t') => '\t',
+                Some('s') => ' ',
+                Some(other) => other,
+                None => c,
+            },
+            _ => c,
+        });
+    }
+
+    out
 }
 
 fn escape_path(path: &Path) -> Result<String> {
