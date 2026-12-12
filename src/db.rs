@@ -101,6 +101,17 @@ pub struct Install {
     pub through_current: bool,
 }
 
+impl Install {
+    /// Whether it came from a repository which is called `name`, whoever owns
+    /// it.
+    pub fn is_from(&self, name: &str) -> bool {
+        self.repo
+            .as_deref()
+            .and_then(|repo| repo.split_once('/'))
+            .is_some_and(|(_, repo)| repo.eq_ignore_ascii_case(name))
+    }
+}
+
 /// What has been decided about how to install a package.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Policy {

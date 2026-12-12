@@ -1,6 +1,7 @@
 //! What stuva does, behind its command line.
 
 mod current;
+mod inspect;
 mod wine;
 
 use std::cmp::Reverse;
@@ -94,6 +95,15 @@ pub struct Options {
 }
 
 impl Options {
+    /// Whether anything about what to install, or how, is given.
+    fn decides(&self) -> bool {
+        self.name.is_some()
+            || self.asset.is_some()
+            || self.platform.is_some()
+            || self.desktop.is_some()
+            || self.recipe.is_some()
+    }
+
     fn pick(&self) -> Pick<'_> {
         let previous = self.previous.as_ref();
 
@@ -1050,19 +1060,6 @@ impl App {
         Ok(added)
     }
 
-    /// Look at an archive without installing it.
-    pub async fn inspect(&self, text: &str, source: Source, options: &Options) -> Result<String> {
-        self.recipes().await?.considered(options.recipe.as_ref())?;
-
-        let task = self.ui.task("Resolving", text);
-        let resolved = self.resolve(source, options, &task).await?;
-        let inspected = self.inspect_resolved(resolved, options, &task).await?;
-
-        self.prune_cache().await?;
-
-        Ok(inspected.inspection.describe(&self.dirs))
-    }
-
     /// Determine where to get the archive of a source.
     async fn resolve(&self, source: Source, options: &Options, task: &Task) -> Result<Resolved> {
         let plain = |location| Resolved {
@@ -1825,6 +1822,7 @@ impl App {
             outcome,
             stow,
             exposure,
+            classes: None,
         };
 
         Ok(Inspected {
@@ -4668,12 +4666,7 @@ fn installed_name<'a>(installs: &'a [Install], name: &str) -> Result<&'a str> {
 
     let names = installs
         .iter()
-        .filter(|i| {
-            i.repo
-                .as_deref()
-                .and_then(|repo| repo.split_once('/'))
-                .is_some_and(|(_, repo)| repo.eq_ignore_ascii_case(name))
-        })
+        .filter(|i| i.is_from(name))
         .map(|i| i.name.as_str())
         .collect::<BTreeSet<_>>()
         .into_iter()

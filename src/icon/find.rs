@@ -11,7 +11,7 @@ use crate::fs::Filesystem;
 use crate::strategy::is_vendored;
 
 /// Enough to tell how large the images in an icon are.
-const HEAD: u64 = 6 + 16 * 16;
+pub const HEAD: u64 = 6 + 16 * 16;
 
 /// The size of what can be shown in any size, which is more than that of any
 /// other image.
@@ -20,6 +20,9 @@ const SCALABLE: u32 = 2 * MAX_WIDTH;
 // The name matters more than the place, and the place more than the size.
 const BY_NAME: u32 = 100_000;
 const BY_PLACE: u32 = 10_000;
+
+/// More than that of any file, for what is bundled with the program itself.
+pub const BUNDLED: u32 = 10 * BY_NAME;
 
 /// What has to be known about a program to find its icon.
 pub struct Wanted<'a> {
@@ -45,6 +48,26 @@ pub struct Candidate {
     pub ty: Type,
     /// The one with the highest is the best.
     pub priority: u32,
+    ranks: Ranks,
+}
+
+impl Candidate {
+    /// What makes it look like the icon of the program.
+    pub fn why(&self) -> &'static str {
+        match (self.ranks.name, self.ranks.place) {
+            (3.., 1..) => "named after the program, and where icons belong",
+            (3.., 0) => "named after the program",
+            (1.., 1..) => "named after the package, and where icons belong",
+            (1.., 0) => "named after the package",
+            (0, _) => "where icons belong",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Ranks {
+    name: u32,
+    place: u32,
 }
 
 /// Whether a file is called something that an icon can be.
@@ -56,31 +79,42 @@ pub fn is_image(path: &RelativePath) -> bool {
     })
 }
 
-/// Find everything among the `images` in `dir` that could be the icon of a
-/// program, starting with the best one.
+/// Read the start of files in `dir`, for [`candidates`].
+pub fn heads(fs: &dyn Filesystem, dir: &Path) -> impl Fn(&RelativePath) -> Option<Vec<u8>> {
+    move |path| {
+        let mut head = Vec::new();
+        let file = fs.open(&path.to_path(dir)).ok()?;
+        file.take(HEAD).read_to_end(&mut head).ok()?;
+        Some(head)
+    }
+}
+
+/// Find everything among the `images` that could be the icon of a program,
+/// starting with the best one.
 ///
-/// Only the start of each is read, so they can still turn out to be damaged.
-pub fn candidates(
-    fs: &dyn Filesystem,
-    dir: &Path,
-    images: &[RelativePathBuf],
+/// Only the `head` of each is looked at, so they can still turn out to be
+/// damaged.
+pub fn candidates<'a>(
+    images: impl IntoIterator<Item = &'a RelativePathBuf>,
     wanted: &Wanted<'_>,
+    head: &dyn Fn(&RelativePath) -> Option<Vec<u8>>,
 ) -> Vec<Candidate> {
     let mut out = images
-        .iter()
-        .filter_map(|path| candidate(fs, dir, path, wanted))
+        .into_iter()
+        .filter_map(|path| candidate(path, wanted, head))
         .collect::<Vec<_>>();
 
     out.sort_by(|a, b| (Reverse(a.priority), &a.path).cmp(&(Reverse(b.priority), &b.path)));
     out
 }
 
-fn candidate(
-    fs: &dyn Filesystem,
-    dir: &Path,
-    path: &RelativePath,
-    wanted: &Wanted<'_>,
-) -> Option<Candidate> {
+/// Whether a file is called something, or is somewhere, that could make it the
+/// icon of a program.
+pub fn is_likely(path: &RelativePath, wanted: &Wanted<'_>) -> bool {
+    ranks(path, wanted).is_some()
+}
+
+fn ranks(path: &RelativePath, wanted: &Wanted<'_>) -> Option<Ranks> {
     if !is_image(path) || is_vendored(path) || path.iter().any(is_screenshots) {
         return None;
     }
@@ -95,14 +129,16 @@ fn candidate(
     let name = name_rank(stem, wanted);
     let place = place_rank(path);
 
-    if name == 0 && place == 0 {
-        return None;
-    }
+    (name != 0 || place != 0).then_some(Ranks { name, place })
+}
 
-    let mut head = Vec::new();
-    let file = fs.open(&path.to_path(dir)).ok()?;
-    file.take(HEAD).read_to_end(&mut head).ok()?;
-    let (ty, width, height) = measure(path, &head)?;
+fn candidate(
+    path: &RelativePath,
+    wanted: &Wanted<'_>,
+    head: &dyn Fn(&RelativePath) -> Option<Vec<u8>>,
+) -> Option<Candidate> {
+    let ranks @ Ranks { name, place } = ranks(path, wanted)?;
+    let (ty, width, height) = measure(path, &head(path)?)?;
 
     // Anything can be called the same as the program, such as a picture of it.
     if place == 0 && width.max(height) * 4 > width.min(height) * 5 {
@@ -115,6 +151,7 @@ fn candidate(
         path: path.to_owned(),
         ty,
         priority,
+        ranks,
     })
 }
 
@@ -259,7 +296,7 @@ mod tests {
     use ico::IconImage;
     use relative_path::{RelativePath, RelativePathBuf};
 
-    use super::{Type, Wanted, candidates};
+    use super::{Type, Wanted, candidates, heads};
     use crate::fs::MemoryFs;
     use crate::icon::png;
 
@@ -284,7 +321,8 @@ mod tests {
             package: "suite",
         };
 
-        let find = |paths: Vec<RelativePathBuf>| candidates(&fs, Path::new("/p"), &paths, &wanted);
+        let find =
+            |paths: Vec<RelativePathBuf>| candidates(&paths, &wanted, &heads(&fs, Path::new("/p")));
         let paths = || files.iter().map(|(path, _)| RelativePathBuf::from(*path));
         let found = find(paths().collect());
 
@@ -365,7 +403,7 @@ mod tests {
         };
 
         let paths = ["a.ICO", "b/a.svg", "gone/a.png"].map(RelativePathBuf::from);
-        let found = candidates(&fs, Path::new("/p"), &paths, &wanted);
+        let found = candidates(&paths, &wanted, &heads(&fs, Path::new("/p")));
         let found = found.iter().map(|c| (c.path.as_str(), c.ty));
         let expected = [("a.ICO", Type::Ico), ("b/a.svg", Type::Png)];
         assert_eq!(found.collect::<Vec<_>>(), expected);

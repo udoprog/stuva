@@ -25,7 +25,7 @@ const ICO: &[u8] = &[0, 0, 1, 0];
 const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
 
 /// How large the file of an icon can be.
-const MAX_SIZE: u64 = 2 * 1024 * 1024;
+pub const MAX_SIZE: u64 = 2 * 1024 * 1024;
 
 /// The widest icon there is any use for. Others claim to be larger in order to
 /// use up memory.
@@ -111,7 +111,7 @@ impl Image {
         Self::parse(data).with_context(|| format!("{} can't be used as an icon", path.display()))
     }
 
-    fn parse(data: Vec<u8>) -> Result<Self> {
+    pub fn parse(data: Vec<u8>) -> Result<Self> {
         if data.len() as u64 > MAX_SIZE {
             bail!("it is larger than {}", bytes(MAX_SIZE));
         }

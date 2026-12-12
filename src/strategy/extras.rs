@@ -112,21 +112,33 @@ pub fn scattered(cx: &Context<'_>, plan: &mut Plan) {
             continue;
         };
 
-        if let Some(section) = man_section(path, format, false) {
-            if let Some(name) = path.file_name() {
-                let dest = RelativePathBuf::from(format!("man/man{section}/{name}"));
+        match recognize(path, format) {
+            Some(Extra::Man(dest)) => plan.link(Area::Data, dest, path, LinkKind::Symlink),
+            Some(Extra::Completion(command, dest)) if commands.contains(&command) => {
                 plan.link(Area::Data, dest, path, LinkKind::Symlink);
             }
-
-            continue;
-        }
-
-        if let Some((command, dest)) = completion(path)
-            && commands.contains(&command)
-        {
-            plan.link(Area::Data, dest, path, LinkKind::Symlink);
+            _ => {}
         }
     }
+}
+
+/// What a file is for, and where it belongs.
+pub enum Extra {
+    Man(RelativePathBuf),
+    /// Completions, for the command that comes first.
+    Completion(String, RelativePathBuf),
+}
+
+/// Tell what a file is by what it is called and contains, wherever it is.
+pub fn recognize(path: &RelativePath, format: &Format) -> Option<Extra> {
+    if let Some(section) = man_section(path, format, false) {
+        let name = path.file_name()?;
+        let dest = RelativePathBuf::from(format!("man/man{section}/{name}"));
+        return Some(Extra::Man(dest));
+    }
+
+    let (command, dest) = completion(path)?;
+    Some(Extra::Completion(command, dest))
 }
 
 /// The section of a manual page. Unless the file is in a directory for them

@@ -10,9 +10,10 @@ use anyhow::{Context, Result};
 use relative_path::{RelativePath, RelativePathBuf};
 
 use crate::archive::{EntryKind, Selection};
+use crate::db::FileRow;
 use crate::expose::desktop_runs;
 use crate::format::{Format, head_size, is_graphical};
-use crate::fs::Filesystem;
+use crate::fs::{Filesystem, Kind};
 
 /// Directories which mean something to a strategy, so an archive with nothing
 /// but one of these at its root is not wrapped in a directory.
@@ -216,6 +217,58 @@ impl Tree {
         }
 
         Ok(tree)
+    }
+
+    /// The structure of what has been unpacked to `dir`, as it is there now.
+    /// What is gone or is something else by now is left out.
+    pub fn installed(fs: &dyn Filesystem, dir: &Path, files: &[FileRow]) -> Self {
+        let mut tree = Self::default();
+
+        for (index, row) in files.iter().enumerate() {
+            let path = RelativePathBuf::from(row.path.as_str());
+
+            let mut node = Node {
+                index,
+                kind: NodeKind::Dir,
+                size: 0,
+                executable: false,
+                graphical: false,
+                runs: Vec::new(),
+                mentions: BTreeSet::new(),
+            };
+
+            if let Some(target) = &row.target {
+                node.kind = NodeKind::Symlink(target.clone());
+            } else {
+                let full = path.to_path(dir);
+                let name = path.file_name().unwrap_or_default();
+                let mut head = Vec::new();
+
+                let Some(metadata) = fs.metadata(&full).ok().filter(|m| m.kind == Kind::File)
+                else {
+                    continue;
+                };
+
+                let read = fs
+                    .open(&full)
+                    .and_then(|file| file.take(head_size(name)).read_to_end(&mut head));
+
+                if let Err(e) = read {
+                    tracing::warn!("leaving out {}: {e}", full.display());
+                    continue;
+                }
+
+                node.kind = NodeKind::File(Format::detect(name, &head));
+                node.size = metadata.size;
+                node.executable = metadata.executable;
+                node.graphical = is_graphical(&head);
+                node.runs = desktop_runs(name, &head);
+            }
+
+            tree.nodes.insert(path, node);
+        }
+
+        tree
     }
 
     /// Reject nodes which have something other than a directory as a parent,

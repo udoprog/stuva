@@ -15,7 +15,7 @@
 //! What can't be recognized goes in a [`Recipe`] instead. If it tells which
 //! programs to expose, none of the strategies in the list are tried.
 
-mod extras;
+pub(crate) mod extras;
 mod flat;
 mod lone;
 mod prefix;
@@ -241,7 +241,7 @@ pub fn decide(cx: &Context<'_>) -> Outcome {
 
 /// What running a file would do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Runnable {
+pub(crate) enum Runnable {
     Native,
     Script,
     /// A program for another platform.
@@ -277,7 +277,7 @@ impl Context<'_> {
     }
 
     /// Determine if what `path` leads to can be run.
-    fn runnable(&self, path: &RelativePath) -> Runnable {
+    pub(crate) fn runnable(&self, path: &RelativePath) -> Runnable {
         match self.tree.file(path) {
             Some((format @ Format::Program(..), _)) if format.runs_on(self.host) => {
                 Runnable::Native
@@ -413,7 +413,7 @@ pub fn without_exe(name: &str) -> &str {
 }
 
 /// Programs which are only of use to the project they come with.
-fn is_helper(name: &str) -> bool {
+pub fn is_helper(name: &str) -> bool {
     matches!(
         without_exe(name),
         "chrome-sandbox" | "chrome_crashpad_handler" | "crashpad_handler" | "crashpad-handler"

@@ -3,6 +3,8 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
+use crate::classify::{Class, Classes};
+use crate::db::Install;
 use crate::dirs::Dirs;
 use crate::entry::Exposure;
 use crate::format::Format;
@@ -19,6 +21,10 @@ const MAX_LINES: usize = 60;
 const MAX_CHILDREN: usize = 12;
 /// How many levels of directories are shown.
 const MAX_DEPTH: usize = 4;
+/// How many files of each class are shown.
+const MAX_CLASS: usize = 12;
+/// How many of the programs that something is for are named.
+const MAX_PROGRAMS: usize = 4;
 
 /// What is known about the recipes for an archive, by their names.
 #[derive(Default)]
@@ -46,6 +52,8 @@ pub struct Inspection {
     pub stow: bool,
     /// What is exposed once the user has had their say about it.
     pub exposure: Exposure,
+    /// What its files are for, if that has been looked into.
+    pub classes: Option<Classes>,
 }
 
 impl Inspection {
@@ -108,11 +116,11 @@ impl Inspection {
         match &self.outcome {
             _ if self.stow => {
                 writeln!(out, "  {:<10}none, since it is only stowed", "strategy")?;
-                self.write_exposed(out, dirs)?;
+                exposes(out, dirs, &self.exposure, "exposes")?;
             }
             Outcome::Planned(strategy, plan) => {
                 writeln!(out, "  {:<10}{strategy}", "strategy")?;
-                self.write_exposed(out, dirs)?;
+                exposes(out, dirs, &self.exposure, "exposes")?;
 
                 notes.extend(plan.notes.iter().chain(&plan.advice).cloned());
             }
@@ -181,22 +189,11 @@ impl Inspection {
             }
         }
 
-        write!(
-            out,
-            "\nstructure, {} entries of {}",
-            self.tree.len(),
-            bytes(self.tree.size())
-        )?;
-
-        if self.tree.root.as_str().is_empty() {
-            writeln!(out, ":")?;
-        } else {
-            writeln!(out, " inside of {}:", sanitize(self.tree.root.as_str()))?;
+        if let Some(classes) = &self.classes {
+            write_classes(out, classes)?;
         }
 
-        for line in structure(&self.tree) {
-            writeln!(out, "  {line}")?;
-        }
+        write_structure(out, &self.tree)?;
 
         if self.identity.name.is_none() || self.identity.version.is_none() {
             let name = self.identity.name.as_ref();
@@ -214,38 +211,153 @@ impl Inspection {
 
         Ok(())
     }
+}
 
-    fn write_exposed(&self, out: &mut String, dirs: &Dirs) -> core::fmt::Result {
-        let Exposure { links, missing, .. } = &self.exposure;
+/// Describe what is in an install, and what it is used as.
+pub fn installed(
+    install: &Install,
+    tree: &Tree,
+    exposure: &Exposure,
+    classes: &Classes,
+    dirs: &Dirs,
+) -> String {
+    let mut out = String::new();
 
-        if links.is_empty() {
-            writeln!(out, "\nexposes nothing")?;
+    let mut write = || {
+        let Install { name, version, .. } = install;
+
+        // What another install exposes is not changed by looking at this one.
+        let what = if install.active {
+            writeln!(out, "{name} {version}, which is installed")?;
+            "exposes"
         } else {
-            writeln!(out, "\nexposes:")?;
+            writeln!(out, "{name} {version}, which is installed but not in use")?;
+            "would expose"
+        };
+
+        exposes(&mut out, dirs, exposure, what)?;
+        write_classes(&mut out, classes)?;
+        write_structure(&mut out, tree)
+    };
+
+    // Writing to a string does not fail.
+    _ = write();
+    out
+}
+
+fn exposes(out: &mut String, dirs: &Dirs, exposure: &Exposure, what: &str) -> core::fmt::Result {
+    let Exposure { links, missing, .. } = exposure;
+
+    if links.is_empty() {
+        writeln!(out, "\n{what} nothing")?;
+    } else {
+        writeln!(out, "\n{what}:")?;
+    }
+
+    for link in links {
+        let path = link.dest.to_path(dirs.area(link.area));
+
+        writeln!(
+            out,
+            "  {} {} {}",
+            sanitize(&path.to_string_lossy()),
+            how(link.kind),
+            sanitize(link.source.as_str())
+        )?;
+    }
+
+    if !missing.is_empty() {
+        writeln!(out, "\nentrypoints which would disappear:")?;
+
+        for missing in missing {
+            writeln!(out, "  {}: {}", missing.name, sanitize(&missing.reason))?;
+        }
+    }
+
+    Ok(())
+}
+
+/// What files are used as, or could be, where those which only differ in what
+/// program they are for share a line.
+fn write_classes(out: &mut String, classes: &Classes) -> core::fmt::Result {
+    if classes.all.is_empty() {
+        return Ok(());
+    }
+
+    writeln!(out, "\nclasses with their priorities, where * is used:")?;
+
+    let same = |a: &Class, b: &Class| {
+        (a.kind, a.used, a.priority, &a.path, &a.why)
+            == (b.kind, b.used, b.priority, &b.path, &b.why)
+    };
+
+    for kind in classes.all.chunk_by(|a, b| a.kind == b.kind) {
+        let lines = kind.chunk_by(same).collect::<Vec<_>>();
+
+        for line in lines.iter().take(MAX_CLASS) {
+            let Some(class) = line.first() else {
+                continue;
+            };
+
+            let programs = line
+                .iter()
+                .filter_map(|class| class.program.as_deref())
+                .collect::<Vec<_>>();
+
+            write!(
+                out,
+                "  {} {:<10} {:>7}  {}",
+                if class.used { '*' } else { ' ' },
+                class.kind.as_str(),
+                class.priority,
+                sanitize(class.path.as_str()),
+            )?;
+
+            if !programs.is_empty() {
+                let shown = programs.iter().take(MAX_PROGRAMS).copied();
+                let shown = shown.collect::<Vec<_>>().join(", ");
+                write!(out, " for {}", sanitize(&shown))?;
+
+                if let Some(more @ 1..) = programs.len().checked_sub(MAX_PROGRAMS) {
+                    write!(out, " and {more} more")?;
+                }
+            }
+
+            writeln!(out, ", {}", sanitize(&class.why))?;
         }
 
-        for link in links {
-            let path = link.dest.to_path(dirs.area(link.area));
-
+        if let (Some(more @ 1..), Some(class)) = (lines.len().checked_sub(MAX_CLASS), kind.first())
+        {
             writeln!(
                 out,
-                "  {} {} {}",
-                sanitize(&path.to_string_lossy()),
-                how(link.kind),
-                sanitize(link.source.as_str())
+                "    {:<10}          … and {more} more",
+                class.kind.as_str()
             )?;
         }
-
-        if !missing.is_empty() {
-            writeln!(out, "\nentrypoints which would disappear:")?;
-
-            for missing in missing {
-                writeln!(out, "  {}: {}", missing.name, sanitize(&missing.reason))?;
-            }
-        }
-
-        Ok(())
     }
+
+    Ok(())
+}
+
+fn write_structure(out: &mut String, tree: &Tree) -> core::fmt::Result {
+    write!(
+        out,
+        "\nstructure, {} entries of {}",
+        tree.len(),
+        bytes(tree.size())
+    )?;
+
+    if tree.root.as_str().is_empty() {
+        writeln!(out, ":")?;
+    } else {
+        writeln!(out, " inside of {}:", sanitize(tree.root.as_str()))?;
+    }
+
+    for line in structure(tree) {
+        writeln!(out, "  {line}")?;
+    }
+
+    Ok(())
 }
 
 /// What is exposed does with what it comes from.

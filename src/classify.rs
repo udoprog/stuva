@@ -1,0 +1,514 @@
+//! Telling what the files in a package are for.
+//!
+//! Every file gets a [`Class`] for each thing that it could be used as, which
+//! has a priority. These come from what decides what is exposed: the links that
+//! a strategy or a recipe planned, what the user has named, and the candidates
+//! for icons. Only then is it picked which of them are used, in
+//! [`Classes::pick`].
+//!
+//! Priorities can be compared within a [`Kind`], but not between them.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Read;
+use std::path::Path;
+
+use anyhow::{Context as _, Result};
+use relative_path::{RelativePath, RelativePathBuf};
+
+use crate::archive::Selection;
+use crate::entry::Exposure;
+use crate::exe;
+use crate::expose::{has_icon, program_name};
+use crate::format::Format;
+use crate::fs::Filesystem;
+use crate::icon::find::{self, Wanted, is_image};
+use crate::icon::{self, Image};
+use crate::strategy::extras::{Extra, recognize};
+use crate::strategy::{self, Area, Link, LinkKind, Runnable, is_chore, is_helper, is_vendored};
+use crate::tree::{NodeKind, Tree};
+
+/// What the user has decided on.
+const CHOSEN: u32 = 200;
+/// What a strategy or a recipe came up with.
+const PLANNED: u32 = 100;
+// What is only used if the user says so, starting with what is the most likely
+// to be of use.
+const LEFT_OUT: u32 = 50;
+const SCRIPT: u32 = 40;
+const CHORE: u32 = 20;
+const INTERNAL: u32 = 10;
+
+const FOUND: &str = "found by stuva";
+
+/// What a file can be used as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Kind {
+    /// Something to run.
+    Entry,
+    /// The icon of a program in the menu.
+    Icon,
+    /// A desktop entry.
+    Desktop,
+    /// A part of an icon theme, which programs and desktop entries find by its
+    /// name.
+    Theme,
+    /// A manual page.
+    Man,
+    /// Completions for a shell.
+    Completion,
+}
+
+impl Kind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Entry => "entry",
+            Self::Icon => "icon",
+            Self::Desktop => "desktop",
+            Self::Theme => "theme",
+            Self::Man => "man",
+            Self::Completion => "completion",
+        }
+    }
+
+    /// What something that is planned is exposed as, unless it is generated.
+    fn of(link: &Link) -> Option<Self> {
+        match (link.area, link.kind) {
+            (Area::Bin, _) => Some(Self::Entry),
+            (_, LinkKind::Desktop) => Some(Self::Desktop),
+            (_, LinkKind::Symlink) => match link.dest.iter().next()? {
+                "man" => Some(Self::Man),
+                "icons" => Some(Self::Theme),
+                "bash-completion" | "fish" | "zsh" => Some(Self::Completion),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+/// Something that a file could be used as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Class {
+    pub path: RelativePathBuf,
+    pub kind: Kind,
+    /// What the program that it is for is run by, if it is for one.
+    pub program: Option<String>,
+    /// The highest is used where there only can be one.
+    pub priority: u32,
+    /// Why it has that priority.
+    pub why: String,
+    pub used: bool,
+}
+
+/// What to classify.
+pub struct Subject<'a> {
+    /// The name of the package, if it is known.
+    pub name: &'a str,
+    pub tree: &'a Tree,
+    pub strategy: &'a strategy::Context<'a>,
+    /// What a strategy or a recipe came up with.
+    pub planned: &'a [Link],
+    /// What is exposed once the user has had their say about it.
+    pub exposure: &'a Exposure,
+}
+
+/// Where the files which are classified are.
+pub enum Files<'a> {
+    Archive(Selection, &'a Path),
+    /// In the directory of an install.
+    Installed(&'a Path),
+}
+
+/// Every class of the files in a package, ordered by what they are.
+#[derive(Debug, Default)]
+pub struct Classes {
+    pub all: Vec<Class>,
+    /// The desktop entries which have an icon.
+    with_icon: BTreeSet<RelativePathBuf>,
+}
+
+impl Classes {
+    /// Determine everything that the files in a package could be used as, and
+    /// pick what is.
+    pub fn new(fs: &dyn Filesystem, files: &Files<'_>, subject: &Subject<'_>) -> Result<Self> {
+        let mut out = Self::default();
+        out.planned(subject);
+        out.left_out(subject);
+        out.icons(fs, files, subject)?;
+        out.pick(subject);
+        Ok(out)
+    }
+
+    fn push(
+        &mut self,
+        path: &RelativePath,
+        kind: Kind,
+        program: Option<&str>,
+        priority: u32,
+        why: &str,
+    ) {
+        self.all.push(Class {
+            path: path.to_owned(),
+            kind,
+            program: program.map(str::to_owned),
+            priority,
+            why: why.to_owned(),
+            used: false,
+        });
+    }
+
+    fn planned(&mut self, subject: &Subject<'_>) {
+        let Subject {
+            planned, exposure, ..
+        } = *subject;
+
+        let is_planned = |link: &Link| {
+            planned
+                .iter()
+                .any(|l| (l.area, &l.dest, &l.source) == (link.area, &link.dest, &link.source))
+        };
+
+        let chosen = exposure
+            .links
+            .iter()
+            .filter(|link| link.area == Area::Bin && !is_planned(link));
+
+        let chosen = chosen.map(|link| (link, CHOSEN, "chosen by you"));
+        let found = planned.iter().map(|link| (link, PLANNED, FOUND));
+
+        for (link, priority, why) in chosen.chain(found) {
+            if let Some(kind) = Kind::of(link) {
+                let program = (kind == Kind::Entry).then_some(link.dest.as_str());
+                self.push(&link.source, kind, program, priority, why);
+            }
+        }
+    }
+
+    /// What is recognized, but not planned to be exposed.
+    fn left_out(&mut self, subject: &Subject<'_>) {
+        let Subject {
+            tree,
+            strategy,
+            exposure,
+            ..
+        } = *subject;
+
+        // Other names for the same file do not count.
+        let known = self
+            .all
+            .iter()
+            .filter_map(|class| tree.resolve(&class.path))
+            .collect::<BTreeSet<_>>();
+
+        for (path, node) in tree.iter() {
+            let NodeKind::File(format) = &node.kind else {
+                continue;
+            };
+
+            if known.contains(path) {
+                continue;
+            }
+
+            let name = path.file_name().unwrap_or_default();
+            let runnable = strategy.runnable(path);
+
+            if matches!(runnable, Runnable::Native | Runnable::Script) {
+                let (priority, why) = if is_helper(name) {
+                    (INTERNAL, "only used internally")
+                } else if is_vendored(path) {
+                    (INTERNAL, "belongs to something else")
+                } else if is_chore(name) {
+                    (CHORE, "looks like it installs, updates or reports crashes")
+                } else if runnable == Runnable::Script {
+                    (SCRIPT, "a script which is not picked on its own")
+                } else {
+                    (LEFT_OUT, "a program which is not picked on its own")
+                };
+
+                self.push(path, Kind::Entry, None, priority, why);
+                continue;
+            }
+
+            if is_vendored(path) {
+                continue;
+            }
+
+            let elsewhere = "not where it is looked for";
+
+            if *format == Format::Other && !node.runs.is_empty() {
+                self.push(path, Kind::Desktop, None, LEFT_OUT, elsewhere);
+                continue;
+            }
+
+            match recognize(path, format) {
+                Some(Extra::Man(_)) => self.push(path, Kind::Man, None, LEFT_OUT, elsewhere),
+                Some(Extra::Completion(command, _)) => {
+                    let why = match exposure.program(&command) {
+                        Some(_) => elsewhere.to_owned(),
+                        None => format!("completes {command}, which is not exposed"),
+                    };
+
+                    self.push(path, Kind::Completion, None, LEFT_OUT, &why);
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// Every icon that there is for each program, in the same way as when they
+    /// are exposed. What turns out to be damaged is left out.
+    fn icons(
+        &mut self,
+        fs: &dyn Filesystem,
+        files: &Files<'_>,
+        subject: &Subject<'_>,
+    ) -> Result<()> {
+        let Subject {
+            name,
+            tree,
+            exposure,
+            ..
+        } = *subject;
+
+        let programs = exposure
+            .links
+            .iter()
+            .filter(|link| link.area == Area::Bin)
+            .collect::<Vec<_>>();
+
+        let mut wanted = programs
+            .iter()
+            .map(|link| Wanted {
+                command: link.dest.as_str(),
+                program: &link.source,
+                package: name,
+            })
+            .collect::<Vec<_>>();
+
+        // There still are those which are for the package.
+        if wanted.is_empty() {
+            wanted.push(Wanted {
+                command: "",
+                program: RelativePath::new(""),
+                package: name,
+            });
+        }
+
+        let images = tree
+            .iter()
+            .map(|(path, _)| path)
+            .filter(|path| is_image(path) && wanted.iter().any(|w| find::is_likely(path, w)))
+            .map(RelativePath::to_owned)
+            .collect::<BTreeSet<_>>();
+
+        let windows = programs
+            .iter()
+            .filter(|link| link.kind == LinkKind::Wine)
+            .map(|link| link.source.clone())
+            .collect::<BTreeSet<_>>();
+
+        let entries = exposure
+            .links
+            .iter()
+            .filter(|link| link.kind == LinkKind::Desktop)
+            .map(|link| link.source.clone())
+            .collect::<BTreeSet<_>>();
+
+        let mut paths = images.clone();
+        paths.extend(windows.iter().chain(&entries).cloned());
+
+        let mut heads = HashMap::new();
+        let mut bundled = BTreeSet::new();
+
+        files.read(fs, tree, &paths, &mut |path, data| {
+            if images.contains(path) {
+                let head = data.iter().take(find::HEAD as usize).copied().collect();
+
+                if Image::parse(data).is_ok() {
+                    heads.insert(path.to_owned(), head);
+                }
+            } else if windows.contains(path) {
+                if exe::read(&data, "").icon.is_some() {
+                    bundled.insert(path.to_owned());
+                }
+            } else if has_icon(&String::from_utf8_lossy(&data)) {
+                self.with_icon.insert(path.to_owned());
+            }
+        })?;
+
+        for link in programs.iter().filter(|link| link.kind == LinkKind::Wine) {
+            if bundled.contains(&link.source) {
+                let (program, why) = (Some(link.dest.as_str()), "bundled with the program");
+                self.push(&link.source, Kind::Icon, program, find::BUNDLED, why);
+            }
+        }
+
+        for wanted in &wanted {
+            let program = Some(wanted.command).filter(|command| !command.is_empty());
+            let head = |path: &RelativePath| heads.get(path).cloned();
+
+            for found in find::candidates(&images, wanted, &head) {
+                let (priority, why) = (found.priority, found.why());
+                self.push(&found.path, Kind::Icon, program, priority, why);
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Pick what is used, going by what is exposed.
+    fn pick(&mut self, subject: &Subject<'_>) {
+        let Subject { tree, exposure, .. } = *subject;
+        let names = &exposure.names;
+
+        // What the menu runs for each desktop entry. Those that run something
+        // which is not exposed are left out.
+        let run_by = |entry: &RelativePath| {
+            let (_, node) = tree.file(entry)?;
+
+            let mut runs = node
+                .runs
+                .iter()
+                .map(|run| names.exposed(program_name(run)))
+                .map(|name| exposure.program(name));
+
+            let first = runs.next()??;
+            runs.all(|run| run.is_some()).then(|| first.dest.as_str())
+        };
+
+        let mut exposed = BTreeSet::new();
+        // The programs which are in the menu without an icon of their own.
+        let mut without_icon = BTreeSet::new();
+
+        for link in &exposure.links {
+            match link.kind {
+                LinkKind::Launcher => without_icon.extend(link.program()),
+                LinkKind::Desktop => {
+                    let Some(program) = run_by(&link.source) else {
+                        continue;
+                    };
+
+                    if !self.with_icon.contains(&link.source) {
+                        without_icon.insert(program);
+                    }
+                }
+                _ => {}
+            }
+
+            if let Some(kind) = Kind::of(link) {
+                let program = (kind == Kind::Entry).then_some(link.dest.as_str());
+                exposed.insert((kind, &*link.source, program));
+            }
+        }
+
+        without_icon.retain(|program| names.icon(program).is_none());
+
+        let mut best = BTreeMap::new();
+
+        for class in &mut self.all {
+            let program = class.program.as_deref();
+
+            if class.kind != Kind::Icon {
+                class.used = exposed.contains(&(class.kind, &*class.path, program));
+                continue;
+            }
+
+            let Some(program) = program.and_then(|program| without_icon.get(program)) else {
+                continue;
+            };
+
+            let rank = (class.priority, Reverse(&class.path));
+
+            match best.get(program) {
+                Some((other, _)) if *other >= rank => {}
+                _ => {
+                    best.insert(*program, (rank, &mut class.used));
+                }
+            }
+        }
+
+        for (_, used) in best.into_values() {
+            *used = true;
+        }
+
+        self.all.sort_by(|a, b| {
+            let key = |class: &Class| (class.kind, Reverse(class.used), Reverse(class.priority));
+            (key(a), &a.path, &a.program).cmp(&(key(b), &b.path, &b.program))
+        });
+    }
+}
+
+impl Files<'_> {
+    /// Read each file of `paths`, in any order. Images are only read as far as
+    /// to tell that they are too large.
+    fn read(
+        &self,
+        fs: &dyn Filesystem,
+        tree: &Tree,
+        paths: &BTreeSet<RelativePathBuf>,
+        found: &mut dyn FnMut(&RelativePath, Vec<u8>),
+    ) -> Result<()> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+
+        let limit = |path: &RelativePath| match is_image(path) {
+            true => icon::MAX_SIZE + 1,
+            false => u64::MAX,
+        };
+
+        match *self {
+            Self::Installed(dir) => {
+                for path in paths.iter().filter(|path| tree.file(path).is_some()) {
+                    let full = path.to_path(dir);
+                    let mut data = Vec::new();
+
+                    fs.open(&full)
+                        .and_then(|file| file.take(limit(path)).read_to_end(&mut data))
+                        .with_context(|| format!("reading {}", full.display()))?;
+
+                    found(path, data);
+                }
+            }
+            Self::Archive(selection, archive) => {
+                // Several links can lead to the same file.
+                let mut entries = HashMap::<_, Vec<_>>::new();
+
+                for path in paths {
+                    if let Some((_, node)) = tree.file(path) {
+                        entries.entry(node.index).or_default().push(path);
+                    }
+                }
+
+                let mut index = 0;
+
+                selection.read(fs, archive, &mut |entry| {
+                    let at = index;
+                    index += 1;
+
+                    let Some(paths) = entries.get(&at) else {
+                        return Ok(());
+                    };
+
+                    let limit = paths.iter().map(|path| limit(path)).max();
+                    let mut data = Vec::new();
+
+                    entry
+                        .reader()
+                        .take(limit.unwrap_or_default())
+                        .read_to_end(&mut data)
+                        .with_context(|| format!("reading {}", entry.name().0))?;
+
+                    for path in paths {
+                        found(path, data.clone());
+                    }
+
+                    Ok::<_, anyhow::Error>(())
+                })?;
+            }
+        }
+
+        Ok(())
+    }
+}

@@ -10,6 +10,7 @@ mod files;
 mod fixtures;
 mod icons;
 mod info;
+mod inspect;
 mod naming;
 mod packages;
 mod prefixes;

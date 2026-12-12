@@ -145,6 +145,49 @@ exposes:
   ...
 ```
 
+### What each file is for
+
+`stuva inspect` also lists what stuva takes the files in a package for. It does
+the same for what is installed, if you give it a name and perhaps a version, like
+`fd` or `fd@10.5.2`. Something without a `/` in it is looked for among what is
+installed, unless there is a file by that name:
+
+```text
+> stuva inspect fd
+fd 10.5.2, which is installed
+
+exposes:
+  /home/you/.local/bin/fd links to fd
+  ...
+
+classes with their priorities, where * is used:
+  * entry          100  fd for fd, found by stuva
+  * man            100  fd.1, found by stuva
+  * completion     100  autocomplete/_fd, found by stuva
+  * completion     100  autocomplete/fd.bash, found by stuva
+  * completion     100  autocomplete/fd.fish, found by stuva
+    completion      50  autocomplete/_fdfind, completes fdfind, which is not exposed
+  ...
+```
+
+The classes are:
+
+- **entry**, something to run.
+- **icon**, what could be [the icon](entrypoints.md#icons) of a program in the
+  menu of applications. It is only used if the program is in the menu, and neither
+  you nor its desktop entry has chosen another one.
+- **desktop**, a desktop entry.
+- **theme**, a part of an icon theme, which is where desktop entries look for the
+  icon that they name.
+- **man**, a manual page.
+- **completion**, completions for a shell.
+
+A file can be in several of them. The priority tells how good it is compared to
+others of the same class, and means nothing between different ones. If there are
+several icons for a program, the one with the highest is used. What has less than
+100 in any other class was recognized, but is not exposed on its own. If that is a
+program, you can [name it yourself](entrypoints.md).
+
 ## When stuva does not know
 
 If none of the strategies apply, or the name or version can't be determined,

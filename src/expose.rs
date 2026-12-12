@@ -184,7 +184,7 @@ impl<'a> Icons<'a> {
             package: self.name,
         };
 
-        let found = find::candidates(self.fs, dir, images, &wanted);
+        let found = find::candidates(images, &wanted, &find::heads(self.fs, dir));
 
         found.into_iter().find_map(|found| {
             let image = match Image::read(self.fs, &found.path.to_path(dir)) {
@@ -728,7 +728,7 @@ fn key_value(line: &str) -> Option<(&str, &str)> {
 }
 
 /// Whether a desktop entry has an icon.
-fn has_icon(text: &str) -> bool {
+pub fn has_icon(text: &str) -> bool {
     let mut group = None;
 
     text.lines().any(|line| {

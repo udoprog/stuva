@@ -19,7 +19,7 @@ const MSIX: (&str, Pack) = ("setup.msix", tool_msix);
 const BUNDLE: (&str, Pack) = ("setup.msixbundle", tool_bundle);
 
 /// A program for Linux on x86-64, whatever the test is running on.
-fn linux_program(text: &str) -> Vec<u8> {
+pub fn linux_program(text: &str) -> Vec<u8> {
     let mut out = vec![0; 64];
     out[..7].copy_from_slice(&[0x7f, b'E', b'L', b'F', 2, 1, 1]);
     out[16] = 2;
@@ -119,7 +119,7 @@ fn tool_bundle(version: &str) -> Vec<u8> {
 }
 
 /// A deb with anything in it, which the builder does not allow.
-fn deb_of(items: &[Item<'_>]) -> Vec<u8> {
+pub fn deb_of(items: &[Item<'_>]) -> Vec<u8> {
     deb_with("data.tar", tar(items))
 }
 

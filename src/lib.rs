@@ -70,7 +70,8 @@
 //! * **Programs keep working.** Every archive stays together in a directory of its
 //!   own, so programs still find their libraries and data. Only what the rest of
 //!   your system looks for is exposed, in the [XDG directories]: programs, manual
-//!   pages, shell completions, icons and desktop entries.
+//!   pages, shell completions, icons and desktop entries. `stuva inspect` shows what
+//!   each file is used as, both before and after you install something.
 //! * **Paths stay the same.** Programs are run from one directory whichever version
 //!   is in use, so what a program remembers about where it is still works after an
 //!   update.
@@ -119,6 +120,7 @@ mod archive;
 mod assets;
 mod blocking;
 mod cache;
+mod classify;
 mod cli;
 mod config;
 mod current;

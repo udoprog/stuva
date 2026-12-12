@@ -282,7 +282,8 @@ where icons of programs belong, which is `share/pixmaps` and the `apps` of a the
 in `share/icons`. The name of the program goes before that of the package, then a
 theme goes before `share/pixmaps` and that before anywhere else, and last an SVG or
 the largest image is used. Each version of the package is looked through again, so
-the icon can be another one after an update.
+the icon can be another one after an update. `stuva inspect <package>` [lists all
+of them](strategies.md#what-each-file-is-for), and which one is used.
 
 What was added to the menu by a version of stuva from before there was a house
 gets one the next time that the package is changed or updated.

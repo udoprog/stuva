@@ -93,9 +93,14 @@ enum Command {
         #[arg(short, long)]
         force: bool,
     },
-    /// Show what is in an archive, and how it would be installed.
+    /// Show what is in an archive or an install, what each file in it is used
+    /// as, and how it would be installed.
     Inspect {
-        /// What to look at, which is anything that can be installed.
+        /// What to look at, which is anything that can be installed, or what is
+        /// installed as <name> or <name>@<version>.
+        ///
+        /// Something without a slash which is not a file is looked for among
+        /// what is installed.
         source: String,
         #[command(flatten)]
         identity: IdentityArgs,
@@ -619,9 +624,8 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
         }
         Command::Inspect { source, identity } => {
             let options = identity.options(false)?;
-            let parsed = Source::parse(&source, fs, env)?;
             let _lock = app.lock().await?;
-            let text = app.inspect(&source, parsed, &options).await?;
+            let text = app.inspect(&source, env, &options).await?;
             ui.close();
             ui.print(&text);
             Ok(true)
