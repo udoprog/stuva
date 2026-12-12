@@ -119,6 +119,9 @@ Which one is it? [1-3] 2
 · game: using the recipe wine-scripts (Program for Windows with its own scripts for Linux)
 · game: Run game-setup once before the first start.
 ✓ Installed game 1.2 (game, game-setup)
+  recipe: default -> wine-scripts
+  created script /home/you/.local/bin/game
+  created script /home/you/.local/bin/game-setup
 ```
 
 With no one to ask, nothing is installed and the recipes are listed instead. Use

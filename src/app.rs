@@ -27,6 +27,7 @@ use crate::config::Config;
 use crate::current::{How, Snapshot};
 use crate::db::{Changes, Db, FileRow, Install, InstallId, NewInstall, Placed, Policy, Sha256};
 use crate::dirs::{Dirs, Prefix};
+use crate::edit::{self, Edits};
 use crate::entry::{
     self, Choices, Entrypoint, Entrypoints, Exposure, File, Missing, Modified, Names, Origin,
     Wanted,
@@ -173,6 +174,16 @@ struct Before {
     paths: Vec<PathBuf>,
     /// The same, without what is no longer there.
     ready: Arc<[Ready]>,
+}
+
+/// What has been decided about what is about to be exposed.
+struct Decided<'a> {
+    /// The version that is switched to, if that is worth telling.
+    version: Option<&'a str>,
+    policy: &'a Policy,
+    /// What a recipe or a strategy came up with for it.
+    planned: &'a [Link],
+    changes: &'a Changes,
 }
 
 /// Where the files of an install are.
@@ -699,10 +710,10 @@ impl App {
                 };
 
                 let _guard = self.commit.lock().await;
-                self.expose_again(same, install, &exposure).await?;
+                let edits = self.expose_again(same, install, &exposure).await?;
                 forgotten(&name, &exposure.missing);
                 advise();
-                task.done(done);
+                task.done_with(done, edits.describe());
                 return Ok(());
             }
 
@@ -712,10 +723,11 @@ impl App {
             }
 
             let _guard = self.commit.lock().await;
-            self.switch(same, false, &options.allow_missing).await?;
-            task.done(format!(
-                "Switched to {name} {version}, which was already installed"
-            ));
+            let edits = self.switch(same, false, &options.allow_missing).await?;
+            task.done_with(
+                format!("Switched to {name} {version}, which was already installed"),
+                edits.describe(),
+            );
             return Ok(());
         }
 
@@ -768,6 +780,16 @@ impl App {
         self.check(&name, &ready, options.force).await?;
 
         let exposed_before = self.placed(&name).await?;
+
+        let decided = Decided {
+            // What is updated is told along with what it is updated from.
+            version: options.previous.is_none().then_some(version.as_str()),
+            policy: &policy,
+            planned: &plan.links,
+            changes: &changes,
+        };
+
+        let edits = self.edits(&name, &exposed_before, &ready, &decided).await?;
 
         // Kept until it is certain that this does not have to be undone.
         let aside = self
@@ -920,7 +942,10 @@ impl App {
             commands => format!(" ({})", summarize(commands)),
         };
 
-        task.done(format!("{installed} {name} {version}{from}{exposed}"));
+        task.done_with(
+            format!("{installed} {name} {version}{from}{exposed}"),
+            edits.describe(),
+        );
 
         if commands.is_empty() && options.previous.is_none() {
             tracing::info!(
@@ -2190,6 +2215,7 @@ impl App {
         };
 
         let mut rules = self.db.rules(&name).await?;
+        let rules_before = rules.clone();
         let mut decided = Vec::new();
 
         for text in paths {
@@ -2216,16 +2242,23 @@ impl App {
             decided.push(path);
         }
 
+        let edits = Edits {
+            settings: edit::decisions(&decided, &rules_before, &rules),
+            ..Edits::default()
+        };
+
         let task = self.ui.task("Looking", name.as_str());
         self.db.decide(name.clone(), rules).await?;
 
         let what = decided.join(", ");
 
-        task.done(match decision {
+        let done = match decision {
             Some(Decision::Keep) => format!("Keeping {what} in {name}"),
             Some(Decision::Ignore) => format!("Ignoring {what} in {name}"),
             None => format!("Forgot about {what} in {name}"),
-        });
+        };
+
+        task.done_with(done, edits.describe());
 
         if decision == Some(Decision::Keep) {
             self.bring_along(installs).await?;
@@ -2439,6 +2472,56 @@ impl App {
         .await
     }
 
+    /// Determine what is going to be different once `ready` is exposed instead
+    /// of what is exposed `before`, none of which has been recorded yet.
+    async fn edits(
+        &self,
+        name: &str,
+        before: &Before,
+        ready: &Arc<[Ready]>,
+        decided: &Decided<'_>,
+    ) -> Result<Edits> {
+        let installs = self.db.installs_of(name).await?;
+        let active = installs.iter().find(|install| install.active);
+
+        let planned = match active {
+            Some(install) => self.db.links(install.id).await?,
+            None => Vec::new(),
+        };
+
+        let policy = self.db.policy(name).await?;
+        let entrypoints = self.db.entrypoints(name).await?;
+        let mut after = entrypoints.clone();
+        decided.changes.apply(&mut after);
+
+        let settings = edit::settings(
+            &edit::State {
+                version: active.map(|install| install.version.as_str()),
+                policy: &policy,
+                entrypoints: &entrypoints,
+                planned: &planned,
+                ready: &before.ready,
+            },
+            &edit::State {
+                version: decided.version,
+                policy: decided.policy,
+                entrypoints: &after,
+                planned: decided.planned,
+                ready,
+            },
+            decided.changes.rename.as_ref(),
+        );
+
+        let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
+        let name = name.to_owned();
+        let (before, ready) = (before.ready.clone(), ready.clone());
+
+        let files =
+            run_blocking(move || Ok(edit::files(&*fs, &dirs, &name, &before, &ready))).await?;
+
+        Ok(Edits { settings, files })
+    }
+
     /// Put everything that an install exposes in place, instead of what is
     /// exposed by another one of the same package.
     async fn expose(
@@ -2509,13 +2592,13 @@ impl App {
     }
 
     /// Change what is exposed by something which is already installed, without
-    /// touching what was unpacked.
+    /// touching what was unpacked. Returns what is different because of it.
     async fn expose_again(
         &self,
         same: &Install,
         mut install: NewInstall,
         exposure: &Exposure,
-    ) -> Result<()> {
+    ) -> Result<Edits> {
         let name = install.name.clone();
         let version = install.version.clone();
         self.check_there(&name, &version).await?;
@@ -2531,9 +2614,22 @@ impl App {
             .carry_to_installed(&name, &version, &install.keep)
             .await?;
 
-        let prepared = self.prepare_installed(same, links, names, false).await;
+        let prepared = async {
+            let (ready, before) = self.prepare_installed(same, links, names, false).await?;
 
-        let (ready, exposed_before) = match prepared {
+            let decided = Decided {
+                version: Some(&version),
+                policy: &install.policy,
+                planned: &install.links,
+                changes: &install.changes,
+            };
+
+            let edits = self.edits(&name, &before, &ready, &decided).await?;
+            anyhow::Ok((ready, before, edits))
+        }
+        .await;
+
+        let (ready, exposed_before, edits) = match prepared {
             Ok(prepared) => prepared,
             Err(e) => {
                 self.uncarry(carried).await;
@@ -2567,7 +2663,7 @@ impl App {
                 self.clean_icons(&name).await;
                 let carried = carried.into_iter().collect();
                 self.switched(&name, &version, id, switched, carried).await;
-                Ok(())
+                Ok(edits)
             }
             Err(e) => {
                 self.undo(&name, switched, &exposed_before, &ready, carried)
@@ -2682,8 +2778,13 @@ impl App {
         Ok(())
     }
 
-    /// Switch to another install.
-    async fn switch(&self, install: &Install, force: bool, allow_missing: &[String]) -> Result<()> {
+    /// Switch to another install. Returns what is different because of it.
+    async fn switch(
+        &self,
+        install: &Install,
+        force: bool,
+        allow_missing: &[String],
+    ) -> Result<Edits> {
         let Install { name, version, .. } = install;
         self.check_there(name, version).await?;
 
@@ -2691,10 +2792,11 @@ impl App {
         let exposure = self.exposure(install, entrypoints).await?;
         let changes = agreed(name, version, &exposure.missing, allow_missing)?;
 
-        self.change(install, &exposure, changes, None, force)
+        let edits = self
+            .change(install, &exposure, changes, None, force)
             .await?;
         forgotten(name, &exposure.missing);
-        Ok(())
+        Ok(edits)
     }
 
     /// Determine what an install exposes.
@@ -2728,8 +2830,8 @@ impl App {
     }
 
     /// Expose something from an install and make it the active one, unless it
-    /// already is. If what changes has a new icon, that is
-    /// `image`.
+    /// already is. If what changes has a new icon, that is `image`. Returns what
+    /// is different because of it.
     async fn change(
         &self,
         install: &Install,
@@ -2737,7 +2839,7 @@ impl App {
         changes: Changes,
         image: Option<Image>,
         force: bool,
-    ) -> Result<()> {
+    ) -> Result<Edits> {
         let result = async {
             if let Some(image) = image {
                 self.store_icon(&install.name, image).await?;
@@ -2758,17 +2860,32 @@ impl App {
         exposure: &Exposure,
         changes: Changes,
         force: bool,
-    ) -> Result<()> {
+    ) -> Result<Edits> {
         let Install { name, version, .. } = install;
         let Exposure { links, names, .. } = exposure;
-        let how = self.db.policy(name).await?.current;
-        let replacing = self.replacing(name, version, how, false).await?;
+        let policy = self.db.policy(name).await?;
+        let planned = self.db.links(install.id).await?;
+        let replacing = self.replacing(name, version, policy.current, false).await?;
 
         // It comes first, since what is exposed can be in there.
         let carried = self.carry_to_installed(name, version, &[]).await?;
-        let prepared = self.prepare_installed(install, links, names, force).await;
 
-        let (ready, before) = match prepared {
+        let prepared = async {
+            let (ready, before) = self.prepare_installed(install, links, names, force).await?;
+
+            let decided = Decided {
+                version: Some(version),
+                policy: &policy,
+                planned: &planned,
+                changes: &changes,
+            };
+
+            let edits = self.edits(name, &before, &ready, &decided).await?;
+            anyhow::Ok((ready, before, edits))
+        }
+        .await;
+
+        let (ready, before, edits) = match prepared {
             Ok(prepared) => prepared,
             Err(e) => {
                 self.uncarry(carried).await;
@@ -2801,7 +2918,7 @@ impl App {
             self.undo(name, switched, &before, &ready, carried).await;
         }
 
-        result
+        result.map(|()| edits)
     }
 
     /// Find every install of the package `<name>`, for what is not about any
@@ -2843,15 +2960,16 @@ impl App {
         changes: Changes,
         image: Option<Image>,
         force: bool,
-    ) -> Result<()> {
-        self.change(install, exposure, changes, image, force)
+    ) -> Result<Edits> {
+        let edits = self
+            .change(install, exposure, changes, image, force)
             .await?;
 
         for Missing { name, reason, .. } in &exposure.missing {
             tracing::warn!("{name} is not exposed for now, since {reason}");
         }
 
-        Ok(())
+        Ok(edits)
     }
 
     /// Find a file to run in an install by what the user calls it.
@@ -3054,7 +3172,8 @@ impl App {
             Self::check_wine(link, wine.is_some(), prefix.is_some())?;
         }
 
-        self.change_entrypoints(&install, &exposure, changes, options.image, options.force)
+        let edits = self
+            .change_entrypoints(&install, &exposure, changes, options.image, options.force)
             .await?;
 
         if let Some(link) = link {
@@ -3072,7 +3191,10 @@ impl App {
             ""
         };
 
-        task.done(format!("Added {name} to {what}, {state}{instead}"));
+        task.done_with(
+            format!("Added {name} to {what}, {state}{instead}"),
+            edits.describe(),
+        );
         Ok(())
     }
 
@@ -3216,7 +3338,8 @@ impl App {
             Self::check_wine(link, chooses_wine, chooses_prefix)?;
         }
 
-        self.change_entrypoints(&install, &exposure, changes, options.image, options.force)
+        let edits = self
+            .change_entrypoints(&install, &exposure, changes, options.image, options.force)
             .await?;
 
         if let Some(link) = link {
@@ -3252,7 +3375,10 @@ impl App {
             .unwrap_or_default();
 
         let verb = if options.reset { "Reset" } else { "Changed" };
-        task.done(format!("{verb} {name}{renamed} in {what}, {state}{again}"));
+        task.done_with(
+            format!("{verb} {name}{renamed} in {what}, {state}{again}"),
+            edits.describe(),
+        );
         Ok(())
     }
 
@@ -3431,7 +3557,8 @@ impl App {
         }
 
         let exposure = self.exposure(&install, entrypoints).await?;
-        self.change_entrypoints(&install, &exposure, changes, None, false)
+        let edits = self
+            .change_entrypoints(&install, &exposure, changes, None, false)
             .await?;
 
         // What it was used instead of.
@@ -3446,7 +3573,10 @@ impl App {
             })
             .unwrap_or_default();
 
-        task.done(format!("Removed {name} from {package}{instead}"));
+        task.done_with(
+            format!("Removed {name} from {package}{instead}"),
+            edits.describe(),
+        );
         Ok(())
     }
 
@@ -3538,12 +3668,7 @@ impl App {
     }
 
     /// Use another install of a package.
-    pub async fn activate(
-        &self,
-        spec: &str,
-        force: bool,
-        allow_missing: &[String],
-    ) -> Result<Install> {
+    pub async fn activate(&self, spec: &str, force: bool, allow_missing: &[String]) -> Result<()> {
         let installs = self.find(spec).await?;
 
         let install = match installs.as_slice() {
@@ -3555,9 +3680,12 @@ impl App {
             [] => bail!("{spec} is not installed"),
         };
 
+        let Install { name, version, .. } = install;
+        let task = self.ui.task("Switching", format!("{name} {version}"));
         let _guard = self.commit.lock().await;
-        self.switch(install, force, allow_missing).await?;
-        Ok(install.clone())
+        let edits = self.switch(install, force, allow_missing).await?;
+        task.done_with(format!("Using {name} {version}"), edits.describe());
+        Ok(())
     }
 
     /// Remove installs of one package. Nothing is removed if any of them is

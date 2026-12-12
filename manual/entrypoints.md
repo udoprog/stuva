@@ -15,6 +15,7 @@ would expose, have it stowed and nothing else:
 > stuva install acme/workbench --stow
 ✓ Downloaded workbench-1.0-x86_64-linux.tar.gz (74.2 KiB in 1ms)
 ✓ Stowed workbench 1.0
+  stow: no -> yes
 · workbench: use `stuva entry add workbench <path>` to name something to run in it
 ```
 
@@ -49,12 +50,21 @@ and the name is that of the file unless you use `--as`:
 ```text
 > stuva entry add workbench engine/workbench
 ✓ Added workbench to workbench 1.0, which links to engine/workbench
+  entrypoint workbench: none -> engine/workbench
+  created link /home/you/.local/bin/workbench
 
 > stuva entry add workbench scripts/export.sh --as workbench-export
 ✓ Added workbench-export to workbench 1.0, which runs scripts/export.sh
+  entrypoint workbench-export: none -> scripts/export.sh
+  created script /home/you/.local/bin/workbench-export
 
 > stuva entry add workbench windows/viewer.exe --desktop
 ✓ Added viewer to workbench 1.0, which uses Wine to run windows/viewer.exe and is in the menu
+  entrypoint viewer: none -> windows/viewer.exe
+  desktop of viewer: no -> yes
+  created script /home/you/.local/bin/viewer
+  created desktop entry /home/you/.local/share/applications/viewer.desktop
+  created icon /home/you/.local/share/stuva/icons/viewer.svg
 ```
 
 How it is run is worked out from what is in the file:
@@ -90,6 +100,11 @@ installs the package, which is of use if you know what is in it:
 > stuva install acme/workbench --stow --entry engine/workbench --entry workbench-export=scripts/export.sh
 ✓ Downloaded workbench-1.0-x86_64-linux.tar.gz (15.1 KiB in 0ms)
 ✓ Stowed workbench 1.0 (workbench, workbench-export)
+  stow: no -> yes
+  entrypoint workbench: none -> engine/workbench
+  entrypoint workbench-export: none -> scripts/export.sh
+  created link /home/you/.local/bin/workbench
+  created script /home/you/.local/bin/workbench-export
 ```
 
 It takes `[NAME=]PATH` and can be repeated. It works the same as `stuva entry
@@ -152,19 +167,59 @@ vodka-launcher`.
 ```text
 > stuva entry edit workbench viewer --title "Workbench Viewer"
 ✓ Changed viewer in workbench 1.0, which uses Wine to run windows/viewer.exe and is in the menu as Workbench Viewer
+  title of viewer: default -> Workbench Viewer
+  changed desktop entry /home/you/.local/share/applications/viewer.desktop
+    @@ -1,7 +1,7 @@
+      # stuva-package: workbench
+      [Desktop Entry]
+      Type=Application
+    - Name=viewer
+    + Name=Workbench Viewer
+      Exec=/home/you/.local/bin/viewer
+      Icon=/home/you/.local/share/stuva/icons/viewer.svg
+      Path=/home/you/.local/share/stuva/packages/workbench/current/windows
 
 > stuva entry edit workbench workbench-export --as wb-export
 ✓ Changed workbench-export to wb-export in workbench 1.0, which runs scripts/export.sh
+  name of workbench-export: workbench-export -> wb-export
+  created script /home/you/.local/bin/wb-export
+  removed script /home/you/.local/bin/workbench-export
 ```
 
 Scripts, desktop entries and icons are made again right away, while what was
-unpacked is left as it is.
+unpacked is left as it is. You are told [what is
+different](packages.md#what-is-changed) because of it, with a diff of those that
+are text.
 
 This also works for what stuva came up with on its own:
 
 ```text
 > stuva entry edit nvim nvim --as vi --title "Text editor"
 ✓ Changed nvim to vi in nvim 0.13.0, which links to bin/nvim and is in the menu as Text editor
+  name of nvim: nvim -> vi
+  title of vi: default -> Text editor
+  changed desktop entry /home/you/.local/share/applications/org.neovim.nvim.desktop
+    @@ -1,6 +1,6 @@
+      # stuva-package: nvim
+      [Desktop Entry]
+    - Name=Neovim
+    + Name=Text editor
+      GenericName=Text Editor
+      GenericName[ckb]=دەستکاریکەری دەق
+      GenericName[de]=Texteditor
+    @@ -78,8 +78,8 @@
+      Comment[wa]=Asspougnî des fitchîs tecses
+      Comment[zh_CN]=编辑文本文件
+      Comment[zh_TW]=編輯文字檔
+    - TryExec=/home/you/.local/bin/nvim
+    - Exec=/home/you/.local/bin/nvim %F
+    + TryExec=/home/you/.local/bin/vi
+    + Exec=/home/you/.local/bin/vi %F
+      Terminal=true
+      Type=Application
+      Keywords=Text;editor;
+  created link /home/you/.local/bin/vi
+  removed link /home/you/.local/bin/nvim
 
 > stuva entry list nvim
 nvim  vi  link  modified  bin/nvim
@@ -193,7 +248,7 @@ next version, `vi` runs it from there, unless you have changed the path as well.
 applications:
 
 ```text
-> stuva entry edit nvim nvim --icon ~/Pictures/editor.svg
+> stuva -q entry edit nvim nvim --icon ~/Pictures/editor.svg
 ✓ Changed nvim in nvim 0.13.0, which links to bin/nvim and is in the menu
 ```
 
@@ -239,7 +294,7 @@ that is its name and path with none of the other options. Anything that you
 change at the same time is kept:
 
 ```text
-> stuva entry edit nvim vi --reset
+> stuva -q entry edit nvim vi --reset
 ✓ Reset vi to nvim in nvim 0.13.0, which links to bin/nvim
 ```
 
@@ -257,6 +312,10 @@ workbench  workbench-export  script  explicit  scripts/export.sh
 
 > stuva entry remove workbench viewer
 ✓ Removed viewer from workbench
+  entrypoint viewer: windows/viewer.exe -> none
+  removed script /home/you/.local/bin/viewer
+  removed desktop entry /home/you/.local/share/applications/viewer.desktop
+  removed icon /home/you/.local/share/stuva/icons/viewer.svg
 ```
 
 Automatic ones can be removed too, and stay that way when the package is
@@ -290,9 +349,13 @@ then forgotten, so if what they ran has moved you have to add them again:
 ✓ Downloaded workbench-1.1-x86_64-linux.tar.gz (74.2 KiB in 1ms)
 · workbench: the entrypoint workbench-export is gone, since there is no file at scripts/export.sh
 ✓ Stowed workbench 1.1, up from 1.0 (viewer, workbench)
+  entrypoint workbench-export: scripts/export.sh -> none
+  removed script /home/you/.local/bin/workbench-export
 
 > stuva entry add workbench tools/export.sh --as workbench-export
 ✓ Added workbench-export to workbench 1.1, which runs tools/export.sh
+  entrypoint workbench-export: none -> tools/export.sh
+  created script /home/you/.local/bin/workbench-export
 ```
 
 `stuva use` and `stuva install` do the same when they switch to a version that

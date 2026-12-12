@@ -26,10 +26,20 @@ const DEMOS: &[Demo] = &[
         title: "Name it, and it's installed",
         about: "Give stuva a GitHub repository and it picks the file made for your computer. Ask for several and it works on them at the same time.",
         transcript: "> stuva install BurntSushi/ripgrep@14.1.0 sharkdp/fd
-✓ Downloaded fd-v10.5.2-x86_64-unknown-linux-gnu.tar.gz (1.7 MiB in 81ms)
-✓ Downloaded ripgrep-14.1.0-x86_64-unknown-linux-musl.tar.gz (2.4 MiB in 111ms)
+✓ Downloaded fd-v10.5.2-x86_64-unknown-linux-gnu.tar.gz (1.7 MiB in 34ms)
 ✓ Installed fd 10.5.2 (fd)
-✓ Installed ripgrep 14.1.0 (rg)",
+  created link /home/you/.local/bin/fd
+  created link /home/you/.local/share/bash-completion/completions/fd
+  created link /home/you/.local/share/fish/vendor_completions.d/fd.fish
+  created link /home/you/.local/share/man/man1/fd.1
+  created link /home/you/.local/share/zsh/site-functions/_fd
+✓ Downloaded ripgrep-14.1.0-x86_64-unknown-linux-musl.tar.gz (2.4 MiB in 54ms)
+✓ Installed ripgrep 14.1.0 (rg)
+  created link /home/you/.local/bin/rg
+  created link /home/you/.local/share/bash-completion/completions/rg
+  created link /home/you/.local/share/fish/vendor_completions.d/rg.fish
+  created link /home/you/.local/share/man/man1/rg.1
+  created link /home/you/.local/share/zsh/site-functions/_rg",
         chapter: ("packages", "Managing packages"),
     },
     Demo {
@@ -49,7 +59,8 @@ ripgrep  14.1.0  ->  16.0.0
         title: "Changed your mind? Go back",
         about: "The previous version is still there after an update, so going back to it doesn't download anything.",
         transcript: "> stuva use ripgrep@14.1.0
-· using ripgrep 14.1.0
+✓ Using ripgrep 14.1.0
+  version: 16.0.0 -> 14.1.0
 
 > stuva list
 *  fd       10.5.2  github.com/sharkdp/fd
@@ -84,7 +95,13 @@ exposes:
 v0.6.1 of skuza-oss/vodka is for Windows, and not x86_64-linux. Install it to be run through Wine? [y/N] y
 ✓ Downloaded vodka-win64.zip (16.5 MiB in 492ms)
 Add vodka-launcher to the menu of applications? [y/N] y
-✓ Installed vodka 0.6.1 (vodka, vodka-launcher)",
+✓ Installed vodka 0.6.1 (vodka, vodka-launcher)
+  platform: default -> windows
+  desktop: no -> yes
+  created script /home/you/.local/bin/vodka
+  created script /home/you/.local/bin/vodka-launcher
+  created desktop entry /home/you/.local/share/applications/vodka-launcher.desktop
+  created icon /home/you/.local/share/stuva/icons/vodka-launcher.png",
         chapter: ("windows", "Programs for Windows"),
     },
     Demo {
@@ -204,6 +221,8 @@ fn Terminal(props: &TerminalProps) -> Html {
             (">", rest, class::PROMPT)
         } else if let Some(rest) = line.strip_prefix('✓') {
             ("✓", rest, class::DONE)
+        } else if let Some(rest) = line.strip_prefix("  created") {
+            ("  created", rest, class::DONE)
         } else if let Some(rest) = line.strip_prefix('·') {
             ("·", rest, class::INFO)
         } else {

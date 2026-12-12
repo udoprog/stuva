@@ -714,6 +714,7 @@ impl App {
 
             self.change(&active, &exposure, Changes::default(), None, false)
                 .await
+                .map(drop)
         };
 
         if let Err(e) = result.await {

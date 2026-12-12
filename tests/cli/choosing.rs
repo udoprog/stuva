@@ -247,9 +247,9 @@ async fn tells_when_the_prefix_changes() {
 
     // It is the same one for every Proton, and for what is found anyway.
     let text = env.edit("vodka", &["--wine", "proton-hotfix"]).await;
-    assert!(!text.contains("prefix"), "{text}");
+    assert!(!text.contains("uses the prefix"), "{text}");
     let text = env.edit("vodka-launcher", &["--wine", "wine"]).await;
-    assert!(!text.contains("prefix"), "{text}");
+    assert!(!text.contains("uses the prefix"), "{text}");
 
     env.put(format!("{proton}/pfx/drive_c/save"), b"saved");
     let text = env.edit("vodka", &["--no-wine"]).await;

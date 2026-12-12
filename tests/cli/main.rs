@@ -4,6 +4,7 @@
 mod choosing;
 mod current;
 mod editing;
+mod edits;
 mod entrypoints;
 mod files;
 mod fixtures;

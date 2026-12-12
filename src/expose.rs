@@ -43,17 +43,18 @@ mkdir -p "$WINEPREFIX" || exit
 pub struct Ready {
     pub link: Link,
     pub path: PathBuf,
-    content: Content,
+    pub content: Content,
 }
 
-#[derive(PartialEq, Eq)]
-enum Content {
+/// What there is at a path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Content {
     Symlink(PathBuf),
     File { data: Vec<u8>, executable: bool },
 }
 
 impl Content {
-    fn read(fs: &dyn Filesystem, path: &Path) -> io::Result<Option<Self>> {
+    pub fn read(fs: &dyn Filesystem, path: &Path) -> io::Result<Option<Self>> {
         let Some(metadata) = optional(fs.metadata(path))? else {
             return Ok(None);
         };

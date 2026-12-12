@@ -14,7 +14,7 @@ mod term;
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, IsTerminal, Write};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -35,6 +35,17 @@ pub enum Tone {
     Info,
     Debug,
     Trace,
+    /// Something that follows from the line before it, as do those below.
+    Detail,
+    Created,
+    Changed,
+    Removed,
+    /// Where a part of a diff is.
+    Hunk,
+    /// What is the same on both sides of a diff.
+    Context,
+    Insert,
+    Delete,
 }
 
 /// A line which stays on the terminal.
@@ -47,7 +58,8 @@ pub struct Line {
 }
 
 enum Event {
-    Line(Line),
+    /// Lines which belong together.
+    Lines(Vec<Line>),
     Start(Arc<State>),
     End(u64),
     /// Leave the terminal alone until told to resume, and tell when that is.
@@ -113,6 +125,8 @@ struct Shared {
     input: Option<Mutex<Input>>,
     tx: Sender<Event>,
     ids: AtomicU64,
+    /// Whether to leave out the details of what is done.
+    quiet: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -177,6 +191,7 @@ impl Ui {
                 input: input.map(Mutex::new),
                 tx,
                 ids: AtomicU64::new(0),
+                quiet: AtomicBool::new(false),
                 thread: Mutex::new(thread),
             }),
         }
@@ -184,9 +199,20 @@ impl Ui {
 
     /// Write a line.
     pub(crate) fn line(&self, line: Line) {
-        if let Err(mpsc::SendError(Event::Line(line))) = self.shared.tx.send(Event::Line(line)) {
-            self.shared.output.line(&line);
+        self.lines(vec![line]);
+    }
+
+    /// Write lines without anything else in between them.
+    fn lines(&self, lines: Vec<Line>) {
+        if let Err(mpsc::SendError(Event::Lines(lines))) = self.shared.tx.send(Event::Lines(lines))
+        {
+            self.shared.output.lines(&mut lines.into());
         }
+    }
+
+    /// Choose whether to leave out the details of what is done.
+    pub(crate) fn quiet(&self, quiet: bool) {
+        self.shared.quiet.store(quiet, Ordering::Relaxed);
     }
 
     /// Write the result of a command, where there might not be anyone left to
@@ -376,11 +402,23 @@ impl Task {
 
     /// Tell that a part of the task is done.
     pub fn done(&self, text: impl Into<String>) {
-        self.ui.line(Line {
+        self.done_with(text, Vec::new());
+    }
+
+    /// Tell that a part of the task is done, followed by the details of it
+    /// unless those are not wanted.
+    pub fn done_with(&self, text: impl Into<String>, details: Vec<Line>) {
+        let mut lines = vec![Line {
             tone: Tone::Done,
             origin: None,
             text: text.into(),
-        });
+        }];
+
+        if !self.ui.shared.quiet.load(Ordering::Relaxed) {
+            lines.extend(details);
+        }
+
+        self.ui.lines(lines);
     }
 
     /// Tell that the task failed.
@@ -440,7 +478,7 @@ fn run(rx: &Receiver<Event>, interactive: bool, output: &Output) {
         let due = event.is_none();
 
         match event {
-            Some(Event::Line(line)) => lines.push_back(line),
+            Some(Event::Lines(new)) => lines.extend(new),
             Some(Event::Start(task)) => tasks.push(task),
             Some(Event::End(id)) => tasks.retain(|task| task.id != id),
             Some(Event::Pause(ready)) => {

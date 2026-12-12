@@ -32,6 +32,23 @@ impl Tone {
             Self::Info => "·",
             Self::Debug => "debug:",
             Self::Trace => "trace:",
+            Self::Detail => " ",
+            Self::Created => "  created",
+            Self::Changed => "  changed",
+            Self::Removed => "  removed",
+            Self::Hunk => "   ",
+            Self::Context => "     ",
+            Self::Insert => "    +",
+            Self::Delete => "    -",
+        }
+    }
+
+    /// How far to indent what there is no room for on the first row.
+    fn indent(self) -> usize {
+        match self {
+            Self::Detail | Self::Created | Self::Changed | Self::Removed | Self::Hunk => 4,
+            Self::Context | Self::Insert | Self::Delete => 6,
+            _ => 2,
         }
     }
 
@@ -42,6 +59,11 @@ impl Tone {
             Self::Warn => Color::Yellow,
             Self::Info => Color::Cyan,
             Self::Debug | Self::Trace => Color::DarkGray,
+            Self::Created | Self::Insert => Color::Green,
+            Self::Removed | Self::Delete => Color::Red,
+            Self::Changed => Color::Yellow,
+            Self::Hunk => Color::Cyan,
+            Self::Detail | Self::Context => return Style::new(),
         };
 
         Style::new().fg(color).add_modifier(Modifier::BOLD)
@@ -52,6 +74,11 @@ impl Tone {
 pub fn plain(line: &Line) -> String {
     let symbol = line.tone.symbol();
 
+    // Such as an empty line in a diff.
+    if line.text.is_empty() {
+        return symbol.trim_end().to_owned();
+    }
+
     match &line.origin {
         Some(origin) => format!("{symbol} {origin}: {}", super::sanitize(&line.text)),
         None => format!("{symbol} {}", super::sanitize(&line.text)),
@@ -61,14 +88,16 @@ pub fn plain(line: &Line) -> String {
 /// Split a line over as many rows as it needs, with those past the first being
 /// indented.
 pub fn wrap(line: &Line, width: u16, color: bool) -> Vec<Text<'static>> {
-    const INDENT: usize = 2;
-
-    let width = usize::from(width).max(INDENT + 2);
+    let indent = line.tone.indent();
+    let width = usize::from(width).max(indent + 2);
     let style = |style: Style| if color { style } else { Style::new() };
     let dim = style(Style::new().fg(Color::DarkGray));
 
     let body = match line.tone {
         Tone::Debug | Tone::Trace => dim,
+        Tone::Hunk | Tone::Insert | Tone::Delete => {
+            style(line.tone.style().remove_modifier(Modifier::BOLD))
+        }
         _ => Style::new(),
     };
 
@@ -93,8 +122,8 @@ pub fn wrap(line: &Line, width: u16, color: bool) -> Vec<Text<'static>> {
             if used + w > width {
                 row.push(Span::styled(core::mem::take(&mut span), style));
                 rows.push(Text::from(core::mem::take(&mut row)));
-                row.push(Span::raw(" ".repeat(INDENT)));
-                used = INDENT;
+                row.push(Span::raw(" ".repeat(indent)));
+                used = indent;
             }
 
             used += w;
@@ -246,6 +275,7 @@ mod tests {
 
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use ratatui::style::Color;
 
     use super::super::{Line, Phase, State, Tone};
     use super::{plain, tasks, wrap};
@@ -338,5 +368,31 @@ mod tests {
             rows,
             ["warning: hyper: some", "  thing\u{fffd}[2J happened"]
         );
+    }
+
+    #[test]
+    fn diffs() {
+        let line = |tone, text: &str| Line {
+            tone,
+            origin: None,
+            text: text.to_owned(),
+        };
+
+        let inserted = line(Tone::Insert, "Name=\x1b[31mA long name");
+        assert_eq!(plain(&inserted), "    + Name=\u{fffd}[31mA long name");
+        assert_eq!(plain(&line(Tone::Context, "")), "");
+
+        let rows = wrap(&inserted, 20, true);
+        let text = rows.iter().map(ToString::to_string).collect::<Vec<_>>();
+        assert_eq!(text, ["    + Name=\u{fffd}[31mA lo", "      ng name"]);
+
+        let colors = |color| {
+            let rows = wrap(&inserted, 80, color);
+            let spans = rows.iter().flat_map(|row| row.spans.clone());
+            spans.map(|span| span.style.fg).collect::<Vec<_>>()
+        };
+
+        assert_eq!(colors(true), [Some(Color::Green); 2]);
+        assert_eq!(colors(false), [None; 2]);
     }
 }

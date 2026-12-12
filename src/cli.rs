@@ -35,6 +35,10 @@ pub struct Opts {
     #[arg(short, long, global = true, action = ArgAction::Count)]
     pub verbose: u8,
 
+    /// Only show that something was done, without what changed because of it.
+    #[arg(short, long, global = true)]
+    pub quiet: bool,
+
     /// Write one line at a time, even if there is a terminal to show progress
     /// in.
     #[arg(long, global = true)]
@@ -550,6 +554,8 @@ impl IdentityArgs {
 /// Run a command. What it returns is whether everything went well, with
 /// anything that did not having been written.
 pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
+    ui.quiet(opts.quiet);
+
     let (fs, env) = (&*system.fs, &system.env);
     let config = Config::load(fs, &env.config_file()?)?;
     let dirs = Dirs::new(env, &config)?;
@@ -650,10 +656,8 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             force,
         } => {
             let _lock = app.lock().await?;
-            let install = app
-                .activate(&package, force, &missing.allow_missing)
+            app.activate(&package, force, &missing.allow_missing)
                 .await?;
-            tracing::info!("using {} {}", install.name, install.version);
             Ok(true)
         }
         Command::Entry { command } => match command {

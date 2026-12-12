@@ -42,6 +42,7 @@ unpacked, and nothing that has been saved is lost:
 ```text
 > stuva install sharkdp/fd --current symlink
 ✓ Changed how fd 10.5.2 is exposed, which was already installed
+  current: hardlink -> symlink
 ```
 
 It is remembered for the package until the last install of it is removed, and

@@ -6,11 +6,11 @@ use crate::{Env, pairs, release_vodka};
 
 /// What the archive has in the menu, where the name of the file is that of the
 /// application rather than that of the program.
-const ENTRY: &str = "share/applications/org.example.Tool.desktop";
+pub(crate) const ENTRY: &str = "share/applications/org.example.Tool.desktop";
 
 impl Env {
     /// Release something with a program and a desktop entry for it.
-    fn tool(&self, version: &str, files: &[&str]) {
+    pub(crate) fn tool(&self, version: &str, files: &[&str]) {
         let entry = "[Desktop Entry]\nName=Tool\nName[sv]=Verktyg\nIcon=tool\nExec=tool --new %U\nMimeType=text/plain;\n\n[Desktop Action x]\nName=X\nExec=tool x\n";
 
         let items = files

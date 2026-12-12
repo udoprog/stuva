@@ -38,6 +38,7 @@ of it:
 warning: game: these were added or changed in 1.2, and are not in 1.3: game.ini, logs/ (1 file), mods/ (2 files)
 · game: use `stuva files keep game game.ini logs mods` to bring them along, or `stuva files ignore game game.ini logs mods` if they do not matter
 ✓ Installed game 1.3 (game)
+  version: 1.2 -> 1.3
 ```
 
 Nothing is lost at this point. The files are where they were, in the previous
@@ -47,11 +48,14 @@ time, before or after switching to another version:
 ```text
 > stuva files keep game mods game.ini
 ✓ Keeping mods, game.ini in game
+  game.ini: undecided -> kept
+  mods: undecided -> kept
 · game: moved game.ini, mods/ (2 files) from 1.2 to 1.3
 warning: game: game.ini is the one that was kept, and the one which came with this version is in game.ini.stuva-default
 
 > stuva files ignore game logs
 ✓ Ignoring logs in game
+  logs: undecided -> ignored
 ```
 
 * What is **kept** follows along to whichever version is in use, both when

@@ -196,6 +196,45 @@ pub struct Changes {
     pub remove: Option<String>,
 }
 
+impl Changes {
+    /// Make the same changes to what is known already, which is what is stored
+    /// because of them.
+    pub fn apply(&self, to: &mut Entrypoints) {
+        to.explicit.retain(|e| !self.forget.contains(&e.name));
+
+        if let Some((from, name)) = &self.rename
+            && let Some(entry) = to.explicit.iter_mut().find(|e| e.name == *from)
+        {
+            entry.name.clone_from(name);
+        }
+
+        for entry in &self.add {
+            to.explicit.retain(|e| e.name != entry.name);
+            to.explicit.push(entry.clone());
+        }
+
+        to.modified.retain(|e| !self.reset.contains(&e.automatic));
+        to.removed.retain(|name| !self.reset.contains(name));
+
+        if let Some(entry) = &self.modify {
+            to.modified.retain(|e| e.automatic != entry.automatic);
+            to.removed.remove(&entry.automatic);
+
+            if !entry.is_unchanged() {
+                to.modified.push(entry.clone());
+            }
+        }
+
+        if let Some(name) = &self.remove {
+            to.modified.retain(|e| e.automatic != *name);
+            to.removed.insert(name.clone());
+        }
+
+        to.explicit.sort_by(|a, b| a.name.cmp(&b.name));
+        to.modified.sort_by(|a, b| a.automatic.cmp(&b.automatic));
+    }
+}
+
 /// An archive in the cache.
 #[derive(Debug, Clone, PartialEq, Eq, Row)]
 pub struct ArchiveRow {
@@ -1212,7 +1251,10 @@ mod tests {
             modify: Some(modified("e", Some("f"))),
             ..add(entry("c", Some(Kind::Wine)))
         };
+        let mut applied = db.entrypoints("a").await.unwrap();
+        changes.apply(&mut applied);
         let a2 = install("a", "2", changes).await.unwrap();
+        assert_eq!(db.entrypoints("a").await.unwrap(), applied);
 
         let mut expected = Entrypoints {
             explicit: vec![entry("b", None), entry("c", Some(Kind::Wine))],
@@ -1229,6 +1271,7 @@ mod tests {
             modify: Some(modified("d", Some("h"))),
             ..Changes::default()
         };
+        changes.apply(&mut applied);
         db.activate(String::from("a"), a2, vec![], changes, None)
             .await
             .unwrap();
@@ -1236,16 +1279,19 @@ mod tests {
         expected.removed.clear();
         expected.modified.insert(0, modified("d", Some("h")));
         assert_eq!(db.entrypoints("a").await.unwrap(), expected);
+        assert_eq!(applied, expected);
 
         // Nothing is left of it once it is like it was.
         let changes = Changes {
             modify: Some(modified("d", None)),
             ..Changes::default()
         };
+        changes.apply(&mut applied);
         db.activate(String::from("a"), a2, vec![], changes, None)
             .await
             .unwrap();
         expected.modified.remove(0);
+        assert_eq!(applied, expected);
 
         // Kept for as long as there is any install left.
         let delete = |version: &str| db.delete_install(String::from("a"), version.to_owned());

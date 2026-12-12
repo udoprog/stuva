@@ -13,11 +13,14 @@
 //! first. The name is Swedish for *to stow*.
 //!
 //! ```text
-//! > stuva install BurntSushi/ripgrep@14.1.0 sharkdp/fd
-//! ✓ Downloaded fd-v10.5.2-x86_64-unknown-linux-gnu.tar.gz (1.7 MiB in 81ms)
-//! ✓ Downloaded ripgrep-14.1.0-x86_64-unknown-linux-musl.tar.gz (2.4 MiB in 111ms)
-//! ✓ Installed fd 10.5.2 (fd)
+//! > stuva install BurntSushi/ripgrep@14.1.0
+//! ✓ Downloaded ripgrep-14.1.0-x86_64-unknown-linux-musl.tar.gz (2.4 MiB in 54ms)
 //! ✓ Installed ripgrep 14.1.0 (rg)
+//!   created link /home/you/.local/bin/rg
+//!   created link /home/you/.local/share/bash-completion/completions/rg
+//!   created link /home/you/.local/share/fish/vendor_completions.d/rg.fish
+//!   created link /home/you/.local/share/man/man1/rg.1
+//!   created link /home/you/.local/share/zsh/site-functions/_rg
 //!
 //! > stuva update
 //! ✓ Downloaded ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz (2.1 MiB in 46ms)
@@ -84,6 +87,9 @@
 //!   can add it to your menu of applications, and remembers what you decided.
 //!   `stuva wine list` shows every Wine and Proton that you have, and you can
 //!   choose which one to run each program with, and where it keeps its saves.
+//! * **It shows what it changes.** When you change how something is run, you see which
+//!   files were created or removed, and a diff of the scripts and desktop entries
+//!   that are different.
 //! * **It notices changes.** The size and checksum of every file is stored when it
 //!   is installed, so `stuva verify` can tell if anything is no longer what was in
 //!   the archive, and `stuva files info` shows what was stored.
@@ -118,6 +124,7 @@ mod config;
 mod current;
 mod db;
 mod dirs;
+mod edit;
 mod entry;
 mod exe;
 mod expose;

@@ -140,6 +140,30 @@ you about them before anything is changed. Use `--force` to replace them, which
 is also how to reinstall a version that is already installed. Something that
 belongs to another package is never replaced.
 
+## What is changed
+
+Everything that changes a package or how it is run tells you what is different
+once it is done:
+
+* Settings that you have changed, with what they were and what they are now.
+  Something that you have not chosen is `default`.
+* Scripts and desktop entries that are not the same any more, as a diff.
+* Links that lead to something else, with where they did before. Icons are only
+  told to be replaced, with how large they are.
+* Files that were created or removed. If there are more than 8 of the same kind
+  in a directory, you are told how many instead.
+
+What stays the same is left out. That is nearly everything when you update, since
+programs are run from [the same path](strategies.md#the-version-in-use) in every
+version. If something fails what was changed is put back, and nothing is shown.
+
+Use `-q` or `--quiet` with any command to leave all of this out:
+
+```text
+> stuva -q use ripgrep@16.0.0
+✓ Using ripgrep 16.0.0
+```
+
 ## Listing
 
 ```text
@@ -240,7 +264,8 @@ updated, so you can go right back to it:
 
 ```text
 > stuva use ripgrep@14.1.0
-· using ripgrep 14.1.0
+✓ Using ripgrep 14.1.0
+  version: 16.0.0 -> 14.1.0
 ```
 
 Files that you [keep](files.md) follow along in both directions.
