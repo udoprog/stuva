@@ -1467,6 +1467,7 @@ impl App {
 
             let report = report::Recipes {
                 used: used.map(|recipe| (recipe.name.clone(), recipe.description.clone())),
+                keep: used.map(|recipe| recipe.keep.clone()).unwrap_or_default(),
                 matched: matched.iter().map(|recipe| recipe.name.clone()).collect(),
                 close,
             };
@@ -1584,6 +1585,7 @@ impl App {
         };
 
         let wine_prefix = recipe.is_some_and(|recipe| recipe.wine_prefix);
+        let keep = recipe.map(|recipe| recipe.keep.clone()).unwrap_or_default();
 
         let exposure = entrypoints.expose(
             &entry::Target {
@@ -1613,7 +1615,7 @@ impl App {
             inspection,
             policies: (before, policy),
             wine_prefix,
-            keep: Vec::new(),
+            keep,
         })
     }
 

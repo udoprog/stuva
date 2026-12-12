@@ -49,6 +49,7 @@ fn larp(version: &str) -> Vec<u8> {
         Item::File("Larp/README-LINUX.txt", version.as_bytes()),
         Item::File("Larp/bin/D3D12/D3D12Core.dll", b"dll"),
         Item::File("Larp/bin/larp.exe", &windows_program(true, None, &[])),
+        Item::File("Larp/bin/shader-replace/0123.pixel.dxil", b"shader"),
         Item::File("Larp/configure.cmd", b"@echo off"),
         Item::Script("Larp/linux/build.sh", b"#!/usr/bin/env bash\n"),
         Item::Script("Larp/linux/common.sh", b"# Shared helpers\n"),
@@ -585,6 +586,149 @@ async fn windows_program_with_scripts_for_linux() {
 
     let output = env.ok(&["install", "owner/larp"]).await;
     assert!(output.stderr.contains(NOTE), "{output:#?}");
+}
+
+/// A program for Windows with a launcher, which saves next to itself.
+#[cfg(target_os = "linux")]
+fn vodka(defaults: &str) -> Vec<u8> {
+    zip(&[
+        Item::File("vodka.exe", &windows_program(true, None, &[])),
+        Item::File("vodka-launcher.exe", &windows_program(true, None, &[])),
+        Item::File("README.md", b"readme"),
+        Item::File("defaults.ini", defaults.as_bytes()),
+        Item::File("shader-replace/0123.pixel.dxil", b"shader"),
+        Item::File("shader-replace/0123.pixel.views", b"views"),
+    ])
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
+async fn recipes_tell_what_to_keep() {
+    const SAVED: &[&str] = &[
+        "RTX40MFG-UI.ini",
+        "ultrawide/uw-options.ini",
+        "mods/hats/hat.pak",
+        "data/1/settings.ini",
+        "dlss/nvngx_dlss.dll",
+    ];
+
+    let env = Env::new().await;
+
+    let release = |version: &str, defaults: &str| {
+        let asset = Asset::new("vodka-win64.zip", vodka(defaults));
+        env.server.release("owner/vodka", version, vec![asset]);
+    };
+
+    let save = |path: &str, text: &str| env.put(env.package("vodka").join(path), text);
+    let saved = |path: &str| {
+        let path = env.package("vodka").join(path);
+        env.exists(&path)
+            .then(|| String::from_utf8(env.read(path)).unwrap())
+    };
+
+    release("v1.0", "1");
+    let output = env
+        .run(&["inspect", "owner/vodka", "--platform", "windows"])
+        .await;
+    for expected in [
+        "  recipe    windows-launcher (",
+        "  keeps     *.ini, ",
+        "  windows-launcher matches, and is used\n",
+    ] {
+        assert!(output.stdout.contains(expected), "{output:#?}");
+    }
+    assert!(!output.stdout.contains("wine-scripts matches"));
+
+    env.ok(&["install", "owner/vodka", "--platform", "windows"])
+        .await;
+
+    for path in SAVED {
+        save(&format!("1.0/{path}"), path);
+    }
+    save("1.0/defaults.ini", "mine");
+    save("1.0/logs/today.log", "log");
+    save("1.0/mods/cache/x", "x");
+    // What the user says goes before the recipe.
+    env.ok(&["files", "ignore", "vodka", "mods/cache"]).await;
+    env.fails(&["files", "forget", "vodka", "mods"], "kept by the recipe")
+        .await;
+
+    let output = env.ok(&["info", "vodka"]).await;
+    assert!(output.stdout.contains("  keeps     *.ini, "), "{output:#?}");
+    assert!(output.stdout.contains("(by the recipe)"), "{output:#?}");
+
+    release("v2.0", "2");
+    let output = env.ok(&["update"]).await;
+    let expected =
+        "warning: vodka: these were added or changed in 1.0, and are not in 2.0: logs/ (1 file)\n";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+    assert!(
+        output.stderr.contains("defaults.ini.stuva-default"),
+        "{output:#?}"
+    );
+
+    for path in SAVED {
+        assert_eq!(saved(&format!("2.0/{path}")).as_deref(), Some(*path));
+        assert_eq!(saved(&format!("1.0/{path}")), None);
+    }
+    assert_eq!(saved("2.0/defaults.ini").as_deref(), Some("mine"));
+    assert_eq!(
+        saved("2.0/defaults.ini.stuva-default").as_deref(),
+        Some("2")
+    );
+    assert_eq!(saved("2.0/mods/cache/x"), None);
+    assert_eq!(saved("1.0/mods/cache/x").as_deref(), Some("x"));
+    assert_eq!(saved("1.0/logs/today.log").as_deref(), Some("log"));
+
+    // The only copy, regardless of who said to keep it.
+    env.fails(&["remove", "vodka@2.0"], "this is the only copy")
+        .await;
+}
+
+/// Those that were installed before there was anything to keep for them.
+#[tokio::test]
+async fn what_a_new_recipe_keeps_is_brought_along() {
+    const KEEPS: &str = r#"
+description = "Program that saves next to itself"
+keep = ["*.ini", "saves"]
+
+[archive]
+detect = ["scripts/run.sh"]
+
+[programs]
+"{name}" = "scripts/run.sh"
+"#;
+
+    let env = Env::new().await;
+    env.recipe("plain", PLAIN);
+    env.app("1.0", vec![full("1.0")]);
+    env.ok(&["install", "owner/game", "--recipe", "plain"])
+        .await;
+    let dir = env.package("game");
+    env.put(dir.join("1.0/a.ini"), "a");
+    env.put(dir.join("1.0/saves/1"), "1");
+    assert!(!env.ok(&["info", "game"]).await.stdout.contains("keeps"));
+
+    env.recipe("saves", KEEPS);
+    env.app("2.0", vec![full("2.0")]);
+    let output = env
+        .ok(&["install", "owner/game", "--recipe", "saves"])
+        .await;
+    let expected = "· game: kept a.ini, saves/ (1 file) from 1.0\n";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+    assert_eq!(env.read(dir.join("2.0/saves/1")), b"1");
+
+    // It does not matter if the next one does not keep any, since it was decided
+    // when this was saved. From there on it is up to the user.
+    env.app("3.0", vec![full("3.0")]);
+    let output = env
+        .ok(&["install", "owner/game", "--recipe", "plain"])
+        .await;
+    let expected = "· game: kept a.ini, saves/ (1 file) from 2.0\n";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+    let output = env.ok(&["files", "list", "game"]).await;
+    let expected = "game  3.0  undecided  added  a.ini\ngame  3.0  undecided  added  saves/1\n";
+    assert_eq!(output.stdout, expected);
 }
 
 #[tokio::test]

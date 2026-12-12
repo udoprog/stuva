@@ -173,7 +173,7 @@ async fn are_shown() {
 
     let text = |wine: &str, proton: &str| {
         format!(
-            "  menu      no\n  prefixes\n    wine      {}{wine}\n    proton    {}{proton}\n\n  0.6.1 (in use)\n",
+            "  prefixes\n    wine      {}{wine}\n    proton    {}{proton}\n\n  0.6.1 (in use)\n",
             env.prefix("vodka/wine").display(),
             env.prefix("vodka/proton").display()
         )

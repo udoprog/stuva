@@ -25,6 +25,8 @@ const MAX_DEPTH: usize = 4;
 pub struct Recipes {
     /// The one which is used, and what it says that it is for.
     pub used: Option<(String, String)>,
+    /// What that one keeps when switching between versions.
+    pub keep: Vec<String>,
     pub matched: Vec<String>,
     /// Those of which only some matches, and why the rest does not.
     pub close: Vec<(String, String)>,
@@ -88,12 +90,17 @@ impl Inspection {
 
         let Recipes {
             used,
+            keep,
             matched,
             close,
         } = &self.recipes;
 
         if let Some((name, description)) = used {
             writeln!(out, "  {:<10}{name} ({})", "recipe", sanitize(description))?;
+        }
+
+        if !keep.is_empty() {
+            writeln!(out, "  {:<10}{}", "keeps", sanitize(&keep.join(", ")))?;
         }
 
         match &self.outcome {

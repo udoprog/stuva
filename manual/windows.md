@@ -9,11 +9,14 @@ you have. Since that might not be what you had in mind, it asks first:
 v0.6.1 of skuza-oss/vodka is for Windows, and not x86_64-linux. Install it to be run through Wine? [y/N] y
 ✓ Downloaded vodka-win64.zip (16.5 MiB in 492ms)
 Add vodka-launcher to the menu of applications? [y/N] y
+· vodka: using the recipe windows-launcher (Program for Windows with a launcher and replacement shaders)
 ✓ Installed vodka 0.6.1 (vodka, vodka-launcher)
 ```
 
 From there on they are like any other programs: `vodka` runs `vodka.exe`, and
-`stuva update`, `verify` and `remove` do what they always do.
+`stuva update`, `verify` and `remove` do what they always do. The
+[recipe](recipes.md) is there since this kind of program saves next to itself, and
+tells stuva what to [keep from one version to the next](files.md).
 
 It has to be an archive with the programs in it. Installers, such as an `.msi`
 or a `setup.exe`, are not supported.
@@ -111,6 +114,7 @@ does not affect another. `stuva info` shows where they are:
 vodka
   platform  windows, as chosen
   menu      yes
+  keeps     *.ini, launcher-config.json, *-portable.txt, mods, … (by the recipe)
   prefixes
     wine      /home/you/.local/share/stuva/prefixes/vodka/wine
     proton    /home/you/.local/share/stuva/prefixes/vodka/proton (not used yet)

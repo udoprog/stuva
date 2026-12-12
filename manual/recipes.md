@@ -11,6 +11,11 @@ like that. You can also write your own.
 
 ## Those which are built in
 
+* `windows-launcher` is for a program for Windows that has a launcher and comes
+  with shaders to replace others: `*-launcher.exe` and `shader-replace/*.dxil`.
+  Such programs save next to themselves, so it keeps their settings, mods, saves
+  and what the launcher downloads [from one version to the
+  next](files.md#what-recipes-keep).
 * `wine-scripts` is for a program for Windows that comes with its own scripts to
   run it on Linux: `linux/setup.sh`, which is run once, and `linux/run.sh`. They
   are exposed as `<name>-setup` and `<name>`. If a release has both a
@@ -50,6 +55,11 @@ detect = ["linux/run.sh", "linux/setup.sh", "bin/*.exe"]
   can be left out if they run anywhere.
 * `wine_prefix` is for scripts that run something through Wine or Proton. With
   `true` they get a `WINEPREFIX` that belongs to the project.
+* `keep` is what the programs save next to themselves, as a list of files and
+  directories such as `["*.ini", "mods"]`. They are kept when switching to
+  another version, [like what you have chosen to keep](files.md). Paths are
+  relative in the same way as for `[archive]`, and don't depend on case. It goes
+  above `[release]` and `[archive]`, and can be left out.
 * `[release]` is about the files of a release on GitHub. The recipe matches if
   there is a file for every pattern in `detect`, and `asset` is the one to
   download.
@@ -130,7 +140,8 @@ removing the recipe has an effect the next time.
 
 What you ask for goes before what a recipe says, so `--asset` still decides what
 to download, `--platform windows` passes over recipes that are for Linux, and you are still asked about [programs for Windows](windows.md)
-unless the recipe exposes something that runs without Wine.
+unless the recipe exposes something that runs without Wine. What you keep or
+ignore with `stuva files` goes before what a recipe keeps.
 
 If the latest release only has some of the files that a recipe looks for, and an
 earlier one has all of them, the earlier one is installed. Updates skip such a

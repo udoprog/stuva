@@ -103,11 +103,16 @@ pub async fn describe(app: &App, packages: &[Package]) -> Result<String> {
             let recipe = rules
                 .recipe
                 .iter()
-                .filter(|rule| !rules.keep.contains(rule));
-            let recipe = recipe.map(|rule| format!("{rule} (by the recipe)"));
-            let keeps = rules.keep.iter().cloned().chain(recipe);
-            let keeps = keeps.collect::<Vec<_>>().join(", ");
-            field(&mut out, "  ", "keeps", &keeps)?;
+                .filter(|rule| !rules.keep.contains(rule))
+                .map(String::as_str)
+                .collect::<Vec<_>>();
+
+            let recipe =
+                (!recipe.is_empty()).then(|| format!("{} (by the recipe)", recipe.join(", ")));
+
+            let user = (!rules.keep.is_empty()).then(|| rules.keep.join(", "));
+            let keeps = user.into_iter().chain(recipe).collect::<Vec<_>>();
+            field(&mut out, "  ", "keeps", &keeps.join("; "))?;
         }
 
         if !rules.ignore.is_empty() {

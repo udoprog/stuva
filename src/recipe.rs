@@ -21,7 +21,13 @@ use crate::platform::{Host, Platform};
 use crate::tree::{NodeKind, Tree, confine};
 
 /// What is in the `recipes` directory, by name.
-const BUNDLED: &[(&str, &str)] = &[("wine-scripts", include_str!("../recipes/wine-scripts.toml"))];
+const BUNDLED: &[(&str, &str)] = &[
+    (
+        "windows-launcher",
+        include_str!("../recipes/windows-launcher.toml"),
+    ),
+    ("wine-scripts", include_str!("../recipes/wine-scripts.toml")),
+];
 
 /// What to use to not use any recipe, so there can't be one by that name.
 const NONE: &str = "none";
@@ -71,6 +77,8 @@ struct File {
     platform: Option<String>,
     #[serde(default)]
     wine_prefix: bool,
+    #[serde(default)]
+    keep: Vec<String>,
     release: Option<ReleaseFile>,
     archive: Option<ArchiveFile>,
     #[serde(default)]
@@ -101,6 +109,8 @@ pub struct Recipe {
     /// Whether the scripts it exposes run something through Wine, and are to
     /// use the prefix of the project for it.
     pub wine_prefix: bool,
+    /// Paths and patterns of what programs save next to themselves.
+    pub keep: Vec<String>,
     release: Option<ReleaseRules>,
     /// Patterns of files which are in the archive.
     archive: Option<Vec<Pattern>>,
@@ -221,12 +231,21 @@ impl Recipe {
             None => None,
         };
 
+        for text in &file.keep {
+            let pattern = pattern(text).context("in `keep`")?;
+
+            if pattern.as_str().is_empty() {
+                bail!("there is nothing in one of those in `keep`");
+            }
+        }
+
         let recipe = Self {
             name: name.to_owned(),
             description: file.description,
             notes: file.notes,
             platform,
             wine_prefix: file.wine_prefix,
+            keep: file.keep,
             release,
             archive,
             programs: file.programs,

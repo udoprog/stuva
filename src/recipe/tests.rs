@@ -276,6 +276,40 @@ fn wine_scripts() {
     assert!(!fit.is_match() && !fit.is_close());
 }
 
+/// Launchers, and shaders which replace others, are only at the root of it.
+#[test]
+fn windows_launcher() {
+    let recipes = Recipes::load(&MemoryFs::new(), Path::new("/recipes")).unwrap();
+    let recipe = recipes.get("windows-launcher").unwrap();
+    let launcher = || Exe("app-launcher.exe");
+    let shader = || Text("shader-replace/0123456789abcdef.pixel.dxil");
+
+    for (items, expected) in [
+        (&[Exe("app.exe"), launcher(), shader()][..], true),
+        (
+            &[
+                Exe("app-1.2/app-launcher.exe"),
+                Text("app-1.2/shader-replace/a.dxil"),
+            ],
+            true,
+        ),
+        (&[Exe("app.exe"), launcher()], false),
+        (&[Exe("app.exe"), shader()], false),
+        (
+            &[
+                Exe("app/bin/app.exe"),
+                Text("app/bin/shader-replace/a.dxil"),
+                Script("app/linux/run.sh"),
+                Script("app/linux/setup.sh"),
+            ],
+            false,
+        ),
+    ] {
+        let (_, reason) = fit(recipe, None, "app.zip", items);
+        assert_eq!(reason.is_empty(), expected, "{reason}");
+    }
+}
+
 #[test]
 fn bundled() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("recipes");
@@ -345,6 +379,13 @@ fn rejects_what_does_not_work() {
         ),
         (format!("repo = 'a/b'\n{ARCHIVE}"), "unknown field"),
         (format!("platform = 'x'\n{ARCHIVE}"), "not a platform"),
+        (format!("keep = 'a'\n{ARCHIVE}"), "invalid type"),
+        (format!("keep = ['']\n{ARCHIVE}"), "nothing in one"),
+        (format!("keep = ['a', '../b']\n{ARCHIVE}"), "in `keep`"),
+        (format!("keep = ['/a']\n{ARCHIVE}"), "in `keep`"),
+        (format!("keep = ['a/']\n{ARCHIVE}"), "in `keep`"),
+        (format!("keep = ['a[']\n{ARCHIVE}"), "in `keep`"),
+        (format!("keep = ['{{name}}.ini']\n{ARCHIVE}"), "in `keep`"),
         (format!("{ARCHIVE}\n[programs]\na = '../b'"), "not the path"),
         (format!("{ARCHIVE}\n[programs]\na = '/b'"), "not the path"),
         (format!("{ARCHIVE}\n[programs]\na = ''"), "not the path"),
