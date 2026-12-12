@@ -197,11 +197,33 @@ impl Change {
     }
 }
 
+/// When the last of some files that were just unpacked was, by the same clock
+/// as what is done to them later.
+pub fn unpacked_at(fs: &dyn Filesystem, dir: &Path, rows: &[FileRow]) -> Result<i64> {
+    let mut last = 0;
+
+    for row in rows.iter().filter(|row| row.checksum.is_some()) {
+        let path = RelativePath::new(&row.path).to_path(dir);
+
+        let metadata = fs
+            .metadata(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+
+        last = last.max(metadata.changed);
+    }
+
+    Ok(last)
+}
+
 /// Compare what is in a directory to what was unpacked to it.
+///
+/// Files which have not been touched since `unpacked_at` are not read, so this
+/// is fast but goes by the clock. Without it, all of them are.
 pub fn compare(
     fs: &dyn Filesystem,
     dir: &Path,
     rows: &[FileRow],
+    unpacked_at: Option<i64>,
     progress: &dyn Fn(u64),
 ) -> Result<Vec<(String, Change)>> {
     let mut changes = Vec::new();
@@ -209,8 +231,8 @@ pub fn compare(
     for row in rows {
         let path = RelativePath::new(&row.path).to_path(dir);
 
-        if let Some(change) =
-            compare_one(fs, &path, row).with_context(|| format!("reading {}", path.display()))?
+        if let Some(change) = compare_one(fs, &path, row, unpacked_at)
+            .with_context(|| format!("reading {}", path.display()))?
         {
             changes.push((row.path.clone(), change));
         }
@@ -245,7 +267,35 @@ pub fn compare(
     Ok(changes)
 }
 
-fn compare_one(fs: &dyn Filesystem, path: &Path, row: &FileRow) -> std::io::Result<Option<Change>> {
+/// Whether what is at a path is the same as something that was unpacked.
+pub fn is_unpacked(fs: &dyn Filesystem, path: &Path, row: &FileRow) -> Result<bool> {
+    let change =
+        compare_one(fs, path, row, None).with_context(|| format!("reading {}", path.display()))?;
+
+    Ok(change.is_none())
+}
+
+/// Whether there is the same thing at both paths.
+pub fn is_same(fs: &dyn Filesystem, a: &Path, b: &Path) -> std::io::Result<bool> {
+    let (x, y) = (fs.metadata(a)?, fs.metadata(b)?);
+
+    Ok(match (x.kind, y.kind) {
+        (Kind::Symlink, Kind::Symlink) => fs.read_link(a)? == fs.read_link(b)?,
+        (Kind::File, Kind::File) => {
+            x.size == y.size
+                && copy(&mut fs.open(a)?, &mut std::io::sink(), &|_| {})?
+                    == copy(&mut fs.open(b)?, &mut std::io::sink(), &|_| {})?
+        }
+        _ => false,
+    })
+}
+
+fn compare_one(
+    fs: &dyn Filesystem,
+    path: &Path,
+    row: &FileRow,
+    unpacked_at: Option<i64>,
+) -> std::io::Result<Option<Change>> {
     let metadata = match fs.metadata(path) {
         Ok(metadata) => metadata,
         // The latter is when a directory was replaced with something else.
@@ -263,8 +313,57 @@ fn compare_one(fs: &dyn Filesystem, path: &Path, row: &FileRow) -> std::io::Resu
         metadata.kind == Kind::File
             && i64::try_from(metadata.size) == Ok(row.size)
             && metadata.executable == row.executable
-            && Some(copy(&mut fs.open(path)?, &mut std::io::sink(), &|_| {})?.1) == row.checksum
+            && (unpacked_at.is_some_and(|at| metadata.changed < at)
+                || Some(copy(&mut fs.open(path)?, &mut std::io::sink(), &|_| {})?.1)
+                    == row.checksum)
     };
 
     Ok((!same).then_some(Change::Modified))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::{Change, checksum, compare, unpacked_at};
+    use crate::db::FileRow;
+    use crate::fs::MemoryFs;
+
+    #[test]
+    fn only_reads_what_was_touched() {
+        let fs = MemoryFs::new();
+        let dir = Path::new("/dir");
+
+        let rows = ["a", "b"].map(|path| {
+            fs.put(dir.join(path), b"one").unwrap();
+
+            FileRow {
+                path: path.to_owned(),
+                size: 3,
+                executable: false,
+                checksum: Some(checksum(b"one")),
+                target: None,
+            }
+        });
+
+        let at = unpacked_at(&fs, dir, &rows).unwrap();
+        let changes = |at| compare(&fs, dir, &rows, at, &|_| {}).unwrap();
+        assert_eq!(changes(Some(at)), []);
+
+        fs.put(dir.join("a"), b"two").unwrap();
+        fs.put(dir.join("b"), b"three").unwrap();
+        fs.put(dir.join("c"), b"new").unwrap();
+
+        let all = [
+            (String::from("a"), Change::Modified),
+            (String::from("b"), Change::Modified),
+            (String::from("c"), Change::Added),
+        ];
+
+        assert_eq!(changes(None), all);
+        assert_eq!(changes(Some(at)), all);
+
+        // The size tells without having to read it.
+        assert_eq!(changes(Some(i64::MAX)), all[1..]);
+    }
 }

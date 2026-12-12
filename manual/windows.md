@@ -123,7 +123,9 @@ other. Each is created the first time that it is used, which takes a moment and
 can take up more than a gigabyte.
 
 All programs of a project use the same ones, and so do all of its versions.
-Updating it or switching to another version keeps your saves and settings.
+Updating it or switching to another version keeps your saves and settings. This
+is not so for what a program saves next to itself rather than on the `C:` drive,
+which you can [have stuva keep](files.md).
 
 To change something in a prefix, tell the tools of Wine which one to use. That of
 Proton is in `pfx` inside of its directory:

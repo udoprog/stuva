@@ -69,6 +69,8 @@ packages, see [Installing stuva][installing].
   pages, shell completions, icons and desktop entries.
 * **There is a way back.** Updating keeps the previous version, and `stuva use`
   switches between them.
+* **What you saved is yours.** If a program saves something next to itself, stuva
+  tells you about it, and does not remove it until you have decided to ignore it.
 * **It says so when it doesn't know.** If stuva can't tell how to install an
   archive it changes nothing, and shows what is in it along with what it could
   and could not figure out. You can have it stowed anyway, and name what to

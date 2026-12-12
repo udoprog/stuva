@@ -19,7 +19,7 @@ use crate::assets;
 use crate::blocking::run_blocking;
 use crate::cache::{Cache, Cached};
 use crate::config::Config;
-use crate::db::{Changes, Db, NewPackage, Package, Placed, Policy, Sha256};
+use crate::db::{Changes, Db, FileRow, NewPackage, Package, Placed, Policy, Sha256};
 use crate::dirs::{Dirs, Prefix};
 use crate::entry::{
     self, Choices, Entrypoint, Entrypoints, Exposure, File, Missing, Modified, Names, Origin,
@@ -30,6 +30,7 @@ use crate::fs::{Filesystem, Kind, Lock, optional};
 use crate::github::{self, Github, Pick};
 use crate::icon::{Icon, Image};
 use crate::identify::{self, Evidence, Found, Identity, Tag};
+use crate::kept::{self, Carried, Conflict, Decision, Difference, Group, Place as Dir, Rules};
 use crate::platform::{Host, Platform};
 use crate::recipe::{Choice, Fit, Recipe, Recipes, Subject};
 use crate::report::{self, Inspection};
@@ -44,6 +45,10 @@ use crate::version;
 /// The directory which archives are unpacked to before they are moved in
 /// place. Names of packages can't start with a dot.
 const STAGING: &str = ".staging";
+
+/// What a version that is being replaced is in, inside of [`STAGING`]. Below it
+/// is the name of the package and then the version.
+const REPLACED: &str = "replaced-";
 
 /// How to install something.
 #[derive(Debug, Default, Clone)]
@@ -116,6 +121,8 @@ struct Inspected {
     policies: (Policy, Policy),
     /// Whether its scripts are to use the Wine prefix of the project.
     wine_prefix: bool,
+    /// What the recipe keeps of what is added or changed.
+    keep: Vec<String>,
 }
 
 /// A version of a project that something to run is looked for in.
@@ -124,6 +131,14 @@ struct Place<'a> {
     version: &'a str,
     policy: &'a Policy,
     contents: Contents<'a>,
+}
+
+/// A version which another one is switched to from, or that is replaced.
+struct Leaving {
+    package: Package,
+    files: Vec<FileRow>,
+    rules: Rules,
+    differences: Vec<Difference>,
 }
 
 /// What a project exposed before it was changed.
@@ -200,10 +215,21 @@ pub struct Update {
 /// The state of a package.
 pub struct Verified {
     pub package: Package,
+    /// What has changed without anybody having said that it is fine.
     pub changes: Vec<(String, Change)>,
+    pub kept: Vec<Group>,
+    pub ignored: Vec<Group>,
     /// What is no longer exposed the way it was, and the icons that the user has
-    /// chosen which are no longer there.
-    pub links: Vec<String>,
+    /// chosen which are not as they were. This is what happened to them, and
+    /// where they are.
+    pub links: Vec<(&'static str, String)>,
+}
+
+/// Something that is not the way it was unpacked.
+pub struct Differing {
+    pub package: String,
+    pub version: String,
+    pub difference: Difference,
 }
 
 /// What came out of removing old versions.
@@ -318,6 +344,7 @@ impl App {
             };
 
             // Anything there is from a stuva which did not get to finish.
+            recover(&*fs, &staging)?;
             remove_dir(&*fs, &staging)?;
             Ok(lock)
         })
@@ -413,6 +440,7 @@ impl App {
             inspection,
             policies: (before, policy),
             wine_prefix,
+            keep,
         } = inspected;
 
         if !inspection.is_installable() {
@@ -558,7 +586,9 @@ impl App {
                     policy,
                     advice: advice.clone(),
                     wine_prefix,
+                    keep,
                     files: self.db.files(same.id).await?,
+                    unpacked_at: same.unpacked_at,
                     links: plan.links,
                     changes,
                 };
@@ -593,11 +623,12 @@ impl App {
 
         task.bytes("Unpacking", tree.size());
 
-        let (staging, files) = {
+        let (staging, files, unpacked_at) = {
             let (fs, path) = (self.fs.clone(), cached.path.clone());
             counted(task, move |progress| {
                 let files = unpack::unpack(&*fs, archive, &path, &tree, &staging, progress)?;
-                Ok((staging, files))
+                let unpacked_at = unpack::unpacked_at(&*fs, &staging, &files)?;
+                Ok((staging, files, unpacked_at))
             })
             .await?
         };
@@ -622,12 +653,19 @@ impl App {
 
         let exposed_before = self.placed(&name).await?;
 
+        // This only gives them another name, so there is nothing to undo.
+        let carried = self
+            .carry_to_new(&name, &version, &staging, &files, &keep)
+            .await?;
+
         // Kept until it is certain that this does not have to be undone.
         let aside = self
             .dirs
             .packages
             .join(STAGING)
-            .join(format!("{n}-replaced"));
+            .join(format!("{REPLACED}{n}"))
+            .join(&name)
+            .join(&version);
 
         let replaced = {
             let fs = self.fs.clone();
@@ -654,7 +692,9 @@ impl App {
                 policy,
                 advice: advice.clone(),
                 wine_prefix,
+                keep,
                 files,
+                unpacked_at: Some(unpacked_at),
                 links: plan.links,
                 changes,
             };
@@ -699,6 +739,10 @@ impl App {
         };
 
         self.clean_icons(&name).await;
+
+        for (leaving, carried) in carried {
+            self.left(leaving, carried, &version).await;
+        }
 
         if replaced {
             let fs = self.fs.clone();
@@ -1569,7 +1613,414 @@ impl App {
             inspection,
             policies: (before, policy),
             wine_prefix,
+            keep: Vec::new(),
         })
+    }
+
+    /// What is different in a version, and what has been decided about it. Not
+    /// everything is read if it does not have to be `thorough`.
+    async fn differences(
+        &self,
+        package: &Package,
+        rules: Rules,
+        thorough: bool,
+        task: Option<&Task>,
+    ) -> Result<(Vec<FileRow>, Vec<Difference>)> {
+        let files = self.db.files(package.id).await?;
+        let dir = self.dirs.package(&package.name, &package.version);
+        let unpacked_at = package.unpacked_at.filter(|_| !thorough);
+        let (fs, active) = (self.fs.clone(), package.active);
+
+        let find = move |progress: &dyn Fn(u64)| {
+            let found =
+                kept::differences(&*fs, &dir, &files, &rules, active, unpacked_at, progress)?;
+            Ok((files, found))
+        };
+
+        match task {
+            Some(task) => counted(task, find).await,
+            None => run_blocking(move || find(&|_| {})).await,
+        }
+    }
+
+    /// Look at what is in the version of a project that is in use, before
+    /// switching away from it. `keep` is what the recipe of the version that is
+    /// switched to keeps.
+    async fn leaving(&self, package: Package, keep: &[String]) -> Result<Leaving> {
+        let mut rules = self.db.rules(&package.name).await?;
+        rules.recipe.extend_from_slice(keep);
+
+        let context = || {
+            format!(
+                "looking for changes to {} {}",
+                package.name, package.version
+            )
+        };
+
+        let (files, differences) = match self
+            .differences(&package, rules.clone(), false, None)
+            .await
+            .with_context(context)
+        {
+            Ok(found) => found,
+            // There only is something to warn about.
+            Err(e) if !rules.keeps() => {
+                tracing::warn!("{e:#}");
+                (Vec::new(), Vec::new())
+            }
+            Err(e) => return Err(e),
+        };
+
+        Ok(Leaving {
+            package,
+            files,
+            rules,
+            differences,
+        })
+    }
+
+    /// Carry over what is kept in a version to where another one is.
+    async fn carry(
+        &self,
+        leaving: Leaving,
+        dir: &Path,
+        files: &[FileRow],
+        conflict: Conflict,
+    ) -> Result<(Leaving, Carried)> {
+        let from = self
+            .dirs
+            .package(&leaving.package.name, &leaving.package.version);
+
+        let (fs, dir, files) = (self.fs.clone(), dir.to_owned(), files.to_vec());
+
+        run_blocking(move || {
+            let paths = leaving
+                .differences
+                .iter()
+                .filter(|difference| difference.is_kept())
+                .map(|difference| difference.path.as_str())
+                .collect::<Vec<_>>();
+
+            let from = Dir {
+                dir: &from,
+                rows: &leaving.files,
+            };
+
+            let to = Dir {
+                dir: &dir,
+                rows: &files,
+            };
+
+            let mut carried = kept::carry(&*fs, &paths, from, to, conflict)?;
+
+            if conflict == Conflict::Replace
+                && let Err(e) = kept::fill(&*fs, &leaving.rules, from, to, &mut carried)
+            {
+                undo(&*fs, carried);
+                return Err(e);
+            }
+
+            Ok((leaving, carried))
+        })
+        .await
+    }
+
+    /// Carry over what is kept to a version that has been unpacked to `dir`,
+    /// but which is not in place yet.
+    async fn carry_to_new(
+        &self,
+        name: &str,
+        version: &str,
+        dir: &Path,
+        files: &[FileRow],
+        keep: &[String],
+    ) -> Result<Vec<(Leaving, Carried)>> {
+        let mut out = Vec::new();
+        let mut versions = self.db.versions(name).await?;
+        versions.retain(|p| p.active || p.version == version);
+        // What is in use comes first, since that is what stays in place.
+        versions.sort_by_key(|p| Reverse(p.active));
+
+        for package in versions {
+            let conflict = if package.active {
+                Conflict::Replace
+            } else {
+                Conflict::Beside
+            };
+
+            let leaving = self.leaving(package, keep).await?;
+            out.push(self.carry(leaving, dir, files, conflict).await?);
+        }
+
+        Ok(out)
+    }
+
+    /// Carry over what is kept to a version which already is in place, unless
+    /// that is the one in use.
+    async fn carry_to_installed(
+        &self,
+        name: &str,
+        version: &str,
+        keep: &[String],
+    ) -> Result<Option<(Leaving, Carried)>> {
+        let mut active = None;
+        let mut target = None;
+
+        for package in self.db.versions(name).await? {
+            if package.version == version {
+                target = Some(package);
+            } else if package.active {
+                active = Some(package);
+            }
+        }
+
+        let (Some(active), Some(target)) = (active, target) else {
+            return Ok(None);
+        };
+
+        let files = self.db.files(target.id).await?;
+        let dir = self.dirs.package(name, version);
+        let leaving = self.leaving(active, keep).await?;
+
+        self.carry(leaving, &dir, &files, Conflict::Replace)
+            .await
+            .map(Some)
+    }
+
+    /// Undo having carried something over, since what that was for failed.
+    async fn uncarry(&self, carried: Option<(Leaving, Carried)>) {
+        if let Some((_, carried)) = carried {
+            let fs = self.fs.clone();
+
+            let result = run_blocking(move || {
+                undo(&*fs, carried);
+                Ok(())
+            });
+
+            if let Err(e) = result.await {
+                tracing::warn!("{e:#}");
+            }
+        }
+    }
+
+    /// Finish moving along what is kept, and tell what is left behind. The
+    /// switch has been made by now, so nothing in here makes it fail.
+    async fn left(&self, leaving: Leaving, carried: Carried, version: &str) {
+        let Leaving {
+            package,
+            files,
+            differences,
+            ..
+        } = leaving;
+
+        let name = &package.name;
+        let before = &package.version;
+
+        for note in &carried.notes {
+            tracing::warn!("{name}: {note}");
+        }
+
+        // It was replaced, so there is nothing left of it.
+        if before == version {
+            return;
+        }
+
+        let moved = kept::group(carried.paths(), &files);
+
+        if !moved.is_empty() {
+            tracing::info!("{name}: kept {} from {before}", list(&moved));
+        }
+
+        // It might have been unpacked somewhere else back then.
+        let carried = carried.moved_to(self.dirs.package(name, version));
+        let fs = self.fs.clone();
+
+        match run_blocking(move || Ok(carried.finish(&*fs))).await {
+            Ok(errors) => {
+                for e in errors {
+                    tracing::warn!("{name}: {e:#}");
+                }
+            }
+            Err(e) => tracing::warn!("{name}: {e:#}"),
+        }
+
+        let undecided = differences
+            .iter()
+            .filter(|difference| difference.is_undecided())
+            .map(|difference| difference.path.as_str());
+
+        let groups = kept::group(undecided, &files);
+
+        if groups.is_empty() {
+            return;
+        }
+
+        let shown = groups.get(..SHOWN).unwrap_or(&groups);
+        let described = shown.iter().map(Group::describe).collect::<Vec<_>>();
+
+        let more = match groups.len().checked_sub(SHOWN) {
+            Some(more @ 1..) => format!(" and {more} more, see `stuva files list {name}`"),
+            _ => String::new(),
+        };
+
+        tracing::warn!(
+            "{name}: these were added or changed in {before}, and are not in {version}: {}{more}",
+            described.join(", ")
+        );
+
+        let arguments = kept::arguments(shown);
+
+        tracing::info!(
+            "{name}: use `stuva files keep {name}{arguments}` to bring them along, or `stuva files ignore {name}{arguments}` if they do not matter"
+        );
+    }
+
+    /// Decide about what is added or changed in a project. What is kept is
+    /// brought along to the version in use, if it is in another one.
+    pub async fn decide(
+        &self,
+        spec: &str,
+        paths: &[String],
+        decision: Option<Decision>,
+    ) -> Result<()> {
+        let _guard = self.commit.lock().await;
+
+        let packages = self.project(spec).await?;
+
+        let Some(name) = packages.first().map(|p| p.name.clone()) else {
+            bail!("{spec} is not installed");
+        };
+
+        let mut rules = self.db.rules(&name).await?;
+        let mut decided = Vec::new();
+
+        for text in paths {
+            let path = confine(RelativePath::new(""), text)
+                .map(RelativePathBuf::into_string)
+                .filter(|path| !path.is_empty())
+                .with_context(|| {
+                    format!("{text} has to be a path inside of {name}, relative to it")
+                })?;
+
+            let other = |rule: &String| *rule != path;
+            let before = rules.keep.len().saturating_add(rules.ignore.len());
+            rules.keep.retain(other);
+            rules.ignore.retain(other);
+            let after = rules.keep.len().saturating_add(rules.ignore.len());
+
+            match decision {
+                Some(Decision::Keep) => rules.keep.push(path.clone()),
+                Some(Decision::Ignore) => rules.ignore.push(path.clone()),
+                None if before != after => {}
+                None if rules.recipe.contains(&path) => bail!(
+                    "{path} is kept by the recipe of {name}, use `stuva files ignore` to not keep it"
+                ),
+                None => bail!(
+                    "{path} is neither kept nor ignored in {name}, see `stuva info {name}` for what is"
+                ),
+            }
+
+            decided.push(path);
+        }
+
+        let task = self.ui.task("Looking", name.as_str());
+        self.db.decide(name.clone(), rules).await?;
+
+        let what = decided.join(", ");
+
+        task.done(match decision {
+            Some(Decision::Keep) => format!("Keeping {what} in {name}"),
+            Some(Decision::Ignore) => format!("Ignoring {what} in {name}"),
+            None => format!("Forgot about {what} in {name}"),
+        });
+
+        if decision == Some(Decision::Keep) {
+            self.bring_along(packages).await?;
+        }
+
+        Ok(())
+    }
+
+    /// Bring what is kept from other versions to the one in use. Nothing in that
+    /// one is replaced, other than what came with it.
+    async fn bring_along(&self, mut packages: Vec<Package>) -> Result<()> {
+        packages.sort_by_key(|p| Reverse((p.active, p.activated)));
+
+        let (active, others) = match packages.split_first() {
+            Some((active, others)) if active.active => (active, others),
+            _ => return Ok(()),
+        };
+
+        let name = &active.name;
+        let current = &active.version;
+        self.check_there(name, current).await?;
+        let files = self.db.files(active.id).await?;
+        let dir = self.dirs.package(name, current);
+
+        for package in others {
+            let before = &package.version;
+            let leaving = self.leaving(package.clone(), &[]).await?;
+
+            let (leaving, carried) = self
+                .carry(leaving, &dir, &files, Conflict::Leave)
+                .await
+                .with_context(|| format!("bringing along what is kept from {name} {before}"))?;
+
+            let moved = kept::group(carried.paths(), &leaving.files);
+
+            if !moved.is_empty() {
+                tracing::info!("{name}: moved {} from {before} to {current}", list(&moved));
+            }
+
+            for note in &carried.notes {
+                tracing::warn!("{name}: {note}");
+            }
+
+            for path in &carried.left {
+                tracing::warn!(
+                    "{name}: {path} was left in {before}, since there is another one in {current}; they are {} and {}",
+                    self.dirs.package(name, before).join(path).display(),
+                    dir.join(path).display()
+                );
+            }
+
+            let fs = self.fs.clone();
+
+            for e in run_blocking(move || Ok(carried.finish(&*fs))).await? {
+                tracing::warn!("{name}: {e:#}");
+            }
+        }
+
+        Ok(())
+    }
+
+    /// List everything that is not the way it was unpacked.
+    pub async fn differing(&self, packages: Vec<Package>) -> Result<Vec<Differing>> {
+        let mut out = Vec::new();
+
+        for package in packages {
+            let rules = self.db.rules(&package.name).await?;
+            let task = self
+                .ui
+                .task("Checking", format!("{} {}", package.name, package.version));
+            let (_, differences) = self.compare(&package, rules, &task).await?;
+
+            out.extend(differences.into_iter().map(|difference| Differing {
+                package: package.name.clone(),
+                version: package.version.clone(),
+                difference,
+            }));
+        }
+
+        Ok(out)
+    }
+
+    /// What has been decided about what there is in a version, and what has not
+    /// been. This goes by when files were last changed.
+    pub async fn grouped(&self, package: &Package) -> Result<[Vec<Group>; 3]> {
+        let rules = self.db.rules(&package.name).await?;
+        let (files, found) = self.differences(package, rules, false, None).await?;
+        Ok(grouped(&found, &files))
     }
 
     async fn prepare(
@@ -1732,8 +2183,9 @@ impl App {
     /// touching what was unpacked.
     async fn expose_again(&self, package: NewPackage, exposure: &Exposure) -> Result<()> {
         let name = package.name.clone();
-        let dir = self.dirs.package(&name, &package.version);
-        self.check_there(&name, &package.version).await?;
+        let version = package.version.clone();
+        let dir = self.dirs.package(&name, &version);
+        self.check_there(&name, &version).await?;
 
         let Exposure { links, names, .. } = exposure;
 
@@ -1743,6 +2195,9 @@ impl App {
         self.check(&name, &ready, false).await?;
 
         let exposed_before = self.placed(&name).await?;
+        let carried = self
+            .carry_to_installed(&name, &version, &package.keep)
+            .await?;
 
         let result = async {
             let placed = self
@@ -1752,14 +2207,21 @@ impl App {
         }
         .await;
 
-        if result.is_err()
-            && let Err(e) = self.restore(&name, &exposed_before, &ready).await
-        {
-            tracing::warn!("could not restore what was exposed before: {e:#}");
+        if let Err(e) = result {
+            if let Err(e) = self.restore(&name, &exposed_before, &ready).await {
+                tracing::warn!("could not restore what was exposed before: {e:#}");
+            }
+
+            self.uncarry(carried).await;
+            return Err(e);
         }
 
-        result?;
         self.clean_icons(&name).await;
+
+        if let Some((leaving, carried)) = carried {
+            self.left(leaving, carried, &version).await;
+        }
+
         Ok(())
     }
 
@@ -1890,6 +2352,9 @@ impl App {
         self.check(&package.name, &ready, force).await?;
 
         let before = self.placed(&package.name).await?;
+        let carried = self
+            .carry_to_installed(&package.name, &package.version, &[])
+            .await?;
 
         let result = async {
             let placed = self
@@ -1900,10 +2365,14 @@ impl App {
         }
         .await;
 
-        if result.is_err()
-            && let Err(e) = self.restore(&package.name, &before, &ready).await
-        {
-            tracing::warn!("could not restore what was exposed before: {e:#}");
+        if result.is_err() {
+            if let Err(e) = self.restore(&package.name, &before, &ready).await {
+                tracing::warn!("could not restore what was exposed before: {e:#}");
+            }
+
+            self.uncarry(carried).await;
+        } else if let Some((leaving, carried)) = carried {
+            self.left(leaving, carried, &package.version).await;
         }
 
         result
@@ -1913,7 +2382,7 @@ impl App {
     /// about any one of them.
     async fn project(&self, spec: &str) -> Result<Vec<Package>> {
         if let (name, Some(_)) = parse_spec(spec)? {
-            bail!("entrypoints belong to every version of {name}, so leave out which one it is");
+            bail!("this is about every version of {name}, so leave out which one it is");
         }
 
         self.find(spec).await
@@ -2634,26 +3103,7 @@ impl App {
         let dir = self.dirs.package(name, version);
 
         if !force {
-            let changes = self.compare(package, &task).await?;
-
-            let precious = changes
-                .iter()
-                .filter(|(_, change)| *change != Change::Missing)
-                .map(|(path, change)| format!("\n  {path} ({})", change.as_str()))
-                .collect::<Vec<_>>();
-
-            if !precious.is_empty() {
-                let more = precious.len().saturating_sub(10);
-                let mut list = precious.into_iter().take(10).collect::<String>();
-
-                if more > 0 {
-                    list.push_str(&format!("\n  … and {more} more"));
-                }
-
-                bail!(
-                    "{name} {version} has changed since it was installed, use --force to remove it anyway:{list}"
-                );
-            }
+            self.check_removable(package, &task).await?;
         }
 
         task.phase("Removing");
@@ -2700,6 +3150,103 @@ impl App {
         let prefix = prefix.unwrap_or_default();
         task.done(format!("Removed {name} {version}{prefix}"));
         Ok(size)
+    }
+
+    /// Make sure that there is nothing in a version that would be lost with it.
+    async fn check_removable(&self, package: &Package, task: &Task) -> Result<()> {
+        let Package { name, version, .. } = package;
+
+        let rules = self.db.rules(name).await?;
+        let (files, differences) = self.compare(package, rules, task).await?;
+        let versions = self.db.versions(name).await?;
+        let active = versions.iter().find(|p| p.active && p.version != *version);
+
+        // Something which was moved along without getting to remove it from here
+        // is not the only one.
+        let elsewhere = active.map(|active| self.dirs.package(name, &active.version));
+        let (fs, dir) = (self.fs.clone(), self.dirs.package(name, version));
+
+        let precious = run_blocking(move || {
+            let is_copy = |difference: &Difference| {
+                difference.is_kept()
+                    && elsewhere.as_ref().is_some_and(|elsewhere| {
+                        let path = RelativePath::new(&difference.path);
+                        let other = path.to_path(elsewhere);
+                        unpack::is_same(&*fs, &path.to_path(&dir), &other).unwrap_or(false)
+                    })
+            };
+
+            let precious = differences
+                .into_iter()
+                .filter(|difference| difference.is_precious() && !is_copy(difference))
+                .collect::<Vec<_>>();
+
+            Ok(precious)
+        })
+        .await?;
+
+        if precious.is_empty() {
+            return Ok(());
+        }
+
+        let more = precious.len().saturating_sub(10);
+
+        let mut list = precious
+            .iter()
+            .take(10)
+            .map(
+                |Difference {
+                     path,
+                     change,
+                     decision,
+                 }| {
+                    let decision = decision.map(|d| format!(", {}", d.as_str()));
+                    format!(
+                        "\n  {path} ({}{})",
+                        change.as_str(),
+                        decision.unwrap_or_default()
+                    )
+                },
+            )
+            .collect::<String>();
+
+        if more > 0 {
+            list.push_str(&format!("\n  … and {more} more"));
+        }
+
+        let [kept, _, undecided] = grouped(&precious, &files);
+
+        if !undecided.is_empty() {
+            let arguments = kept::arguments(undecided.get(..SHOWN).unwrap_or(&undecided));
+
+            list.push_str(&format!(
+                "\nuse `stuva files keep {name}{arguments}` to keep what was added or changed in the version that is in use, or `stuva files ignore {name}{arguments}` if it does not matter"
+            ));
+        }
+
+        if !kept.is_empty() {
+            let current = active.map(|p| p.version.as_str());
+
+            let other = versions
+                .iter()
+                .filter(|p| p.version != *version)
+                .max_by_key(|p| p.activated);
+
+            list.push_str(&match (current, other) {
+                (Some(current), _) => format!(
+                    "\nwhat is kept is not the same as in {current}, so this is the only copy of it"
+                ),
+                (None, Some(other)) => format!(
+                    "\nthis is the only copy of what is kept, use `stuva use {name}@{}` first to move it there",
+                    other.version
+                ),
+                (None, None) => String::from("\nthis is the only copy of what is kept"),
+            });
+        }
+
+        bail!(
+            "{name} {version} has changed since it was installed, use --force to remove it anyway:{list}"
+        );
     }
 
     /// The prefixes of a project, and whether those of Wine, Proton and its own
@@ -2763,19 +3310,17 @@ impl App {
         }
     }
 
-    async fn compare(&self, package: &Package, task: &Task) -> Result<Vec<(String, Change)>> {
+    /// Find everything that is different in a version.
+    async fn compare(
+        &self,
+        package: &Package,
+        rules: Rules,
+        task: &Task,
+    ) -> Result<(Vec<FileRow>, Vec<Difference>)> {
         let files = self.db.files(package.id).await?;
-        let dir = self.dirs.package(&package.name, &package.version);
-
         let total = files.iter().map(|f| f.size).sum::<i64>();
         task.bytes("Checking", u64::try_from(total).unwrap_or_default());
-
-        let fs = self.fs.clone();
-
-        counted(task, move |progress| {
-            unpack::compare(&*fs, &dir, &files, progress)
-        })
-        .await
+        self.differences(package, rules, true, Some(task)).await
     }
 
     /// Check if anything has changed since it was installed.
@@ -2801,7 +3346,16 @@ impl App {
                 .ui
                 .task("Checking", format!("{} {}", package.name, package.version));
 
-            let changes = app.compare(&package, &task).await?;
+            let rules = app.db.rules(&package.name).await?;
+            let (files, differences) = app.compare(&package, rules, &task).await?;
+            let [kept, ignored, _] = grouped(&differences, &files);
+
+            let changes = differences
+                .into_iter()
+                .filter(|d| !d.is_kept() && d.decision != Some(Decision::Ignore))
+                .map(|d| (d.path, d.change))
+                .collect();
+
             let dir = app.dirs.package(&package.name, &package.version);
 
             let exposed = app.db.exposed(package.id).await?;
@@ -2819,14 +3373,17 @@ impl App {
                 let mut changed = exposed
                     .into_iter()
                     .filter(|placed| !expose::intact(&*fs, &dir, placed))
-                    .map(|placed| placed.path)
+                    .map(|placed| (fate(&*fs, Path::new(&placed.path)), placed.path))
                     .collect::<Vec<_>>();
 
                 // Several entrypoints can have the same one.
                 let icons = entrypoints
                     .icons()
                     .filter(|icon| !assets::intact(&*fs, &dirs, &name, icon))
-                    .map(|icon| path_text(&dirs.icon(&name, icon)))
+                    .map(|icon| {
+                        let path = dirs.icon(&name, icon);
+                        Ok((fate(&*fs, &path), path_text(&path)?))
+                    })
                     .collect::<Result<BTreeSet<_>>>()?;
 
                 changed.extend(icons);
@@ -2837,6 +3394,8 @@ impl App {
             Ok(Verified {
                 package,
                 changes,
+                kept,
+                ignored,
                 links,
             })
         })
@@ -3031,6 +3590,91 @@ impl App {
     }
 }
 
+/// How many files or directories are told about at once.
+const SHOWN: usize = 10;
+
+/// What happened to something which is not as it was made.
+fn fate(fs: &dyn Filesystem, path: &Path) -> &'static str {
+    match optional(fs.metadata(path)) {
+        Ok(None) => "missing",
+        _ => "replaced",
+    }
+}
+
+/// Put back versions which were being replaced when stuva was interrupted, if
+/// there is nothing instead of them. What is kept is in there.
+fn recover(fs: &dyn Filesystem, staging: &Path) -> Result<()> {
+    let entries = |dir: &Path| {
+        let entries =
+            optional(fs.read_dir(dir)).with_context(|| format!("reading {}", dir.display()))?;
+        anyhow::Ok(entries.unwrap_or_default())
+    };
+
+    let Some(packages) = staging.parent() else {
+        return Ok(());
+    };
+
+    for replaced in entries(staging)? {
+        let name = replaced.path.file_name().and_then(|name| name.to_str());
+
+        if replaced.kind != Kind::Dir || !name.is_some_and(|name| name.starts_with(REPLACED)) {
+            continue;
+        }
+
+        for package in entries(&replaced.path)? {
+            for version in entries(&package.path)? {
+                let path = version.path.strip_prefix(&replaced.path)?;
+                let path = packages.join(path);
+
+                if optional(fs.metadata(&path))
+                    .with_context(|| format!("reading {}", path.display()))?
+                    .is_some()
+                {
+                    continue;
+                }
+
+                if let Some(parent) = path.parent() {
+                    fs.create_dir_all(parent)
+                        .with_context(|| format!("creating {}", parent.display()))?;
+                }
+
+                fs.rename(&version.path, &path)
+                    .with_context(|| format!("putting back {}", path.display()))?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Undo having carried something over, which does not lose anything if it
+/// fails.
+fn undo(fs: &dyn Filesystem, carried: Carried) {
+    if let Err(e) = carried.undo(fs) {
+        tracing::warn!("could not undo what was carried over to another version: {e:#}");
+    }
+}
+
+/// Group what is kept, what is ignored and what is undecided.
+fn grouped(differences: &[Difference], files: &[FileRow]) -> [Vec<Group>; 3] {
+    let of = |f: fn(&Difference) -> bool| {
+        let found = differences.iter().filter(|difference| f(difference));
+        kept::group(found.map(|difference| difference.path.as_str()), files)
+    };
+
+    [
+        of(Difference::is_kept),
+        of(|difference| difference.decision == Some(Decision::Ignore)),
+        of(Difference::is_undecided),
+    ]
+}
+
+/// List a few groups on a single line.
+fn list(groups: &[Group]) -> String {
+    let groups = groups.iter().map(Group::describe).collect::<Vec<_>>();
+    summarize(&groups)
+}
+
 /// Where a file in a release is.
 fn locate(asset: &github::Asset) -> Result<Location> {
     let url = Url::parse(&asset.browser_download_url)
@@ -3149,7 +3793,7 @@ where
 fn swap(fs: &dyn Filesystem, new: &Path, to: &Path, aside: &Path) -> Result<bool> {
     let context = || format!("creating {}", to.display());
 
-    if let Some(parent) = to.parent() {
+    for parent in [aside, to].into_iter().filter_map(Path::parent) {
         fs.create_dir_all(parent).with_context(context)?;
     }
 

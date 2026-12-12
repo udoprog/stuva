@@ -7,6 +7,7 @@ use anyhow::Result;
 use crate::app::App;
 use crate::db::{Package, Placed};
 use crate::entry::{Entrypoints, Origin};
+use crate::kept::Group;
 use crate::report::how;
 use crate::strategy::{Area, LinkKind};
 use crate::ui::sanitize;
@@ -96,6 +97,23 @@ pub async fn describe(app: &App, packages: &[Package]) -> Result<String> {
             field(&mut out, "  ", "removed", &removed)?;
         }
 
+        let rules = app.db.rules(name).await?;
+
+        if rules.keeps() {
+            let recipe = rules
+                .recipe
+                .iter()
+                .filter(|rule| !rules.keep.contains(rule));
+            let recipe = recipe.map(|rule| format!("{rule} (by the recipe)"));
+            let keeps = rules.keep.iter().cloned().chain(recipe);
+            let keeps = keeps.collect::<Vec<_>>().join(", ");
+            field(&mut out, "  ", "keeps", &keeps)?;
+        }
+
+        if !rules.ignore.is_empty() {
+            field(&mut out, "  ", "ignores", &rules.ignore.join(", "))?;
+        }
+
         let (prefix, [wine, proton, scripts]) = app.prefix(name).await?;
 
         // These stay for as long as anything is installed, even if it has
@@ -127,6 +145,19 @@ pub async fn describe(app: &App, packages: &[Package]) -> Result<String> {
 
         for (package, exposed) in &versions {
             version(&mut out, app, package, exposed, &entrypoints)?;
+
+            let [kept, ignored, undecided] = app.grouped(package).await?;
+
+            for (what, groups) in [
+                ("kept", kept),
+                ("ignored", ignored),
+                ("undecided", undecided),
+            ] {
+                if !groups.is_empty() {
+                    let groups = groups.iter().map(Group::describe).collect::<Vec<_>>();
+                    field(&mut out, "    ", what, &groups.join(", "))?;
+                }
+            }
         }
     }
 

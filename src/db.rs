@@ -18,6 +18,7 @@ use sqll::{
 use self::config::{Config, Setting};
 use crate::blocking::run_blocking;
 use crate::entry::{Choices, Entrypoint, Entrypoints, Modified};
+use crate::kept::Rules;
 use crate::platform::Platform;
 use crate::recipe::Choice;
 use crate::strategy::{Area, Link, LinkKind};
@@ -91,6 +92,9 @@ pub struct Package {
     pub asset: Option<String>,
     /// Whether its scripts are to use the Wine prefix of the project.
     pub wine_prefix: bool,
+    /// When the last of its files was unpacked, which is not known for what an
+    /// earlier version of stuva has installed.
+    pub unpacked_at: Option<i64>,
 }
 
 /// What has been decided about how to install a project.
@@ -214,7 +218,10 @@ pub struct NewPackage {
     pub advice: String,
     /// Whether its scripts are to use the Wine prefix of the project.
     pub wine_prefix: bool,
+    /// What the recipe keeps of what is added or changed.
+    pub keep: Vec<String>,
     pub files: Vec<FileRow>,
+    pub unpacked_at: Option<i64>,
     /// What was planned to be exposed, regardless of what the user has decided.
     pub links: Vec<Link>,
     pub changes: Changes,
@@ -555,6 +562,7 @@ impl Db {
                     tag: config.get(config::TAG)?,
                     asset: config.get(config::ASSET)?,
                     wine_prefix: config.is(config::WINE_PREFIX)?,
+                    unpacked_at: config.get(config::UNPACKED_AT)?,
                 })
             })
             .collect()
@@ -680,6 +688,32 @@ impl Db {
         Ok(config.get(config::ADVICE)?.unwrap_or_default())
     }
 
+    /// What has been decided about what is added or changed in a project.
+    pub(crate) async fn rules(&self, name: &str) -> Result<Rules> {
+        let config = self.project(name).await?;
+
+        Ok(Rules {
+            keep: config.get(config::KEEP)?.unwrap_or_default(),
+            ignore: config.get(config::IGNORE)?.unwrap_or_default(),
+            recipe: config.get(config::RECIPE_KEEP)?.unwrap_or_default(),
+        })
+    }
+
+    /// Replace what the user has decided about what is added or changed in a
+    /// project.
+    pub(crate) async fn decide(&self, name: String, rules: Rules) -> Result<()> {
+        self.write(move |w| {
+            w.configure_project(
+                &name,
+                [
+                    config::KEEP.list(&rules.keep),
+                    config::IGNORE.list(&rules.ignore),
+                ],
+            )
+        })
+        .await
+    }
+
     /// The name and version of the package which exposes something at `path`.
     pub(crate) async fn owner(&self, path: String) -> Result<Option<(String, String)>> {
         self.read(move |r| r.owner.bind((path,))?.next().transpose())
@@ -707,6 +741,7 @@ impl Db {
                     config::RECIPE.set(recipe.as_ref()),
                     config::STOW.flag(*stow),
                     config::ADVICE.set(Some(&p.advice).filter(|advice| !advice.is_empty())),
+                    config::RECIPE_KEEP.list(&p.keep),
                 ],
             )?;
 
@@ -725,6 +760,7 @@ impl Db {
                 config::TAG.set(p.tag.as_ref()),
                 config::ASSET.set(p.asset.as_ref()),
                 config::WINE_PREFIX.flag(p.wine_prefix),
+                config::UNPACKED_AT.set(p.unpacked_at.as_ref()),
             ] {
                 if let Some(value) = value {
                     w.insert_package_config.execute((id, key, value))?;
@@ -884,6 +920,8 @@ mod tests {
             policy: Policy::default(),
             advice: String::new(),
             wine_prefix: false,
+            keep: Vec::new(),
+            unpacked_at: None,
             files: vec![
                 FileRow {
                     path: String::from("a"),

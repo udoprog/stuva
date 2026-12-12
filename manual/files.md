@@ -1,0 +1,126 @@
+# Files that programs save
+
+Some programs save their settings next to themselves, or have you put things
+like mods there. Every version of a package has [a directory of its
+own](strategies.md), so what is saved in one is not in the next. stuva tells you
+about such files, and you decide what to do with them: they are either kept or
+ignored.
+
+## When there is a new version
+
+Say that a game writes its settings to `game.ini`, has its mods in `mods` and
+logs what it does in `logs`. This is what happens once there is another version
+of it:
+
+```text
+> stuva install ./game-1.3.tar.gz
+warning: game: these were added or changed in 1.2, and are not in 1.3: game.ini, logs/ (1 file), mods/ (2 files)
+· game: use `stuva files keep game game.ini logs mods` to bring them along, or `stuva files ignore game game.ini logs mods` if they do not matter
+✓ Installed game 1.3 (game)
+```
+
+Nothing is lost at this point. The files are where they were, in the previous
+version, and it is not removed until you have decided. You can do that at any
+time, before or after switching to another version:
+
+```text
+> stuva files keep game mods game.ini
+✓ Keeping mods, game.ini in game
+· game: moved game.ini, mods/ (2 files) from 1.2 to 1.3
+warning: game: game.ini is the one that was kept, and the one which came with this version is in game.ini.stuva-default
+
+> stuva files ignore game logs
+✓ Ignoring logs in game
+```
+
+* What is **kept** follows along to whichever version is in use, both when
+  updating and when going back with `stuva use`.
+* What is **ignored** stays where it is, and goes away along with the version
+  that it is in. This is for logs, caches and other things that can be created
+  again.
+
+## Telling what to keep
+
+Paths are relative to the directory of the package. One of a directory is about
+everything in it, including what is not there yet, so `mods` also keeps the mods
+that you add later. They can be patterns, where `*` is anything other than a `/`,
+and don't depend on case:
+
+```sh
+stuva files keep game 'saves/*.dat'
+```
+
+If several are about the same file, the most specific one goes first. This keeps
+everything in `data` except for what is in `data/cache`:
+
+```sh
+stuva files keep game data
+stuva files ignore game data/cache
+```
+
+What you decide is about every version of the package. Use `stuva files forget`
+to take it back, which does not move or remove anything:
+
+```sh
+stuva files forget game logs
+```
+
+## Seeing what there is
+
+`stuva files list` shows every file that is no longer what was in the archive,
+for all packages or those that you name:
+
+```text
+> stuva files list game
+game  1.2  ignored  added     logs/today.log
+game  1.3  kept     modified  game.ini
+game  1.3  kept     added     mods/hats.dat
+game  1.3  kept     added     mods/map.dat
+```
+
+Those which you have not decided on are `undecided`. `stuva info` has a summary
+of the same thing, along with what you have decided.
+
+## When there are two of them
+
+There is only ever one copy of what is kept, as an ordinary file in the version
+that is in use. Nothing is replaced to make room for it:
+
+* If the new version comes with a file by the same name, the one that you kept is
+  used. The other is next to it with `.stuva-default` added to its name, in case
+  there is something new in it. You are told about this if it is not the same as
+  the one that came with the previous version.
+* If there already is another one which has been added or changed in the version
+  that you switch to, it is put next to the one that is kept with `.stuva-other`
+  added to its name.
+* If you decide to keep something after switching, and it has since been changed
+  in the version in use, both stay where they are. You are told which ones they
+  are, and can move the one that you want yourself.
+
+If switching to another version fails, what is kept is still in the one that you
+had.
+
+## When removing
+
+A version with files that you have not decided on is not removed, neither by
+`stuva remove`, `stuva prune` nor once an update is in place. You are told what
+they are and how to keep or ignore them. The same goes for the only copy of
+something that is kept, so removing the last version of a package does not take
+your settings with it:
+
+```text
+> stuva remove game
+error: game 1.3 has changed since it was installed, use --force to remove it anyway:
+  game.ini (modified, kept)
+  mods/hats.dat (added, kept)
+  mods/map.dat (added, kept)
+this is the only copy of what is kept
+```
+
+`--force` removes it along with everything in it. Reinstalling a version with
+`stuva install --force` also goes past what is undecided, but brings along what
+is kept.
+
+Programs for Windows that save things in places like `AppData` do so in [their
+Wine prefix](windows.md#where-they-keep-their-files) instead, which all versions
+share already.

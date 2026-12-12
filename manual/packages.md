@@ -117,10 +117,10 @@ ripgrep
 ```
 
 The platform, whether it is in the menu of applications and any
-[recipe](recipes.md) that you have chosen are about the package as a whole, while
-the rest is told for each version. What you have [named
-yourself](entrypoints.md) is marked as explicit, and what you have changed as
-modified. `<name>@<version>` limits it to one of them. Something which was not
+[recipe](recipes.md) that you have chosen are about the package as a whole, and so
+is [what to keep or ignore](files.md), while the rest is told for each version.
+What you have [named yourself](entrypoints.md) is marked as explicit, and what
+you have changed as modified. `<name>@<version>` limits it to one of them. Something which was not
 installed from GitHub is shown with the URL that it came from, and programs for
 Windows with [where they keep their
 files](windows.md#where-they-keep-their-files).
@@ -150,6 +150,10 @@ If something that you have [named or changed](entrypoints.md) is no longer there
 in a new version, that package is left as it is until you have [agreed to
 it](entrypoints.md#when-one-would-disappear).
 
+If a program has saved something next to itself in the previous version, you are
+told what it is and how to bring it along. See [Files that programs
+save](files.md).
+
 ## Switching between versions
 
 Did the new version not work out? The previous one is kept when something is
@@ -159,6 +163,8 @@ updated, so you can go right back to it:
 > stuva use ripgrep@14.1.0
 · using ripgrep 14.1.0
 ```
+
+Files that you [keep](files.md) follow along in both directions.
 
 ## Old versions
 
@@ -192,8 +198,9 @@ are no longer needed, and what is freed includes those.
 There are two versions left of each package, unless you set
 [`keep_versions`](configuration.md) to something else. The one in use is never
 removed. Neither is one where anything has been modified or added since it was
-installed: `stuva prune` lists what has changed and exits with an error once it
-is done with the rest, unless you use `--force`. An update only warns about it.
+installed, unless you have decided to [ignore it](files.md): `stuva prune` lists
+what has changed and exits with an error once it is done with the rest, unless
+you use `--force`. An update only warns about it.
 
 ## Verifying
 
@@ -208,8 +215,12 @@ ripgrep 14.1.0: changed
 ripgrep 16.0.0: ok
 ```
 
-Files can be `modified`, `missing` or `added`. Something which is no longer
-exposed the way it was is `replaced`. Use `stuva install --force` to restore it.
+Files can be `modified`, `missing` or `added`. What is exposed can be `missing`
+as well if it has been removed, or `replaced` if it is no longer what stuva put
+there. Use `stuva install --force` to restore it.
+
+Files that you have decided to [keep or ignore](files.md) are supposed to be
+different, so they are listed without it being an error.
 
 ## Removing
 
@@ -222,7 +233,9 @@ stuva remove ripgrep@14.1.0
 ```
 
 If anything has been modified or added since it was installed, it is listed and
-the package is left alone unless you use `--force`.
+the package is left alone unless you use `--force`. This does not go for what you
+have decided to ignore, but does for [the only copy of what you
+keep](files.md#when-removing).
 
 Removing the last version of something for Windows also removes [its Wine
 prefix](windows.md#removing-them), including anything that was saved in it.
@@ -244,6 +257,8 @@ and includes what is logged by the libraries which stuva uses.
 
 ## Next
 
+* [Files that programs save](files.md) is about keeping those from one version to
+  the next.
 * [Programs for Windows](windows.md) is about running those through Wine.
 * [Choosing what to run](entrypoints.md) is about naming something in a package
   yourself.

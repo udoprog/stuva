@@ -1,6 +1,6 @@
 use std::fs::{self, File, FileType, TryLockError};
 use std::io;
-use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::{DirEntry, Filesystem, Kind, Lock, Metadata, ReadFile, WriteFile};
@@ -37,6 +37,10 @@ impl Filesystem for RealFs {
             kind: kind(metadata.file_type()),
             size: metadata.len(),
             executable: metadata.permissions().mode() & 0o100 != 0,
+            changed: metadata
+                .ctime()
+                .saturating_mul(1_000_000_000)
+                .saturating_add(metadata.ctime_nsec()),
         })
     }
 

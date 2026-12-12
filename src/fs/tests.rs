@@ -97,6 +97,7 @@ macro_rules! tests {
 
 tests!(
     files,
+    changes,
     directories,
     links,
     renaming,
@@ -135,6 +136,47 @@ fn files(env: Env) {
     file.seek(std::io::SeekFrom::End(-3)).unwrap();
     file.read_to_string(&mut text).unwrap();
     assert_eq!(text, "two");
+}
+
+fn changes(env: Env) {
+    let changed = |path: &str| env.fs.metadata(&env.path(path)).unwrap().changed;
+    let wait = || std::thread::sleep(std::time::Duration::from_millis(50));
+
+    env.write("a", "one");
+    let first = changed("a");
+    assert!(first > 0);
+    wait();
+
+    // Neither reading it, nor doing something to what it is in.
+    env.read("a").unwrap();
+    env.mkdir("dir").unwrap();
+    assert_eq!(changed("a"), first);
+
+    env.fs.remove_file(&env.path("a")).unwrap();
+    env.write("a", "two");
+    let second = changed("a");
+    assert!(second > first);
+    wait();
+
+    let mut file = env.fs.create(&env.path("dir/b"), false).unwrap();
+    let created = changed("dir/b");
+    assert!(created > second);
+    wait();
+    file.write_all(b"b").unwrap();
+    file.flush().unwrap();
+    let written = changed("dir/b");
+    assert!(written > created);
+    wait();
+
+    env.rename("dir", "other").unwrap();
+    assert_eq!(changed("other/b"), written);
+
+    // It is the same file by any name.
+    env.fs
+        .hard_link(&env.path("other/b"), &env.path("c"))
+        .unwrap();
+    assert!(changed("c") > written);
+    assert_eq!(changed("c"), changed("other/b"));
 }
 
 fn directories(env: Env) {

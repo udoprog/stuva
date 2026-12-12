@@ -3,6 +3,7 @@
 
 mod editing;
 mod entrypoints;
+mod files;
 mod fixtures;
 mod icons;
 mod info;
@@ -326,7 +327,7 @@ async fn detects_changes() {
     assert_eq!(
         output.stdout,
         format!(
-            "tool 1.0: changed\n  modified README.md\n  added    doc/new\n  replaced {}\n",
+            "tool 1.0: changed\n  modified README.md\n  added    doc/new\n  missing  {}\n",
             env.path("share/man/man1/tool.1").display()
         )
     );

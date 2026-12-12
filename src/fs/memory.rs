@@ -3,6 +3,7 @@ use std::ffi::OsString;
 use std::io::{self, Cursor, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{DirEntry, Filesystem, Kind, Lock, Metadata, ReadFile, WriteFile};
 
@@ -41,6 +42,16 @@ enum Node {
 struct File {
     data: Vec<u8>,
     executable: bool,
+    changed: i64,
+}
+
+/// The time in nanoseconds since the Unix epoch.
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|time| i64::try_from(time.as_nanos()).ok())
+        .unwrap_or_default()
 }
 
 fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -173,12 +184,17 @@ impl MemoryFs {
         let path = state.resolve(path, true)?;
 
         match state.get(&path) {
-            Some(Node::File(file)) => guard(file).data = data.to_owned(),
+            Some(Node::File(file)) => {
+                let mut file = guard(file);
+                file.data = data.to_owned();
+                file.changed = now();
+            }
             Some(..) => return error(ErrorKind::IsADirectory),
             None => {
                 let file = File {
                     data: data.to_owned(),
                     executable: false,
+                    changed: now(),
                 };
 
                 let node = Node::File(Arc::new(Mutex::new(file)));
@@ -195,7 +211,9 @@ impl MemoryFs {
 
         match state.find(&state.resolve(path.as_ref(), true)?)? {
             Node::File(file) => {
-                guard(file).executable = executable;
+                let mut file = guard(file);
+                file.executable = executable;
+                file.changed = now();
                 Ok(())
             }
             _ => error(ErrorKind::InvalidInput),
@@ -250,11 +268,13 @@ impl Filesystem for MemoryFs {
                 kind: Kind::Dir,
                 size: 0,
                 executable: true,
+                changed: 0,
             },
             Node::Symlink(target) => Metadata {
                 kind: Kind::Symlink,
                 size: target.as_os_str().len() as u64,
                 executable: true,
+                changed: 0,
             },
             Node::File(file) => {
                 let file = guard(file);
@@ -263,6 +283,7 @@ impl Filesystem for MemoryFs {
                     kind: Kind::File,
                     size: file.data.len() as u64,
                     executable: file.executable,
+                    changed: file.changed,
                 }
             }
         })
@@ -347,6 +368,7 @@ impl Filesystem for MemoryFs {
         let file = Arc::new(Mutex::new(File {
             data: Vec::new(),
             executable,
+            changed: now(),
         }));
 
         state.nodes.insert(path, Node::File(file.clone()));
@@ -374,6 +396,12 @@ impl Filesystem for MemoryFs {
         }
 
         let path = state.vacant(path)?;
+
+        // The number of names that it has also is something about a file.
+        if let Node::File(file) = &node {
+            guard(file).changed = now();
+        }
+
         state.nodes.insert(path, node);
         Ok(())
     }
@@ -506,7 +534,9 @@ struct Writer {
 impl Write for Writer {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.fs.change()?;
-        guard(&self.file).data.extend_from_slice(buf);
+        let mut file = guard(&self.file);
+        file.data.extend_from_slice(buf);
+        file.changed = now();
         Ok(buf.len())
     }
 

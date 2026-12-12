@@ -45,6 +45,10 @@ pub struct Metadata {
     pub size: u64,
     /// Whether the owner of a file is allowed to execute it.
     pub executable: bool,
+    /// When anything about a file was last changed, in nanoseconds since the
+    /// Unix epoch. This goes by the clock and not by what programs claim, so it
+    /// can't be set to something else. Means nothing for anything but a file.
+    pub changed: i64,
 }
 
 /// Something in a directory.

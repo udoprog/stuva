@@ -15,6 +15,7 @@ use crate::entry::{Choices, Kind, Wanted};
 use crate::icon::Image;
 use crate::identify;
 use crate::info;
+use crate::kept::Decision;
 use crate::platform::Platform;
 use crate::recipe::Choice;
 use crate::source::Source;
@@ -110,6 +111,17 @@ enum Command {
         #[command(subcommand)]
         command: EntryCommand,
     },
+    /// Decide about files that were added or changed in a package since it was
+    /// installed, such as settings that a program saves next to itself.
+    ///
+    /// Every version of a package has a directory of its own. What you keep is
+    /// moved along to whichever version is in use, and what you ignore is
+    /// removed along with the version that it is in. A version with anything
+    /// else in it is not removed without --force.
+    Files {
+        #[command(subcommand)]
+        command: FilesCommand,
+    },
     /// Remove what is installed.
     ///
     /// Programs for Windows have a Wine prefix, which is removed along with the
@@ -179,6 +191,46 @@ enum Command {
         /// Install the latest release even if it is not newer.
         #[arg(short, long)]
         force: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum FilesCommand {
+    /// Keep files or directories when switching to another version.
+    ///
+    /// Those which are in another version than the one in use are moved to it,
+    /// unless it has another one in place of them.
+    Keep {
+        /// The name of the package.
+        package: String,
+        /// What to keep, relative to the directory of the package. This can also
+        /// be a pattern, where `*` is anything other than a `/`.
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<String>,
+    },
+    /// Do not care about files or directories, like logs and caches.
+    Ignore {
+        /// The name of the package.
+        package: String,
+        /// What to ignore, like for `stuva files keep`.
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<String>,
+    },
+    /// Forget that something is kept or ignored.
+    Forget {
+        /// The name of the package.
+        package: String,
+        /// What to forget about, the way it was decided on.
+        #[arg(required = true, value_name = "PATH")]
+        paths: Vec<String>,
+    },
+    /// List every file that has been added, changed or removed.
+    #[command(visible_alias = "ls")]
+    List {
+        /// What to look at, as <name> for all versions or <name>@<version>. This
+        /// is everything by default.
+        #[arg(value_name = "PACKAGE")]
+        packages: Vec<String>,
     },
 }
 
@@ -576,6 +628,36 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                 Ok(true)
             }
         },
+        Command::Files { command } => {
+            let (package, paths, decision) = match command {
+                FilesCommand::Keep { package, paths } => (package, paths, Some(Decision::Keep)),
+                FilesCommand::Ignore { package, paths } => (package, paths, Some(Decision::Ignore)),
+                FilesCommand::Forget { package, paths } => (package, paths, None),
+                FilesCommand::List { packages } => {
+                    let packages = select(&app, &packages).await?;
+                    let differing = app.differing(packages).await?;
+                    ui.close();
+
+                    let rows = differing.into_iter().map(|d| {
+                        let decision = d.difference.decision;
+                        [
+                            d.package,
+                            d.version,
+                            decision.map_or("undecided", Decision::as_str).to_owned(),
+                            d.difference.change.as_str().to_owned(),
+                            d.difference.path,
+                        ]
+                    });
+
+                    ui.print(&table(rows.collect()));
+                    return Ok(true);
+                }
+            };
+
+            let _lock = app.lock().await?;
+            app.decide(&package, &paths, decision).await?;
+            Ok(true)
+        }
         Command::Remove { packages, force } => {
             let _lock = app.lock().await?;
             let packages = select(&app, &packages).await?;
@@ -650,8 +732,15 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                     out.push_str(&format!("  {:<9}{}\n", change.as_str(), sanitize(path)));
                 }
 
-                for path in &verified.links {
-                    out.push_str(&format!("  {:<9}{}\n", "replaced", sanitize(path)));
+                for (what, path) in &verified.links {
+                    out.push_str(&format!("  {what:<9}{}\n", sanitize(path)));
+                }
+
+                for (what, groups) in [("kept", &verified.kept), ("ignored", &verified.ignored)] {
+                    for group in groups {
+                        let group = group.describe();
+                        out.push_str(&format!("  {what:<9}{}\n", sanitize(&group)));
+                    }
                 }
 
                 ok &= clean;

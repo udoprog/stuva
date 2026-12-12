@@ -42,6 +42,13 @@ pub const ADVICE: ConfigKey<String> = key("advice");
 /// Whether a project is only unpacked.
 pub const STOW: ConfigKey<bool> = key("stow");
 
+/// What the user keeps of what was added or changed in a project.
+pub const KEEP: ConfigKey<Vec<String>> = key("keep");
+/// What the user does not care about out of that.
+pub const IGNORE: ConfigKey<Vec<String>> = key("ignore");
+/// What the recipe that was used last for a project keeps.
+pub const RECIPE_KEEP: ConfigKey<Vec<String>> = key("recipe_keep");
+
 /// The strategy that a version was installed with.
 pub const STRATEGY: ConfigKey<String> = key("strategy");
 /// The repository on GitHub that a version is from.
@@ -52,6 +59,8 @@ pub const TAG: ConfigKey<String> = key("tag");
 pub const ASSET: ConfigKey<String> = key("asset");
 /// Whether its scripts are to use the Wine prefix of the project.
 pub const WINE_PREFIX: ConfigKey<bool> = key("wine_prefix");
+/// When the last of its files was unpacked, in nanoseconds since the Unix epoch.
+pub const UNPACKED_AT: ConfigKey<i64> = key("unpacked_at");
 
 /// How to run an entrypoint.
 pub const KIND: ConfigKey<Kind> = key("kind");
@@ -80,6 +89,29 @@ impl Value for bool {
 
     fn decode(json: &Json) -> Option<Self> {
         json.as_bool()
+    }
+}
+
+impl Value for i64 {
+    fn encode(&self) -> Json {
+        Json::from(*self)
+    }
+
+    fn decode(json: &Json) -> Option<Self> {
+        json.as_i64()
+    }
+}
+
+impl Value for Vec<String> {
+    fn encode(&self) -> Json {
+        Json::from(self.as_slice())
+    }
+
+    fn decode(json: &Json) -> Option<Self> {
+        json.as_array()?
+            .iter()
+            .map(|text| Some(text.as_str()?.to_owned()))
+            .collect()
     }
 }
 
@@ -124,6 +156,13 @@ where
             key: self.text,
             value: value.map(|value| value.encode().to_string()),
         }
+    }
+}
+
+impl ConfigKey<Vec<String>> {
+    /// Something which there is nothing in by default.
+    pub fn list(self, value: &Vec<String>) -> Setting {
+        self.set((!value.is_empty()).then_some(value))
     }
 }
 

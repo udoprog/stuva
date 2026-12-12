@@ -20,16 +20,18 @@ This is all it takes:
 2. [Managing packages](packages.md): everything you do from day to day, such as
    installing, updating, going back to an earlier version and removing.
 
-3. [Programs for Windows](windows.md): installing what is only published for
+3. [Files that programs save](files.md): keeping settings, mods and the like
+   that are next to a program from one version to the next.
+4. [Programs for Windows](windows.md): installing what is only published for
    Windows, and running it through Wine or Proton.
-4. [Choosing what to run](entrypoints.md): naming what to run in a package
+5. [Choosing what to run](entrypoints.md): naming what to run in a package
    yourself, for when stuva can't tell or you want something else.
 
 ## Getting to know it
 
-5. [How archives are installed](strategies.md): where things end up and why,
+6. [How archives are installed](strategies.md): where things end up and why,
    and what happens when stuva does not know how to install something.
-6. [Recipes](recipes.md): telling stuva about a kind of project that it can't
+7. [Recipes](recipes.md): telling stuva about a kind of project that it can't
    work out on its own.
-7. [Configuration](configuration.md): you don't need any, but here is what you
+8. [Configuration](configuration.md): you don't need any, but here is what you
    can change.

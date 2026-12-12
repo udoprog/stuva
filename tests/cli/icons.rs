@@ -314,7 +314,12 @@ async fn gone_or_damaged() {
         }
 
         let output = env.run(&["verify"]).await;
-        let expected = format!("  replaced {}\n", path.display());
+        let what = if damage.is_some() {
+            "replaced"
+        } else {
+            "missing "
+        };
+        let expected = format!("  {what} {}\n", path.display());
         assert!(!output.ok);
         assert_eq!(
             output.stdout.matches(&expected).count(),

@@ -1,0 +1,585 @@
+//! What is added or changed in a package after it has been installed, such as
+//! by programs that save next to themselves.
+
+use std::path::Path;
+
+use stuva::fs::Filesystem;
+
+use crate::fixtures::{Item, program, tar_gz, target};
+use crate::server::Asset;
+use crate::{Env, pairs};
+
+/// What each version comes with, other than the program.
+const COMMON: &[(&str, &str)] = &[("app.ini", "default"), ("data/info", "info")];
+
+impl Env {
+    /// Release a version of something that comes with the given files.
+    fn release_app(&self, version: &str, files: &[(&str, &str)]) {
+        let program = program(version);
+        let mut items = vec![Item::Program("app", program)];
+
+        items.extend(
+            files
+                .iter()
+                .map(|(path, text)| Item::File(path, text.as_bytes())),
+        );
+
+        let name = format!("app-{version}-{}.tar.gz", target());
+        let asset = Asset::new(&name, tar_gz(&items));
+        self.server.release("owner/app", version, vec![asset]);
+    }
+
+    async fn install_app(&self) {
+        self.release_app("1.0", COMMON);
+        self.ok(&["install", "owner/app"]).await;
+        self.release_app("2.0", COMMON);
+    }
+
+    /// Save something like the program in a version would.
+    fn save(&self, path: &str, text: &str) {
+        self.put(self.package("app").join(path), text);
+    }
+
+    fn content(&self, path: &str) -> Option<String> {
+        let path = self.package("app").join(path);
+        self.fs.metadata(&path).ok()?;
+        Some(String::from_utf8(self.read(path)).unwrap())
+    }
+
+    async fn verified(&self) -> String {
+        self.run(&["verify"]).await.stdout
+    }
+}
+
+#[tokio::test]
+async fn kept_along_with_the_version_in_use() {
+    let env = Env::new().await;
+    env.install_app().await;
+
+    let output = env
+        .ok(&["files", "keep", "app", "mods/", "./saves", "*.cfg"])
+        .await;
+    assert!(
+        output
+            .stderr
+            .contains("✓ Keeping mods, saves, *.cfg in app\n"),
+        "{output:#?}"
+    );
+
+    env.save("1.0/mods/a.dll", "a");
+    env.save("1.0/mods/sub/b.dll", "b");
+    env.save("1.0/User.CFG", "1");
+    let expected = "app 1.0: ok\n  kept     User.CFG\n  kept     mods/ (2 files)\n";
+    assert_eq!(env.ok(&["verify"]).await.stdout, expected);
+
+    let output = env.ok(&["update"]).await;
+    let expected = "· app: kept User.CFG, mods/ (2 files) from 1.0\n";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+    assert!(!output.stderr.contains("were added"), "{output:#?}");
+
+    // There only is one of each, so there is nothing left to hold it up.
+    let in_two = "app 1.0: ok\napp 2.0: ok\n  kept     User.CFG\n  kept     mods/ (2 files)\n";
+    assert_eq!(env.ok(&["verify"]).await.stdout, in_two);
+    assert_eq!(env.content("1.0/User.CFG"), None);
+    assert_eq!(env.content("2.0/mods/sub/b.dll").as_deref(), Some("b"));
+
+    // What is done to them follows as well, in either direction.
+    env.save("2.0/User.CFG", "2");
+    env.remove(env.package("app/2.0/mods/a.dll"));
+
+    for args in [
+        &["use", "app@1.0"][..],
+        &["install", "owner/app@2.0"],
+        &["install", "owner/app@1.0", "--entry", "again=app"],
+    ] {
+        let output = env.ok(args).await;
+        assert!(
+            output
+                .stderr
+                .contains("app: kept User.CFG, mods/ (1 file) from")
+        );
+    }
+
+    assert_eq!(env.content("1.0/User.CFG").as_deref(), Some("2"));
+    assert_eq!(env.content("1.0/mods/a.dll"), None);
+    assert_eq!(env.content("1.0/mods/sub/b.dll").as_deref(), Some("b"));
+    assert_eq!(env.content("2.0/User.CFG"), None);
+
+    // Nor do they get lost when the version is replaced.
+    env.ok(&["install", "owner/app@1.0", "--force"]).await;
+    assert_eq!(env.content("1.0/User.CFG").as_deref(), Some("2"));
+
+    env.configure("keep_versions = 1\n");
+    env.ok(&["prune"]).await;
+    assert_eq!(env.versions("app").await, ["1.0"]);
+}
+
+#[tokio::test]
+async fn warned_about_when_left_behind() {
+    let env = Env::new().await;
+    env.install_app().await;
+    env.save("1.0/app.ini", "mine");
+    env.save("1.0/data/my file", "x");
+
+    for i in 0..5 {
+        env.save(&format!("1.0/logs/{i}"), "log");
+    }
+
+    let output = env.ok(&["update"]).await;
+    for expected in [
+        "app: these were added or changed in 1.0, and are not in 2.0: app.ini, data/my file, logs/ (5 files)\n",
+        "app: use `stuva files keep app app.ini 'data/my file' logs` to bring them along, or `stuva files ignore app app.ini 'data/my file' logs` if they do not matter\n",
+    ] {
+        assert!(output.stderr.contains(expected), "{output:#?}");
+    }
+
+    assert!(env.bin().contains(&pairs(&[("app", "app/2.0/app")])[0]));
+    assert_eq!(env.content("1.0/app.ini").as_deref(), Some("mine"));
+
+    // None of it is removed without having been decided about.
+    env.configure("keep_versions = 1\n");
+    let output = env.fails(&["prune"], "app 1.0 has changed").await;
+    for expected in [
+        "app.ini (modified)",
+        "data/my file (added)",
+        "`stuva files keep app app.ini 'data/my file' logs`",
+        "`stuva files ignore app app.ini 'data/my file' logs`",
+    ] {
+        assert!(output.stderr.contains(expected), "{output:#?}");
+    }
+    env.fails(&["remove", "app@1.0"], "app 1.0 has changed")
+        .await;
+
+    // Which is fine to do afterwards.
+    env.ok(&["files", "ignore", "app", "logs"]).await;
+    let output = env
+        .ok(&["files", "keep", "app", "app.ini", "data/my file"])
+        .await;
+    let expected = "app: moved app.ini, data/my file from 1.0 to 2.0";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+    assert_eq!(env.content("2.0/app.ini").as_deref(), Some("mine"));
+    assert_eq!(env.content("2.0/data/my file").as_deref(), Some("x"));
+
+    let expected = "app 1.0: ok\n  ignored  logs/ (5 files)\napp 2.0: ok\n  kept     app.ini\n  kept     data/my file\n";
+    assert_eq!(env.ok(&["verify"]).await.stdout, expected);
+
+    // What is ignored goes away along with the version.
+    env.ok(&["prune"]).await;
+    assert!(!env.exists(env.package("app/1.0")));
+
+    env.save("2.0/logs/1", "log");
+    env.release_app("3.0", COMMON);
+    let output = env.ok(&["update"]).await;
+    assert!(!output.stderr.contains("were added"), "{output:#?}");
+    assert_eq!(env.versions("app").await, ["3.0"]);
+}
+
+#[tokio::test]
+async fn limits_what_is_warned_about() {
+    let env = Env::new().await;
+    env.install_app().await;
+
+    for i in 10..30 {
+        env.save(&format!("1.0/d{i}/file"), "x");
+    }
+
+    let output = env.ok(&["update"]).await;
+    assert!(output.stderr.contains("d19/ (1 file)"), "{output:#?}");
+    assert!(!output.stderr.contains("d20"), "{output:#?}");
+    let expected = " and 10 more, see `stuva files list app`";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+}
+
+#[tokio::test]
+async fn both_are_there_if_there_are_two() {
+    let env = Env::new().await;
+    env.install_app().await;
+    env.save("1.0/notes", "from 1");
+    env.ok(&["update"]).await;
+    env.save("2.0/notes", "from 2");
+
+    // Keeping it once it has been left behind replaces nothing.
+    let output = env.ok(&["files", "keep", "app", "notes"]).await;
+    let expected = "notes was left in 1.0, since there is another one in 2.0";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+    assert_eq!(env.content("1.0/notes").as_deref(), Some("from 1"));
+    assert_eq!(env.content("2.0/notes").as_deref(), Some("from 2"));
+
+    // This still is the only copy of that one.
+    env.fails(
+        &["remove", "app@1.0"],
+        "what is kept is not the same as in 2.0",
+    )
+    .await;
+
+    // What is in use is what stays in use.
+    let output = env.ok(&["use", "app@1.0"]).await;
+    let expected = "another one which was there already is in notes.stuva-other";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+    assert_eq!(env.content("1.0/notes").as_deref(), Some("from 2"));
+    assert_eq!(
+        env.content("1.0/notes.stuva-other").as_deref(),
+        Some("from 1")
+    );
+    assert_eq!(env.content("2.0/notes"), None);
+    assert!(env.verified().await.contains("added    notes.stuva-other"));
+
+    // The same goes for replacing a version that is not in use.
+    env.save("2.0/notes", "late");
+    let output = env.ok(&["install", "owner/app@2.0", "--force"]).await;
+    assert!(output.stderr.contains("which is in notes.stuva-other"));
+    assert_eq!(env.content("2.0/notes").as_deref(), Some("from 2"));
+    assert_eq!(
+        env.content("2.0/notes.stuva-other").as_deref(),
+        Some("late")
+    );
+
+    // If they are the same there is nothing to tell apart.
+    env.ok(&["use", "app@1.0"]).await;
+    env.save("2.0/notes", "from 2");
+    env.save("2.0/notes.stuva-other", "x");
+    env.ok(&["files", "ignore", "app", "*.stuva-other"]).await;
+    env.ok(&["remove", "app@2.0"]).await;
+    assert_eq!(env.content("1.0/notes").as_deref(), Some("from 2"));
+}
+
+#[tokio::test]
+async fn changed_by_both() {
+    let env = Env::new().await;
+    env.install_app().await;
+    env.ok(&["files", "keep", "app", "app.ini"]).await;
+
+    // Nobody has changed it, so it is up to each version.
+    env.release_app("2.0", &[("app.ini", "second")]);
+    env.ok(&["update"]).await;
+    assert_eq!(env.content("1.0/app.ini").as_deref(), Some("default"));
+    assert_eq!(env.content("2.0/app.ini").as_deref(), Some("second"));
+
+    env.save("2.0/app.ini", "mine");
+    env.release_app("3.0", &[("app.ini", "third")]);
+    env.configure("keep_versions = 5\n");
+    let output = env.ok(&["update"]).await;
+    let expected = "app.ini is the one that was kept, and the one which came with this version is in app.ini.stuva-default";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+    assert_eq!(env.content("3.0/app.ini").as_deref(), Some("mine"));
+    let default = env.content("3.0/app.ini.stuva-default");
+    assert_eq!(default.as_deref(), Some("third"));
+
+    let expected = "app 1.0: ok\napp 2.0: ok\napp 3.0: ok\n  kept     app.ini\n";
+    assert_eq!(env.ok(&["verify"]).await.stdout, expected);
+
+    // It gets its name back once there is nothing in place of it.
+    env.ok(&["use", "app@2.0"]).await;
+    assert_eq!(env.content("2.0/app.ini").as_deref(), Some("mine"));
+    assert_eq!(env.content("3.0/app.ini").as_deref(), Some("third"));
+    assert_eq!(env.content("3.0/app.ini.stuva-default"), None);
+
+    // There is nothing to tell if only one of them has changed it.
+    env.release_app("4.0", &[("app.ini", "second")]);
+    let output = env.ok(&["update"]).await;
+    assert!(!output.stderr.contains("stuva-default"), "{output:#?}");
+    assert_eq!(env.content("4.0/app.ini").as_deref(), Some("mine"));
+
+    // Going back to what it was is not something to keep, but it still has to
+    // be in the version that it was moved out of.
+    env.save("4.0/app.ini", "second");
+    env.ok(&["use", "app@2.0"]).await;
+    assert_eq!(env.content("2.0/app.ini").as_deref(), Some("second"));
+    env.save("2.0/app.ini", "edited");
+    assert_eq!(env.content("4.0/app.ini").as_deref(), Some("second"));
+}
+
+#[tokio::test]
+async fn removing_the_only_copy() {
+    let env = Env::new().await;
+    env.install_app().await;
+    env.ok(&["files", "keep", "app", "notes"]).await;
+    env.ok(&["update"]).await;
+    env.save("2.0/notes", "x");
+
+    let output = env
+        .fails(
+            &["remove", "app@2.0"],
+            "this is the only copy of what is kept, use `stuva use app@1.0` first to move it there",
+        )
+        .await;
+    assert!(output.stderr.contains("notes (added, kept)"));
+
+    env.ok(&["use", "app@1.0"]).await;
+    env.ok(&["remove", "app@2.0"]).await;
+
+    env.fails(&["remove", "app"], "this is the only copy of what is kept")
+        .await;
+    assert_eq!(env.content("1.0/notes").as_deref(), Some("x"));
+
+    env.ok(&["remove", "app", "--force"]).await;
+    assert!(!env.exists(env.package("app")));
+
+    // What was decided is forgotten along with the rest of the project.
+    env.ok(&["install", "owner/app"]).await;
+    let output = env.ok(&["info", "app"]).await;
+    assert!(!output.stdout.contains("keeps"), "{output:#?}");
+}
+
+#[tokio::test]
+async fn shows_what_was_decided() {
+    let env = Env::new().await;
+    env.install_app().await;
+    env.save("1.0/a/1", "1");
+    env.save("1.0/b", "2");
+    env.save("1.0/c", "3");
+    env.remove(env.package("app/1.0/data/info"));
+    env.ok(&["files", "keep", "app", "a"]).await;
+    env.ok(&["files", "ignore", "app", "b", "d"]).await;
+
+    let output = env.ok(&["files", "list", "app"]).await;
+    assert_eq!(
+        output.stdout,
+        "app  1.0  kept       added    a/1\napp  1.0  ignored    added    b\napp  1.0  undecided  added    c\napp  1.0  undecided  missing  data/info\n"
+    );
+
+    let output = env.ok(&["info", "app"]).await;
+    for expected in [
+        "  keeps     a\n  ignores   b, d\n",
+        "    kept      a/ (1 file)\n    ignored   b\n    undecided c\n",
+    ] {
+        assert!(output.stdout.contains(expected), "{output:#?}");
+    }
+
+    let expected = "app 1.0: changed\n  added    c\n  missing  data/info\n  kept     a/ (1 file)\n  ignored  b\n";
+    assert_eq!(env.verified().await, expected);
+
+    // The last thing that was said is what counts.
+    env.ok(&["files", "keep", "app", "b"]).await;
+    env.ok(&["files", "forget", "app", "a", "d"]).await;
+    let output = env.ok(&["info", "app"]).await;
+    assert!(output.stdout.contains("  keeps     b\n"), "{output:#?}");
+    assert!(!output.stdout.contains("ignores"), "{output:#?}");
+
+    env.fails(&["files", "forget", "app", "a"], "neither kept nor ignored")
+        .await;
+
+    for path in ["../x", "/x", ".", ""] {
+        env.fails(&["files", "keep", "app", path], "inside of app")
+            .await;
+    }
+
+    env.fails(&["files", "keep", "app@1.0", "a"], "every version of app")
+        .await;
+    env.fails(&["files", "keep", "other", "a"], "other is not installed")
+        .await;
+}
+
+#[tokio::test]
+async fn links_are_kept_as_they_are() {
+    let env = Env::new().await;
+    env.install_app().await;
+    env.ok(&["files", "keep", "app", "mods", "gone"]).await;
+    env.put(env.path("elsewhere/a"), "a");
+
+    let link = |path: &str, target: &str| {
+        let path = env.package("app/1.0").join(path);
+        env.fs.symlink(Path::new(target), &path).unwrap();
+    };
+    link("mods", "/root/elsewhere");
+    link("gone", "nothing");
+
+    env.ok(&["update"]).await;
+    assert_eq!(env.content("2.0/mods/a").as_deref(), Some("a"));
+    let target = env.fs.read_link(&env.package("app/2.0/gone")).unwrap();
+    assert_eq!(target, Path::new("nothing"));
+    assert!(env.fs.read_link(&env.package("app/1.0/mods")).is_err());
+    assert_eq!(env.read(env.path("elsewhere/a")), b"a");
+}
+
+#[tokio::test]
+async fn what_is_in_the_way_changes_nothing() {
+    let env = Env::new().await;
+    env.install_app().await;
+    env.ok(&["files", "keep", "app", "mods", "file"]).await;
+    env.save("1.0/mods/a", "a");
+
+    // A file where there has to be a directory.
+    env.release_app("2.0", &[("mods", "not a directory")]);
+    env.fails(&["update"], "is not a directory").await;
+    assert_eq!(env.versions("app").await, ["1.0"]);
+    assert_eq!(env.content("1.0/mods/a").as_deref(), Some("a"));
+
+    // And the other way around.
+    env.remove(env.package("app/1.0/mods/a"));
+    env.save("1.0/file", "a");
+    env.release_app("2.0", &[("file/a", "a")]);
+    env.fails(&["update"], "there is a directory at").await;
+    assert_eq!(env.content("1.0/file").as_deref(), Some("a"));
+    assert!(!env.exists(env.package("app/2.0")));
+}
+
+/// Everything that the user has, and that has to be there no matter what.
+const PRECIOUS: &[(&str, &str)] = &[
+    ("app.ini", "mine"),
+    ("mods/a", "a"),
+    ("mods/b", "b"),
+    ("notes", "undecided"),
+];
+
+/// Fail every change that is made by a command, one at a time along with
+/// however many come after it. What the user has must always be there, and
+/// what is kept has to be in the version that is in use.
+async fn failing(args: &[&str], times: usize) {
+    let mut failed = 0;
+
+    for after in 0.. {
+        let env = Env::new().await;
+        env.configure("keep_versions = 5\n");
+        env.release_app("1.0", COMMON);
+        env.ok(&["install", "owner/app"]).await;
+        env.release_app("2.0", &[("app.ini", "other")]);
+        env.ok(&["update"]).await;
+
+        if args != ["use", "app@2.0"] && args[0] != "install" {
+            env.ok(&["remove", "app@2.0"]).await;
+        }
+
+        env.ok(&["install", "owner/app@1.0", "--force"]).await;
+
+        for (path, text) in PRECIOUS {
+            env.save(&format!("1.0/{path}"), text);
+        }
+
+        if args[0] == "files" {
+            env.ok(&["update"]).await;
+        } else {
+            env.ok(&["files", "keep", "app", "app.ini", "mods"]).await;
+        }
+
+        env.fs.fail(after, times);
+        let output = env.run(args).await;
+        env.fs.fail(0, 0);
+
+        // Cleans up after it like any other command would.
+        env.ok(&["inspect", "owner/app@1.0"]).await;
+
+        let installed = env.ok(&["list"]).await.stdout;
+        let active = installed
+            .lines()
+            .find_map(|line| line.strip_prefix("*  app  "))
+            .unwrap()
+            .split(' ')
+            .next()
+            .unwrap()
+            .to_owned();
+
+        for (path, text) in PRECIOUS {
+            let there =
+                |version| env.content(&format!("{version}/{path}")).as_deref() == Some(*text);
+            assert!(there("1.0") || there("2.0"), "{after} {path}: {output:#?}");
+
+            // It is where the program in use looks for it.
+            if args[0] != "files" && *path != "notes" {
+                assert!(there(&active), "{after} {path} {active}: {output:#?}");
+            }
+        }
+
+        if output.ok {
+            for version in ["1.0", "2.0"] {
+                let extra = env.fs.list(env.package(&format!("app/{version}")));
+                let extra = extra.iter().any(|p| p.ends_with("app.ini.stuva-other"));
+                assert!(!extra, "{after}: {output:#?}");
+            }
+        } else {
+            failed += 1;
+
+            // What failed is undone, if that is possible.
+            if times == 1 && args[0] != "files" {
+                assert_eq!(active, "1.0", "{after}: {output:#?}");
+                let mods = env.content("2.0/mods/a");
+                assert_eq!(mods, None, "{after}: {output:#?}");
+                let default = env.content("2.0/app.ini");
+                assert!(default.is_none_or(|text| text == "other"), "{after}");
+            }
+
+            // It also works once there is nothing wrong.
+            env.ok(args).await;
+        }
+
+        let verified = env.verified().await;
+        assert!(verified.contains("kept     app.ini"), "{after}: {verified}");
+        assert!(verified.contains("kept     mods/ (2 files)"), "{after}");
+
+        if output.ok && after > 60 {
+            break;
+        }
+    }
+
+    assert!(failed > 3, "{failed}");
+}
+
+#[tokio::test]
+async fn failing_to_update_loses_nothing() {
+    failing(&["update"], 1).await;
+    failing(&["update"], usize::MAX).await;
+}
+
+#[tokio::test]
+async fn failing_to_switch_loses_nothing() {
+    failing(&["use", "app@2.0"], 1).await;
+    failing(&["use", "app@2.0"], usize::MAX).await;
+}
+
+#[tokio::test]
+async fn failing_to_install_another_version_loses_nothing() {
+    let args = ["install", "owner/app@2.0", "--entry", "again=app"];
+    failing(&args, 1).await;
+    failing(&args, usize::MAX).await;
+}
+
+#[tokio::test]
+async fn failing_to_bring_along_loses_nothing() {
+    let args = ["files", "keep", "app", "app.ini", "mods"];
+    failing(&args, 1).await;
+    failing(&args, usize::MAX).await;
+}
+
+#[tokio::test]
+async fn failing_to_replace_loses_nothing() {
+    for times in [1, usize::MAX] {
+        for after in 0..60 {
+            let env = Env::new().await;
+            env.install_app().await;
+            env.ok(&["files", "keep", "app", "app.ini", "mods"]).await;
+            env.save("1.0/app.ini", "mine");
+            env.save("1.0/mods/a", "a");
+
+            env.fs.fail(after, times);
+            let output = env.run(&["install", "owner/app@1.0", "--force"]).await;
+            env.fs.fail(0, 0);
+            env.ok(&["inspect", "owner/app@1.0"]).await;
+
+            for (path, text) in [("app.ini", "mine"), ("mods/a", "a")] {
+                let saved = env.content(&format!("1.0/{path}"));
+                assert_eq!(saved.as_deref(), Some(text), "{after}: {output:#?}");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn interrupted_replacements_are_put_back() {
+    let env = Env::new().await;
+    env.install_app().await;
+    env.save("1.0/notes", "x");
+
+    // Killed between moving the old one aside and the new one into place.
+    let aside = env.package(".staging/replaced-0/app");
+    env.fs.create_dir_all(&aside).unwrap();
+    let dir = env.package("app/1.0");
+    env.fs.rename(&dir, &aside.join("1.0")).unwrap();
+
+    env.ok(&["files", "keep", "app", "notes"]).await;
+    assert_eq!(env.content("1.0/notes").as_deref(), Some("x"));
+    assert_eq!(
+        env.ok(&["verify"]).await.stdout,
+        "app 1.0: ok\n  kept     notes\n"
+    );
+    assert!(env.fs.list(env.package(".staging")).is_empty());
+}

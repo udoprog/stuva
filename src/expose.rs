@@ -511,7 +511,7 @@ fn quote_path(path: &Path) -> Result<String> {
         .ok_or_else(|| anyhow!("{} is not valid unicode", path.display()))
 }
 
-fn quote_shell(text: &str) -> String {
+pub fn quote_shell(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
