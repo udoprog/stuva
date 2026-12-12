@@ -1,6 +1,7 @@
 //! What stuva does, behind its command line.
 
 mod current;
+mod wine;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

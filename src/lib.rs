@@ -78,6 +78,7 @@
 //! * **It asks before it compromises.** If a project only has something for Windows,
 //!   stuva offers to install that and run it through Wine, or Proton from Steam. It
 //!   can add it to your menu of applications, and remembers what you decided.
+//!   `stuva wine list` shows every Wine and Proton that you have.
 //! * **It notices changes.** The size and checksum of every file is stored when it
 //!   is installed, so `stuva verify` can tell if anything is no longer what was in
 //!   the archive, and `stuva files info` shows what was stored.
@@ -137,6 +138,7 @@ mod tree;
 mod ui;
 mod unpack;
 mod version;
+mod wine;
 
 pub use crate::cli::Opts;
 pub use crate::db::Db;

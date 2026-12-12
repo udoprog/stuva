@@ -18,7 +18,13 @@ proton | */proton) ;;
     ;;
 esac
 
-data=${XDG_DATA_HOME:-$HOME/.local/share}
+# `stuva wine list` looks for the same in src/wine.rs of stuva, and has to find it
+# in the same order.
+case "${XDG_DATA_HOME:-}" in
+/*) data=$XDG_DATA_HOME ;;
+*) data=$HOME/.local/share ;;
+esac
+
 steam=
 
 for dir in "$HOME/.steam/root" "$data/Steam" "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"; do
@@ -57,7 +63,7 @@ protons() {
 
 case "$wine" in
 */proton) proton=$wine ;;
-*) proton=$(protons | sort -V | tail -n 1 | cut -f 3-) ;;
+*) proton=$(protons | LC_ALL=C sort -V | tail -n 1 | cut -f 3-) ;;
 esac
 
 if [ -z "$proton" ]; then

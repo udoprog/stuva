@@ -13,6 +13,7 @@ use crate::current::How;
 use crate::db::Install;
 use crate::dirs::Dirs;
 use crate::entry::{Choices, Kind, Wanted};
+use crate::expose::quote_shell;
 use crate::icon::Image;
 use crate::identify;
 use crate::info;
@@ -22,6 +23,7 @@ use crate::recipe::Choice;
 use crate::source::Source;
 use crate::system::System;
 use crate::ui::{self, Ui, sanitize};
+use crate::wine::{Origin, VARIABLE, Wines};
 
 /// Install prebuilt release archives into your home directory, and keep track
 /// of them.
@@ -191,6 +193,15 @@ enum Command {
         pre: bool,
         #[command(flatten)]
         missing: MissingArgs,
+    },
+    /// Show what there is to run programs for Windows with, and add to it.
+    ///
+    /// Wine is found in your PATH and Proton in Steam. Programs look for them
+    /// each time that they start, and use the first one unless STUVA_WINE is
+    /// set to the path of another.
+    Wine {
+        #[command(subcommand)]
+        command: WineCommand,
     },
     /// Manage the cache of downloaded archives.
     Cache {
@@ -415,6 +426,29 @@ fn title(text: &str) -> Result<String, &'static str> {
         "" => Err("expected something to call it"),
         text => Ok(text.to_owned()),
     }
+}
+
+#[derive(Subcommand)]
+enum WineCommand {
+    /// List every Wine and Proton, with the one that is used marked by a `*`.
+    #[command(visible_alias = "ls")]
+    List,
+    /// Add a Wine or Proton which is somewhere else than where stuva looks.
+    ///
+    /// This does not change which one is used.
+    Add {
+        /// The `wine` program of a Wine, or the `proton` script of a Proton.
+        path: PathBuf,
+        /// What to call it, instead of something made up from the path.
+        #[arg(long = "as", value_name = "NAME")]
+        name: Option<String>,
+    },
+    /// Forget about a Wine or Proton that you have added. It is not deleted.
+    #[command(visible_alias = "rm")]
+    Remove {
+        /// What it is called.
+        name: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -856,6 +890,43 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             results.extend(errors);
             Ok(finish(ui, results))
         }
+        Command::Wine { command } => match command {
+            WineCommand::List => {
+                let wines = app.wines(env).await?;
+                ui.close();
+
+                let rows = wines.list.iter().map(|wine| {
+                    let state = match wine.origin {
+                        _ if wine.missing => "missing",
+                        Origin::Found => "found",
+                        Origin::Chosen => "chosen",
+                        Origin::Added => "added",
+                    };
+
+                    [
+                        if wine.default { "*" } else { "" }.to_owned(),
+                        wine.name.clone(),
+                        wine.kind.as_str().to_owned(),
+                        state.to_owned(),
+                        wine.path.display().to_string(),
+                    ]
+                });
+
+                ui.print(&table(rows.collect()));
+                tell_default(&wines);
+                Ok(true)
+            }
+            WineCommand::Add { path, name } => {
+                let _lock = app.lock().await?;
+                app.add_wine(env, &path, name).await?;
+                Ok(true)
+            }
+            WineCommand::Remove { name } => {
+                let _lock = app.lock().await?;
+                app.remove_wine(env, &name).await?;
+                Ok(true)
+            }
+        },
         Command::Cache { command } => match command {
             CacheCommand::List => {
                 let archives = app.db.archives().await?;
@@ -881,6 +952,37 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
         },
         // Dealt with above, since it needs none of the rest.
         Command::SelfUpdate { .. } => Ok(true),
+    }
+}
+
+/// Tell what decides which Wine or Proton is used, and how to use another one.
+fn tell_default(wines: &Wines) {
+    let used = wines.list.iter().find(|wine| wine.default);
+
+    match (&wines.variable, used) {
+        (Some(value), None) => tracing::warn!(
+            "{VARIABLE} is set to {}, which was not found, so programs for Windows can't be run",
+            value.display()
+        ),
+        (Some(value), Some(used)) => tracing::info!(
+            "{} is used since {VARIABLE} is set to {}",
+            used.name,
+            value.display()
+        ),
+        (None, _) => {
+            let other = wines.list.iter().find(|w| !w.default && !w.missing);
+
+            if let Some(other) = other {
+                tracing::info!(
+                    "use another one by setting {VARIABLE} to its path, such as {VARIABLE}={}",
+                    quote_shell(&other.path.to_string_lossy())
+                );
+            } else if used.is_none() {
+                tracing::info!(
+                    "there is no Wine in your PATH nor any Proton in Steam, use `stuva wine add` for one which is somewhere else"
+                );
+            }
+        }
     }
 }
 

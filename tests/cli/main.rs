@@ -14,6 +14,7 @@ mod recipes;
 mod server;
 mod stored;
 mod windows;
+mod wine;
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -41,6 +42,9 @@ struct Env {
     db: Db,
     server: Server,
     way: Way,
+    /// Variables to set on top of those for where everything is.
+    vars: Vec<(&'static str, String)>,
+    home: Option<PathBuf>,
 }
 
 /// How the install in use is run from `current`, and how programs save things
@@ -94,6 +98,8 @@ impl Env {
             db: Db::memory().await.unwrap(),
             server: Server::start(),
             way,
+            vars: Vec::new(),
+            home: None,
         };
 
         env.fs.basic(way.basic);
@@ -237,6 +243,11 @@ impl Env {
         env.set("XDG_DATA_HOME", self.path("share"));
         env.set("XDG_CACHE_HOME", self.path("cache"));
         env.set("XDG_CONFIG_HOME", self.path("config"));
+        env.home = self.home.clone();
+
+        for (name, value) in &self.vars {
+            env.set(*name, value);
+        }
 
         let system = System {
             fs: Arc::new(self.fs.clone()),

@@ -106,6 +106,46 @@ desktop, which does not always read that file. With systemd, put it in
 STUVA_WINE=proton
 ```
 
+### Seeing what there is
+
+`stuva wine list` shows every Wine and Proton that is found, in the order that
+they are looked for. The one marked with a `*` is what programs are run with:
+
+```text
+> stuva wine list
+*  wine                        wine    found  /usr/bin/wine
+   proton-experimental-2b7eec  proton  found  /home/you/.steam/root/steamapps/common/Proton - Experimental/proton
+   proton-experimental-12e926  proton  found  /mnt/games/SteamLibrary/steamapps/common/Proton - Experimental/proton
+   proton-ge-latest            proton  found  /home/you/.steam/root/compatibilitytools.d/Proton-GE Latest/proton
+   proton-hotfix               proton  found  /mnt/games/SteamLibrary/steamapps/common/Proton Hotfix/proton
+· use another one by setting STUVA_WINE to its path, such as STUVA_WINE='/home/you/.steam/root/steamapps/common/Proton - Experimental/proton'
+```
+
+After the `*` is what it is called, whether it is a Wine or a Proton, how stuva
+knows of it, and its path. Those that are called the same, like the ones in two
+Steam libraries above, have something added to their names that tells them apart.
+It comes from where they are, so it stays the same.
+
+If `STUVA_WINE` is set when you run this, the `*` is at what it leads to. That is
+listed as `chosen` if it would not have been found otherwise.
+
+### Adding others
+
+If you have one somewhere else, add the `wine` program or the `proton` script in
+it:
+
+```text
+> stuva wine add ~/wine-11/bin/wine
+✓ Added /home/you/wine-11/bin/wine as wine-11
+· run something with it by setting STUVA_WINE='/home/you/wine-11/bin/wine'
+```
+
+It is named after the directory that it is in, or what you tell with `--as`. From
+then on it is listed as `added`, or as `missing` while there is nothing at its
+path. Adding one does not change what programs are run with.
+
+`stuva wine remove wine-11` forgets about it, and leaves its files alone.
+
 ## Where they keep their files
 
 Wine and Proton keep a directory with a `C:` drive and settings, which is called

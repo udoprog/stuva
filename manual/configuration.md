@@ -67,7 +67,8 @@ stuva cache clear
   private repositories is not supported.
 * `STUVA_WINE` is what to run [programs for
   Windows](windows.md#what-they-are-run-with) with: `wine`, `proton`, or the path
-  of either.
+  of either. [`stuva wine list`](windows.md#seeing-what-there-is) shows those
+  there are.
 * `STUVA_PREFIX` is the Wine prefix to run them with, [instead of their
   own](windows.md#using-another-one).
 * `RUST_LOG` changes what is logged, such as `RUST_LOG=stuva=debug`. This takes

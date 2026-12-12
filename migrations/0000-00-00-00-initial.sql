@@ -128,6 +128,14 @@ CREATE TABLE entrypoint_config (
     PRIMARY KEY (entrypoint_id, key)
 ) STRICT, WITHOUT ROWID;
 
+-- What the user has added to run programs for Windows with, other than what is
+-- found. This has nothing to do with any package.
+CREATE TABLE wines (
+    name TEXT PRIMARY KEY,
+    -- Where the `wine` or `proton` is.
+    path TEXT NOT NULL UNIQUE
+) STRICT, WITHOUT ROWID;
+
 -- Archives in the cache, by the URL they were downloaded from.
 CREATE TABLE archives (
     url TEXT PRIMARY KEY,

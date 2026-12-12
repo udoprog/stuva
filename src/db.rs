@@ -258,6 +258,8 @@ struct Read {
     archives: TypedStatement<(), ArchiveRow>,
     #[sql = "SELECT url FROM installs UNION SELECT url FROM (SELECT url FROM history ORDER BY sequence DESC LIMIT ?)"]
     retained: TypedStatement<(i64,), (String,)>,
+    #[sql = "SELECT name, path FROM wines ORDER BY name"]
+    wines: TypedStatement<(), (String, String)>,
 }
 
 #[derive(Statements)]
@@ -351,6 +353,10 @@ struct Write {
     >,
     #[sql = "DELETE FROM archives WHERE url = ?"]
     delete_archive: TypedStatement<(String,), ()>,
+    #[sql = "INSERT INTO wines (name, path) VALUES (?, ?)"]
+    insert_wine: TypedStatement<(String, String), ()>,
+    #[sql = "DELETE FROM wines WHERE name = ?"]
+    delete_wine: TypedStatement<(String,), ()>,
 }
 
 impl Write {
@@ -970,6 +976,24 @@ impl Db {
 
         Ok(rows.into_iter().map(|(url,)| url).collect())
     }
+
+    /// The names and paths of every Wine and Proton that the user has added.
+    pub(crate) async fn wines(&self) -> Result<Vec<(String, String)>> {
+        self.read(|r| r.wines.query()?.collect()).await
+    }
+
+    /// Add a Wine or Proton, where neither the name nor the path is that of
+    /// another one.
+    pub(crate) async fn add_wine(&self, name: String, path: String) -> Result<()> {
+        self.write(move |w| w.insert_wine.execute((name, path)).map(drop))
+            .await
+    }
+
+    /// Forget about a Wine or Proton.
+    pub(crate) async fn delete_wine(&self, name: String) -> Result<()> {
+        self.write(move |w| w.delete_wine.execute((name,)).map(drop))
+            .await
+    }
 }
 
 fn link(area: &str, dest: String, source: String, kind: &str) -> Result<Link> {
@@ -1525,8 +1549,8 @@ mod tests {
         assert_eq!(about(r#"["archive""#), 1);
     }
 
-    /// The last migration is the one which moves the most around, so make sure
-    /// that nothing happens to a database unless it gets to finish.
+    /// This migration is the one which moves the most around, so make sure that
+    /// nothing happens to a database unless it gets to finish.
     #[test]
     fn migrates_everything_or_nothing() {
         let dir = tempfile::tempdir().unwrap();
@@ -1676,6 +1700,38 @@ mod tests {
             .unwrap();
         assert!(db.files(a1).await.unwrap().is_empty());
         assert!(db.exposed(a1).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn wines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+
+        // What 0.0.3 has. Nothing has to be installed for there to be any.
+        drop(earlier(&path, 4));
+        let add = async |name: &str, path: &str| {
+            let db = Db::open(&dir.path().join("test.db")).await.unwrap();
+            db.add_wine(name.to_owned(), path.to_owned()).await
+        };
+
+        add("b", "/b").await.unwrap();
+        add("a", "/c").await.unwrap();
+        assert!(add("a", "/d").await.is_err());
+        assert!(add("d", "/c").await.is_err());
+
+        let db = Db::open(&path).await.unwrap();
+        let pairs = |list: &[(&str, &str)]| {
+            let list = list
+                .iter()
+                .map(|(a, b)| (String::from(*a), String::from(*b)));
+            list.collect::<Vec<_>>()
+        };
+        assert_eq!(
+            db.wines().await.unwrap(),
+            pairs(&[("a", "/c"), ("b", "/b")])
+        );
+        db.delete_wine(String::from("a")).await.unwrap();
+        assert_eq!(db.wines().await.unwrap(), pairs(&[("b", "/b")]));
     }
 
     #[tokio::test]

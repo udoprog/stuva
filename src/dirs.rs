@@ -26,6 +26,9 @@ use crate::fs::Filesystem;
 use crate::strategy::Area;
 use crate::system::Env;
 
+/// Where Steam is in the home directory if it is from Flathub.
+const FLATPAK_STEAM: &str = ".var/app/com.valvesoftware.Steam/.local/share/Steam";
+
 /// The directories in use.
 #[derive(Debug, Clone)]
 pub struct Dirs {
@@ -49,6 +52,11 @@ pub struct Dirs {
     pub archives: PathBuf,
     /// `~/.config/stuva/recipes`, where the user keeps recipes.
     pub recipes: PathBuf,
+    /// Where Steam can be, starting with the one to use if it is in several.
+    /// `src/expose/wine.sh` looks in the same ones.
+    pub steam: Vec<PathBuf>,
+    /// Where packages of distributions put what is for Steam.
+    pub system_steam: PathBuf,
 }
 
 /// Where the programs for Windows of a package keep their files.
@@ -125,6 +133,7 @@ impl Dirs {
         let data = env.base_or("XDG_DATA_HOME", ".local/share")?;
         let cache = env.base_or("XDG_CACHE_HOME", ".cache")?;
         let own = data.join("stuva");
+        let home = env.home().ok();
 
         let bin = match (env.base("XDG_BIN_HOME"), &config.bin_dir) {
             (Some(dir), _) => dir,
@@ -146,6 +155,15 @@ impl Dirs {
             lock: own.join("lock"),
             archives: cache.join("stuva/archives"),
             recipes: env.config_dir()?.join("recipes"),
+            steam: [
+                home.map(|home| home.join(".steam/root")),
+                Some(data.join("Steam")),
+                home.map(|home| home.join(FLATPAK_STEAM)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            system_steam: PathBuf::from("/usr/share/steam"),
             data,
         })
     }

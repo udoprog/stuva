@@ -827,7 +827,11 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{commands, desktop, has_icon, launcher, quote_exec, wrapper};
-    use crate::dirs::Prefix;
+    use crate::config::Config;
+    use crate::dirs::{Dirs, Prefix};
+    use crate::fs::RealFs;
+    use crate::system::Env;
+    use crate::wine::Wines;
 
     /// Write a script which tells how it was run.
     fn fake(path: &Path, text: &str) {
@@ -910,7 +914,8 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             self.run_with(graphical, wine, None)
         }
 
-        fn run_with(&self, graphical: bool, wine: Option<&str>, prefix: Option<&Path>) -> String {
+        /// Something to run the script with, in an environment of its own.
+        fn command(&self, graphical: bool) -> Command {
             let system = self.path("system");
             let script = super::wine("a", Path::new("/o'a b/x.exe"), graphical, &self.prefix())
                 .unwrap()
@@ -929,6 +934,12 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
                 // Those of something else.
                 .env("WINEPREFIX", self.path("other"))
                 .env("STEAM_COMPAT_DATA_PATH", self.path("other"));
+
+            command
+        }
+
+        fn run_with(&self, graphical: bool, wine: Option<&str>, prefix: Option<&Path>) -> String {
+            let mut command = self.command(graphical);
 
             if let Some(prefix) = prefix {
                 command.env("STUVA_PREFIX", prefix);
@@ -1005,6 +1016,147 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
         let other = scripts.path("other/wine");
         fake(&other, "wine 2");
         assert_eq!(run(other.to_str()), "wine 2 /o'a b/x.exe 1 2 3\n");
+    }
+
+    /// What programs find when they start has to be what is listed, and in the
+    /// same order.
+    #[test]
+    fn finds_what_is_listed() {
+        let scripts = Scripts::new();
+        let steam = scripts.path("home/.local/share/Steam");
+        let library = scripts.path("a library");
+        let elsewhere = scripts.path("data/Steam");
+
+        // The same one by another path, which goes first.
+        fs::create_dir_all(scripts.path("home/.steam")).unwrap();
+        symlink(&steam, scripts.path("home/.steam/root")).unwrap();
+
+        for (dir, names) in [
+            (
+                steam.join("steamapps/common"),
+                &[
+                    "Proton 9.0 (Beta)",
+                    "Proton 9.0",
+                    "Proton 10.0",
+                    "Proton - Experimental",
+                    "Proton Hotfix",
+                    "Not Proton",
+                ][..],
+            ),
+            (
+                library.join("steamapps/common"),
+                &["Proton 10.0", "Proton - Experimental"],
+            ),
+            (
+                steam.join("compatibilitytools.d"),
+                &[
+                    "GE-Proton9-27",
+                    "GE-Proton10-4",
+                    "GE-Proton10-34",
+                    "Proton 11.0",
+                    ".hidden",
+                ],
+            ),
+            (library.join("compatibilitytools.d"), &["Other"]),
+            (
+                scripts.path("system/compatibilitytools.d"),
+                &["GE-Proton10-4", "proton-cachyos"],
+            ),
+            (
+                elsewhere.join("steamapps/common"),
+                &["Proton 8.0", "Proton 10.0"],
+            ),
+        ] {
+            for name in names {
+                fake_script(&dir.join(name).join("proton"), "echo \"$0\"\n");
+            }
+        }
+
+        // Neither of these is one.
+        fs::create_dir_all(steam.join("steamapps/common/Proton EasyAntiCheat Runtime")).unwrap();
+        fs::create_dir_all(steam.join("compatibilitytools.d/Proton-x/proton")).unwrap();
+
+        let latest = steam.join("compatibilitytools.d/Latest");
+        symlink("GE-Proton10-34", latest).unwrap();
+
+        let libraries = [&steam, &library, &scripts.path("not mounted")]
+            .map(|path| format!("\t\t\"path\"\t\t\"{}\"\n", path.display()))
+            .concat();
+        fs::write(steam.join("steamapps/libraryfolders.vdf"), libraries).unwrap();
+
+        fake_script(&scripts.path("bin/wine"), "echo \"$0\"\n");
+
+        let check = |vars: &[(&str, &Path)]| {
+            let mut env = Env::default();
+            env.home = Some(scripts.path("home"));
+            env.set("PATH", scripts.path("bin"));
+            let mut command = scripts.command(true);
+
+            for (name, value) in vars {
+                env.set(*name, *value);
+                command.env(name, value);
+            }
+
+            let mut dirs = Dirs::new(&env, &Config::default()).unwrap();
+            dirs.system_steam = scripts.path("system");
+
+            let wines = Wines::find(&RealFs, &env, &dirs, vec![]);
+            let listed = wines.list.into_iter().map(|wine| {
+                assert!(!wine.missing);
+                (wine.path, wine.default)
+            });
+
+            let output = command.output().unwrap();
+            let output = String::from_utf8(output.stdout).unwrap();
+            let used = output.lines().next().map(PathBuf::from);
+            (listed.collect::<Vec<_>>(), used)
+        };
+
+        let data = scripts.path("data");
+        let wine = scripts.path("bin/wine");
+        let proton = library.join("steamapps/common/Proton 10.0/proton");
+
+        let is_used = |vars: &[(&str, &Path)]| {
+            let (listed, used) = check(vars);
+            let default = listed.iter().filter(|(_, default)| *default);
+            let default = default.map(|(path, _)| path.clone()).collect::<Vec<_>>();
+            assert_eq!(default, used.into_iter().collect::<Vec<_>>(), "{vars:?}");
+            default
+        };
+
+        assert_eq!(is_used(&[]), [wine.as_path()]);
+        assert_eq!(is_used(&[("STUVA_WINE", Path::new("wine"))]), [wine]);
+        assert_eq!(is_used(&[("STUVA_WINE", &proton)]), [proton]);
+        let newest = is_used(&[("STUVA_WINE", Path::new("proton"))]);
+        assert!(newest[0].ends_with("Proton 10.0/proton"), "{newest:?}");
+        assert!(is_used(&[("STUVA_WINE", Path::new("/missing/wine"))]).is_empty());
+        assert!(is_used(&[("STUVA_WINE", Path::new("missing"))]).is_empty());
+
+        // Remove what is used until there is nothing left.
+        let uses_all = |vars: &[(&str, &Path)]| {
+            let (expected, _) = check(vars);
+
+            for (n, (path, _)) in expected.iter().enumerate() {
+                let (listed, used) = check(vars);
+                assert_eq!(used.as_ref(), Some(path));
+
+                let left = expected[n..].iter().map(|(path, _)| path);
+                assert!(listed.iter().map(|(path, _)| path).eq(left), "{listed:#?}");
+
+                fs::remove_file(path.canonicalize().unwrap()).unwrap();
+            }
+
+            assert_eq!(check(vars), (vec![], None));
+            expected.len()
+        };
+
+        // Wine, what is in Steam and its other library, and that of the system.
+        assert_eq!(uses_all(&[]), 1 + 5 + 2 + 4 + 1 + 2);
+
+        // Only looked at if there is nothing in the home directory.
+        fs::remove_dir_all(scripts.path("home")).unwrap();
+        assert_eq!(uses_all(&[("XDG_DATA_HOME", Path::new("data"))]), 0);
+        assert_eq!(uses_all(&[("XDG_DATA_HOME", &data)]), 2);
     }
 
     #[test]
