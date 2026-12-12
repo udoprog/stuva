@@ -99,6 +99,7 @@ compile_error!("stuva only supports Linux and macOS");
 
 mod app;
 mod archive;
+mod assets;
 mod blocking;
 mod cache;
 mod cli;

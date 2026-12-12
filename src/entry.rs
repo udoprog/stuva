@@ -92,7 +92,7 @@ impl Choices {
         self.kind = other.kind.or(self.kind);
         self.desktop = other.desktop.or(self.desktop);
         self.title = other.title.or(self.title.take());
-        self.icon = other.icon.or(self.icon.take());
+        self.icon = other.icon.or(self.icon);
     }
 }
 
@@ -447,6 +447,13 @@ impl Target<'_> {
 }
 
 impl Entrypoints {
+    /// The icons that the user has chosen.
+    pub fn icons(&self) -> impl Iterator<Item = &Icon> {
+        let explicit = self.explicit.iter().map(|entry| &entry.choices);
+        let modified = self.modified.iter().map(|entry| &entry.choices);
+        explicit.chain(modified).filter_map(|c| c.icon.as_ref())
+    }
+
     /// Who came up with what is run by `name`.
     pub fn origin(&self, name: &str) -> Origin {
         if self.explicit.iter().any(|entry| entry.name == name) {
@@ -531,7 +538,7 @@ impl Entrypoints {
             }
 
             if let Some(icon) = icon {
-                names.icons.insert(name.to_owned(), icon.clone());
+                names.icons.insert(name.to_owned(), *icon);
             }
         }
 

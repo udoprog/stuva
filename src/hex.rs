@@ -14,14 +14,19 @@ pub fn decode<const N: usize>(hex: &str) -> Option<[u8; N]> {
     Some(out)
 }
 
+pub fn encode(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::decode;
+    use super::{decode, encode};
 
     #[test]
     fn decodes() {
         assert_eq!(decode("000Fff"), Some([0, 15, 255]));
         assert_eq!(decode::<3>("000ff"), None);
         assert_eq!(decode::<1>("+1"), None);
+        assert_eq!(encode(&[0, 15, 255]), "000fff");
     }
 }

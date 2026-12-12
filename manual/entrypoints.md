@@ -158,12 +158,17 @@ What the file is gets determined from what is in it, and not from what it is
 called. It can be at most 2 MiB, and a PNG at most 1024 pixels wide and high. The
 largest image in an `.ico` file is used, and turned into a PNG.
 
-stuva keeps a copy, so you can move or remove the file after that. The copy
-belongs to the package like the rest of what you choose: it is used for every
-version, and is gone once you choose another icon, remove the entrypoint or
-remove the last version of the package. While it is in the menu, the copy is in a
-directory named after the package in `~/.local/share/stuva/assets`, where
-`stuva verify` checks it.
+stuva keeps a copy, so you can move or remove the file after that. The copy is in
+a directory named after the package in `~/.local/share/stuva/assets`, by a name
+that follows from what is in it. It belongs to the package like the rest of what
+you choose: it is used for every version, and is gone once you choose another
+icon, remove or reset the entrypoint, or remove the last version of the package.
+Until then it stays there, even while the program is not in the menu.
+
+There is no other copy, so `stuva verify` tells you if something has happened to
+it. What is in the menu then gets the icon that it would have without it the next
+time that the package is changed or updated. To get yours back, choose it again
+with `--icon`.
 
 The icon in the menu is the first one there is of these:
 

@@ -38,7 +38,7 @@ pub struct Dirs {
     /// files.
     pub prefixes: PathBuf,
     /// `~/.local/share/stuva/assets`, where the icons that the user has chosen
-    /// are copied to.
+    /// are kept.
     pub assets: PathBuf,
     /// `~/.local/share/stuva/stuva.db`.
     pub database: PathBuf,
@@ -154,7 +154,6 @@ impl Dirs {
         match area {
             Area::Bin => &self.bin,
             Area::Data => &self.data,
-            Area::Assets => &self.assets,
         }
     }
 

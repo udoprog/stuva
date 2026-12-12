@@ -1,0 +1,180 @@
+//! What is known about something that no query looks up, joins or orders by, as
+//! JSON by a key in the `*_config` table of what it belongs to.
+//!
+//! What has not been chosen is never written, so a missing key is the default,
+//! and going back to that removes it. A key that is not in here was written by
+//! another version of stuva: it is skipped when reading, and left alone when
+//! writing.
+
+use std::marker::PhantomData;
+
+use anyhow::{Context, Result};
+use serde_json::{Map, Value as Json};
+
+use crate::entry::Kind;
+use crate::icon::Icon;
+use crate::identify;
+use crate::platform::Platform;
+use crate::recipe::Choice;
+
+/// What something is stored by, along with the type that it has.
+pub struct ConfigKey<T> {
+    text: &'static str,
+    value: PhantomData<fn(T) -> T>,
+}
+
+const fn key<T>(text: &'static str) -> ConfigKey<T> {
+    ConfigKey {
+        text,
+        value: PhantomData,
+    }
+}
+
+/// The platform to install a project for, unless it is the one stuva runs on.
+pub const PLATFORM: ConfigKey<Platform> = key("platform");
+/// Whether to add something to the menu of applications. For a project this is
+/// about its graphical programs, and for an entrypoint it goes before that.
+pub const DESKTOP: ConfigKey<bool> = key("desktop");
+/// The recipe to use for a project.
+pub const RECIPE: ConfigKey<Choice> = key("recipe");
+/// What the recipe that was used last for a project had to say.
+pub const ADVICE: ConfigKey<String> = key("advice");
+/// Whether a project is only unpacked.
+pub const STOW: ConfigKey<bool> = key("stow");
+
+/// The strategy that a version was installed with.
+pub const STRATEGY: ConfigKey<String> = key("strategy");
+/// The repository on GitHub that a version is from.
+pub const REPO: ConfigKey<String> = key("repo");
+/// The release that it is from.
+pub const TAG: ConfigKey<String> = key("tag");
+/// The file in that release.
+pub const ASSET: ConfigKey<String> = key("asset");
+/// Whether its scripts are to use the Wine prefix of the project.
+pub const WINE_PREFIX: ConfigKey<bool> = key("wine_prefix");
+
+/// How to run an entrypoint.
+pub const KIND: ConfigKey<Kind> = key("kind");
+/// What an entrypoint is called in the menu.
+pub const TITLE: ConfigKey<String> = key("title");
+/// The icon of an entrypoint in the menu, as the name of a file among the
+/// assets of the project.
+pub const ICON: ConfigKey<Icon> = key("icon");
+/// What an automatic entrypoint is run by instead of its name.
+pub const RENAME: ConfigKey<String> = key("rename");
+/// Whether an automatic entrypoint is not exposed.
+pub const REMOVED: ConfigKey<bool> = key("removed");
+
+/// Something that can be stored.
+pub trait Value: Sized {
+    fn encode(&self) -> Json;
+
+    /// `None` if it is not something that this version knows of.
+    fn decode(json: &Json) -> Option<Self>;
+}
+
+impl Value for bool {
+    fn encode(&self) -> Json {
+        Json::Bool(*self)
+    }
+
+    fn decode(json: &Json) -> Option<Self> {
+        json.as_bool()
+    }
+}
+
+macro_rules! text {
+    ($($ty:ty { $encode:expr, $decode:expr })*) => {
+        $(
+            impl Value for $ty {
+                fn encode(&self) -> Json {
+                    let encode: fn(&Self) -> String = $encode;
+                    Json::String(encode(self))
+                }
+
+                fn decode(json: &Json) -> Option<Self> {
+                    let decode: fn(&str) -> Option<Self> = $decode;
+                    decode(json.as_str()?)
+                }
+            }
+        )*
+    };
+}
+
+text! {
+    String { Self::clone, |text| Some(text.to_owned()) }
+    Platform { Self::to_string, identify::parse_platform }
+    Choice { |choice| choice.as_str().to_owned(), |text| Some(Self::from(text)) }
+    Kind { |kind| kind.as_str().to_owned(), Self::from_text }
+    Icon { Self::to_string, Self::from_text }
+}
+
+/// What a key is to be set to, or `None` to go back to the default.
+pub struct Setting {
+    pub key: &'static str,
+    pub value: Option<String>,
+}
+
+impl<T> ConfigKey<T>
+where
+    T: Value,
+{
+    pub fn set(self, value: Option<&T>) -> Setting {
+        Setting {
+            key: self.text,
+            value: value.map(|value| value.encode().to_string()),
+        }
+    }
+}
+
+impl ConfigKey<bool> {
+    /// Something which is not the case by default.
+    pub fn flag(self, value: bool) -> Setting {
+        self.set(value.then_some(&true))
+    }
+}
+
+/// Everything that is stored about something.
+pub struct Config {
+    /// What it belongs to.
+    owner: String,
+    values: Map<String, Json>,
+}
+
+impl Config {
+    /// Parse a JSON object of everything there is about `owner`.
+    pub fn parse(owner: &str, text: &str) -> Result<Self> {
+        let values = serde_json::from_str(text)
+            .with_context(|| format!("reading what the database has about {owner}"))?;
+
+        Ok(Self {
+            owner: owner.to_owned(),
+            values,
+        })
+    }
+
+    /// Something that can't be read is an error, since using the default instead
+    /// could change what is installed.
+    pub fn get<T>(&self, key: ConfigKey<T>) -> Result<Option<T>>
+    where
+        T: Value,
+    {
+        let Some(json) = self.values.get(key.text) else {
+            return Ok(None);
+        };
+
+        let value = T::decode(json).with_context(|| {
+            format!(
+                "the database has {} with an unknown {} ({json}), was it written by a newer version of stuva?",
+                self.owner, key.text
+            )
+        })?;
+
+        Ok(Some(value))
+    }
+
+    /// Something which is not the case by default.
+    pub fn is(&self, key: ConfigKey<bool>) -> Result<bool> {
+        Ok(self.get(key)?.unwrap_or_default())
+    }
+}

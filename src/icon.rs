@@ -1,16 +1,19 @@
 //! Icons in the menu of applications: those that the user has chosen, and the
 //! one for what has none.
 
+use std::fmt;
 use std::io::{Cursor, Read};
 use std::path::Path;
-use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use ico::{IconDir, IconImage};
 use roxmltree::{Document, ParsingOptions};
 
+use crate::db::Checksum;
 use crate::fs::Filesystem;
+use crate::hex;
 use crate::ui::bytes;
+use crate::unpack::checksum;
 
 /// The icon for what has none, which is also that of the site.
 const HOUSE: &str = include_str!("icon/house.svg");
@@ -26,11 +29,75 @@ const MAX_SIZE: u64 = 2 * 1024 * 1024;
 /// use up memory.
 const MAX_WIDTH: u32 = 1024;
 
-/// An icon that the user has chosen, which is a PNG or an SVG.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Icon(Arc<[u8]>);
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Png,
+    Svg,
+}
+
+impl Format {
+    fn extension(self) -> &'static str {
+        match self {
+            Self::Png => "png",
+            Self::Svg => "svg",
+        }
+    }
+}
+
+/// An icon that the user has chosen. This is the name of the file that stuva
+/// keeps it in, which follows from what is in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Icon {
+    checksum: Checksum,
+    format: Format,
+}
 
 impl Icon {
+    /// The inverse of how it is displayed.
+    pub fn from_text(text: &str) -> Option<Self> {
+        let (name, extension) = text.split_once('.')?;
+
+        let icon = Self {
+            checksum: hex::decode(name)?,
+            format: [Format::Png, Format::Svg]
+                .into_iter()
+                .find(|format| format.extension() == extension)?,
+        };
+
+        (icon.to_string() == text).then_some(icon)
+    }
+
+    /// Whether this is what is in a file.
+    pub fn is(&self, data: &[u8]) -> bool {
+        checksum(data) == self.checksum
+    }
+}
+
+impl fmt::Display for Icon {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{}.{}",
+            hex::encode(&self.checksum),
+            self.format.extension()
+        )
+    }
+}
+
+/// What is in an icon that the user has chosen, which is a PNG or an SVG.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    pub icon: Icon,
+    pub data: Vec<u8>,
+}
+
+impl Image {
+    fn new(format: Format, data: Vec<u8>) -> Self {
+        let checksum = checksum(&data);
+        let icon = Icon { checksum, format };
+        Self { icon, data }
+    }
+
     /// Read an icon from a file, going by what is in it rather than what it is
     /// called.
     pub fn read(fs: &dyn Filesystem, path: &Path) -> Result<Self> {
@@ -50,7 +117,7 @@ impl Icon {
 
         if data.starts_with(PNG) {
             check_png(&data)?;
-            return Ok(Self(data.into()));
+            return Ok(Self::new(Format::Png, data));
         }
 
         if data.starts_with(ICO) {
@@ -58,7 +125,7 @@ impl Icon {
             let image = image.with_context(|| {
                 format!("there is no image in it which is intact and at most {MAX_WIDTH} pixels wide and high")
             })?;
-            return Ok(Self(image.into()));
+            return Ok(Self::new(Format::Png, image));
         }
 
         match std::str::from_utf8(&data) {
@@ -69,26 +136,9 @@ impl Icon {
                     .starts_with('<') =>
             {
                 check_svg(text)?;
-                Ok(Self(data.into()))
+                Ok(Self::new(Format::Svg, data))
             }
             _ => bail!("it is not a PNG, SVG or .ico file"),
-        }
-    }
-
-    /// An icon which was read before.
-    pub fn stored(data: Vec<u8>) -> Self {
-        Self(data.into())
-    }
-
-    pub fn data(&self) -> &[u8] {
-        &self.0
-    }
-
-    pub fn extension(&self) -> &'static str {
-        if self.0.starts_with(PNG) {
-            "png"
-        } else {
-            "svg"
         }
     }
 }
@@ -211,7 +261,7 @@ mod tests {
 
     use ico::{IconDir, IconDirEntry, IconImage, ResourceType};
 
-    use super::{Icon, MAX_SIZE, check_svg, house, png};
+    use super::{Format, Icon, Image, MAX_SIZE, check_svg, house, png};
 
     fn image(size: u32, color: u8) -> IconImage {
         let pixels = [color, 0, 0, 255].repeat((size * size) as usize);
@@ -232,15 +282,33 @@ mod tests {
 
     #[track_caller]
     fn fails(data: impl Into<Vec<u8>>, expected: &str) {
-        let error = format!("{:#}", Icon::parse(data.into()).unwrap_err());
+        let error = format!("{:#}", Image::parse(data.into()).unwrap_err());
         assert!(error.contains(expected), "{error}");
+    }
+
+    #[test]
+    fn names() {
+        let name = "000102030405060708090a0b0c0d0eff.svg";
+        assert_eq!(Icon::from_text(name).unwrap().to_string(), name);
+
+        for other in [
+            "",
+            "a.svg",
+            "000102030405060708090a0b0c0d0eff",
+            "000102030405060708090a0b0c0d0eff.ico",
+            "000102030405060708090a0b0c0d0eff.svg.svg",
+            "000102030405060708090A0B0C0D0EFF.svg",
+            "../02030405060708090a0b0c0d0eff.svg",
+        ] {
+            assert_eq!(Icon::from_text(other), None, "{other}");
+        }
     }
 
     #[test]
     fn pngs() {
         let data = png(&image(1024, 1), None).unwrap();
-        let icon = Icon::parse(data.clone()).unwrap();
-        assert_eq!((icon.data(), icon.extension()), (&data[..], "png"));
+        let icon = Image::parse(data.clone()).unwrap();
+        assert_eq!((&icon.data, icon.icon.format), (&data, Format::Png));
 
         fails(png(&image(1025, 1), None).unwrap(), "it is 1025x1025");
         fails(&data[..data.len() / 2], "damaged");
@@ -249,7 +317,7 @@ mod tests {
         // This is what is read, so it does not matter what comes after it.
         let mut large = data;
         large.resize(MAX_SIZE as usize, 0);
-        assert!(Icon::parse(large.clone()).is_ok());
+        assert!(Image::parse(large.clone()).is_ok());
         large.push(0);
         fails(large, "it is larger than 2.0 MiB");
     }
@@ -258,16 +326,16 @@ mod tests {
     fn icos() {
         let images = [image(16, 1), image(48, 2), image(32, 3)];
         let data = ico(&images);
-        let icon = Icon::parse(data.clone()).unwrap();
-        assert_eq!(icon.extension(), "png");
+        let icon = Image::parse(data.clone()).unwrap();
+        assert_eq!(icon.icon.format, Format::Png);
 
-        let read = |icon: &Icon| IconImage::read_png(Cursor::new(icon.data())).unwrap();
+        let read = |icon: &Image| IconImage::read_png(Cursor::new(&icon.data)).unwrap();
         assert_eq!(read(&icon).rgba_data(), image(48, 2).rgba_data());
 
         // The largest one that is all there.
         let largest_last = ico(&[image(16, 1), image(32, 3), image(48, 2)]);
         let cut = &largest_last[..largest_last.len() - 1];
-        assert_eq!(read(&Icon::parse(cut.to_vec()).unwrap()).width(), 32);
+        assert_eq!(read(&Image::parse(cut.to_vec()).unwrap()).width(), 32);
 
         let none = "there is no image in it";
         fails(ico(&[]), none);
@@ -282,7 +350,7 @@ mod tests {
         for at in 0..data.len().min(200) {
             let mut data = data.clone();
             data[at] ^= 0xff;
-            _ = Icon::parse(data);
+            _ = Image::parse(data);
         }
     }
 
@@ -301,8 +369,9 @@ mod tests {
             ),
             String::from(r#"<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:g/></s:svg>"#),
         ] {
-            let icon = Icon::parse(text.clone().into_bytes()).unwrap();
-            assert_eq!((icon.data(), icon.extension()), (text.as_bytes(), "svg"));
+            let icon = Image::parse(text.clone().into_bytes()).unwrap();
+            assert_eq!(icon.data, text.as_bytes());
+            assert_eq!(icon.icon.format, Format::Svg);
         }
 
         for (text, expected) in [
@@ -344,6 +413,6 @@ mod tests {
         let text = String::from_utf8(data.clone()).unwrap();
         assert!(text.starts_with("<svg "), "{text}");
         assert!(text.contains("\na comment\n"), "{text}");
-        assert_eq!(Icon::parse(data).unwrap().extension(), "svg");
+        assert_eq!(Image::parse(data).unwrap().icon.format, Format::Svg);
     }
 }

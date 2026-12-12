@@ -189,6 +189,20 @@ fn version(
             how(link.kind),
             sanitize(link.source.as_str())
         )?;
+
+        // This is not a part of any version, but of what is run by it.
+        if link.area == Area::Bin
+            && let Some((_, choices)) = entrypoints.get(link.dest.as_str(), &[])
+            && let Some(icon) = &choices.icon
+        {
+            writeln!(
+                out,
+                "      {} {} {}",
+                sanitize(&app.dirs.icon(&package.name, icon).to_string_lossy()),
+                how(LinkKind::Icon),
+                sanitize(link.source.as_str())
+            )?;
+        }
     }
 
     Ok(())

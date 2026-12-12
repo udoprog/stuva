@@ -61,9 +61,6 @@ pub enum Area {
     Bin,
     /// Everything else, which is `~/.local/share`.
     Data,
-    /// What the user has chosen for a project, which is in a directory named
-    /// after it in `~/.local/share/stuva/assets`.
-    Assets,
 }
 
 /// How something is exposed.
@@ -108,7 +105,7 @@ macro_rules! text {
     };
 }
 
-text!(Area { Bin = "bin", Data = "data", Assets = "assets" });
+text!(Area { Bin = "bin", Data = "data" });
 text!(LinkKind { Symlink = "symlink", Wrapper = "wrapper", WineWrapper = "wine-wrapper", Wine = "wine", Desktop = "desktop", Launcher = "launcher", Icon = "icon" });
 
 /// Something to expose.

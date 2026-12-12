@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use stuva::fs::Filesystem;
+use xxhash_rust::xxh3::xxh3_128;
 
 use crate::fixtures::{Item, program, tar_gz, target};
 use crate::server::Asset;
@@ -33,13 +34,15 @@ impl Env {
             .release("owner/apps", &format!("v{version}"), vec![asset]);
     }
 
-    fn asset(&self, path: &str) -> PathBuf {
-        self.path("share/stuva/assets").join(path)
+    /// Where an icon that was chosen for something in a project is.
+    fn asset(&self, project: &str, data: &[u8], extension: &str) -> PathBuf {
+        let name = format!("{:032x}.{extension}", xxh3_128(data));
+        self.path("share/stuva/assets").join(project).join(name)
     }
 
     /// Everything that is in the directory of assets.
     fn assets(&self) -> Vec<PathBuf> {
-        self.fs.list(self.asset(""))
+        self.fs.list(self.path("share/stuva/assets"))
     }
 
     /// Make sure that the icon in a desktop entry is at `path`, and return it.
@@ -163,7 +166,7 @@ async fn chosen_ones_belong_to_the_project() {
     );
     env.remove(env.path("pictures/mine.txt"));
 
-    let svg = env.asset("vodka/vodka-launcher.svg");
+    let svg = env.asset("vodka", SVG.as_bytes(), "svg");
     let shows_svg = || {
         assert_eq!(env.shown(DESKTOP, svg.clone()), SVG.as_bytes());
         assert_eq!(env.assets(), std::slice::from_ref(&svg));
@@ -188,35 +191,38 @@ async fn chosen_ones_belong_to_the_project() {
     assert!(output.stdout.contains(DESKTOP), "{output:#?}");
     assert!(!output.stdout.contains(ICON), "{output:#?}");
 
-    // It is there for as long as it is of use, and remembered in between.
+    // It is there even if nothing uses it, since there is no other copy.
+    let only_kept = || {
+        assert_eq!(env.assets(), std::slice::from_ref(&svg));
+        assert_eq!(env.read(&svg), SVG.as_bytes());
+        assert!(!env.exists(env.path(DESKTOP)));
+    };
     env.ok(&[&install[..], &["--no-desktop"]].concat()).await;
-    assert!(env.assets().is_empty());
+    only_kept();
     env.ok(&[&install[..], &["--desktop"]].concat()).await;
     shows_svg();
-    env.ok(&["remove", "vodka@0.8.0"]).await;
-    assert!(env.assets().is_empty());
-    env.ok(&["use", "vodka@0.7.0"]).await;
+    env.ok(&[&install[..], &["--stow"]].concat()).await;
+    only_kept();
+    env.ok(&[&install[..], &["--no-stow"]].concat()).await;
     shows_svg();
-
-    // Changed by somebody else.
-    env.put(&svg, b"other");
-    let output = env.run(&["verify"]).await;
-    let expected = format!("  replaced {}\n", svg.display());
-    assert!(output.stdout.contains(&expected), "{output:#?}");
-    env.ok(&edit(&["--title", "V"])).await;
+    env.ok(&["remove", "vodka@0.8.0"]).await;
+    only_kept();
+    env.ok(&["use", "vodka@0.7.0"]).await;
     shows_svg();
 
     // Replaced by one of another type, which takes the first one along.
     let (_, png) = icon(9);
     env.put(env.path("mine"), &png);
     env.ok(&edit(&["--icon", "mine"])).await;
-    let path = env.asset("vodka/vodka-launcher.png");
+    let path = env.asset("vodka", &png, "png");
     assert_eq!(env.shown(DESKTOP, path.clone()), png);
-    assert_eq!(env.assets(), [path]);
+    assert_eq!(env.assets(), std::slice::from_ref(&path));
 
     // It follows what it is for.
     env.ok(&edit(&["--as", "v"])).await;
-    assert_eq!(env.assets(), [env.asset("vodka/v.png")]);
+    let entry = "share/applications/v.desktop";
+    assert_eq!(env.shown(entry, path.clone()), png);
+    assert_eq!(env.assets(), [path]);
 
     env.ok(&["entry", "edit", "vodka", "v", "--reset"]).await;
     assert_eq!(env.shown(DESKTOP, env.path(ICON)).len(), bundled.len());
@@ -231,7 +237,8 @@ async fn chosen_ones_belong_to_the_project() {
     assert_eq!(env.assets().len(), 1);
     env.ok(&["remove", "vodka"]).await;
     assert!(env.assets().is_empty());
-    assert!(env.fs.metadata(&env.asset("vodka")).is_err());
+    let dir = env.path("share/stuva/assets/vodka");
+    assert!(env.fs.metadata(&dir).is_err());
 
     // Nothing of it is remembered.
     env.ok(&[&install[..], &["--desktop"]].concat()).await;
@@ -246,17 +253,20 @@ async fn chosen_for_what_is_in_the_archive() {
     let before = env.text(ART);
     env.put(env.path("a.svg"), SVG);
 
+    let path = env.asset("apps", SVG.as_bytes(), "svg");
+
     for (name, entry) in [("art", ART), ("app", PLAIN)] {
         env.ok(&["entry", "edit", "apps", name, "--icon", "a.svg"])
             .await;
-        let path = env.asset(&format!("apps/{name}.svg"));
-        assert_eq!(env.shown(entry, path), SVG.as_bytes());
+        assert_eq!(env.shown(entry, path.clone()), SVG.as_bytes());
         env.verifies().await;
     }
 
     assert!(env.fs.list(env.path("share/stuva/icons")).is_empty());
 
+    // Both of them have the same one, so it is there until neither does.
     for name in ["art", "app"] {
+        assert_eq!(env.assets(), std::slice::from_ref(&path));
         env.ok(&["entry", "edit", "apps", name, "--reset"]).await;
     }
 
@@ -264,7 +274,7 @@ async fn chosen_for_what_is_in_the_archive() {
     env.shows_default(PLAIN, "app");
     assert!(env.assets().is_empty());
 
-    // Not used until it is in the menu, which is when the file can be gone.
+    // Not used until it is in the menu, when the original can be gone.
     let args = ["entry", "add", "apps", "bin/tool", "--as", "t"];
     let output = env.ok(&[&args[..], &["--icon", "a.svg"]].concat()).await;
     assert!(
@@ -273,14 +283,82 @@ async fn chosen_for_what_is_in_the_archive() {
             .contains("which is where its icon is used; add it with --desktop"),
         "{output:#?}"
     );
-    assert!(env.assets().is_empty());
+    assert_eq!(env.assets(), std::slice::from_ref(&path));
+    env.verifies().await;
     env.remove(env.path("a.svg"));
     env.ok(&["entry", "edit", "apps", "t", "--desktop"]).await;
-    let path = env.asset("apps/t.svg");
     assert_eq!(
         env.shown("share/applications/t.desktop", path),
         SVG.as_bytes()
     );
+}
+
+/// There is no other copy of an icon, so nothing depends on it being there.
+#[tokio::test]
+async fn gone_or_damaged() {
+    let env = Env::new().await;
+    env.apps("1.0");
+    env.ok(&["install", "owner/apps"]).await;
+    let before = env.text(ART);
+    env.put(env.path("a.svg"), SVG);
+    let path = env.asset("apps", SVG.as_bytes(), "svg");
+
+    let choose = |name| ["entry", "edit", "apps", name, "--icon", "a.svg"];
+    env.ok(&choose("art")).await;
+    env.ok(&choose("app")).await;
+
+    for (i, damage) in [None, Some("other")].into_iter().enumerate() {
+        match damage {
+            Some(text) => env.put(&path, text),
+            None => env.remove(&path),
+        }
+
+        let output = env.run(&["verify"]).await;
+        let expected = format!("  replaced {}\n", path.display());
+        assert!(!output.ok);
+        assert_eq!(
+            output.stdout.matches(&expected).count(),
+            1,
+            "only the version in use has it: {output:#?}"
+        );
+
+        // The one that the desktop entry has, and the default.
+        env.apps(&format!("2.{i}"));
+        let output = env.ok(&["update"]).await;
+
+        for name in ["art", "app"] {
+            let expected = format!(
+                "the icon that was chosen for {name} is gone or has changed, so another one is used; choose it again with `stuva entry edit apps {name} --icon <path>`"
+            );
+            assert!(output.stderr.contains(&expected), "{output:#?}");
+        }
+
+        assert_eq!(env.text(ART), before);
+        env.shows_default(PLAIN, "app");
+
+        // It still is what was chosen, so it only has to be put back.
+        let output = env.ok(&choose("art")).await;
+        assert!(output.stderr.contains("✓ Changed art"), "{output:#?}");
+        env.verifies().await;
+        assert_eq!(env.shown(ART, path.clone()), SVG.as_bytes());
+        assert_eq!(env.shown(PLAIN, path.clone()), SVG.as_bytes());
+    }
+}
+
+/// Only what stuva has put there is removed.
+#[tokio::test]
+async fn leaves_other_files_alone() {
+    let env = Env::new().await;
+    env.apps("1.0");
+    env.ok(&["install", "owner/apps"]).await;
+    env.put(env.path("a.svg"), SVG);
+    env.ok(&["entry", "edit", "apps", "art", "--icon", "a.svg"])
+        .await;
+
+    let other = env.path("share/stuva/assets/apps/mine.svg");
+    env.put(&other, SVG);
+    env.ok(&["remove", "apps"]).await;
+    assert_eq!(env.assets(), [other]);
 }
 
 #[tokio::test]

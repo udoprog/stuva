@@ -15,6 +15,7 @@ use tokio::task::JoinSet;
 use tracing::instrument::WithSubscriber;
 
 use crate::archive::Archive;
+use crate::assets;
 use crate::blocking::run_blocking;
 use crate::cache::{Cache, Cached};
 use crate::config::Config;
@@ -27,6 +28,7 @@ use crate::entry::{
 use crate::expose::{self, Occupant, Ready};
 use crate::fs::{Filesystem, Kind, Lock, optional};
 use crate::github::{self, Github, Pick};
+use crate::icon::{Icon, Image};
 use crate::identify::{self, Evidence, Found, Identity, Tag};
 use crate::platform::{Host, Platform};
 use crate::recipe::{Choice, Fit, Recipe, Recipes, Subject};
@@ -155,6 +157,8 @@ pub struct AddOptions {
     /// What to run it by, rather than the name of the file.
     pub name: Option<String>,
     pub choices: Choices,
+    /// What is in the icon that was chosen.
+    pub image: Option<Image>,
     /// Replace what is in the way.
     pub force: bool,
 }
@@ -169,6 +173,8 @@ pub struct EditOptions {
     /// The file to run.
     pub path: Option<String>,
     pub choices: Choices,
+    /// What is in the icon that was chosen.
+    pub image: Option<Image>,
     /// Replace what is in the way.
     pub force: bool,
 }
@@ -195,7 +201,8 @@ pub struct Update {
 pub struct Verified {
     pub package: Package,
     pub changes: Vec<(String, Change)>,
-    /// What is no longer exposed the way it was.
+    /// What is no longer exposed the way it was, and the icons that the user has
+    /// chosen which are no longer there.
     pub links: Vec<String>,
 }
 
@@ -690,6 +697,8 @@ impl App {
                 return Err(e);
             }
         };
+
+        self.clean_icons(&name).await;
 
         if replaced {
             let fs = self.fs.clone();
@@ -1749,7 +1758,39 @@ impl App {
             tracing::warn!("could not restore what was exposed before: {e:#}");
         }
 
-        result.map(drop)
+        result?;
+        self.clean_icons(&name).await;
+        Ok(())
+    }
+
+    /// Keep an icon that the user has chosen for something in a project.
+    async fn store_icon(&self, project: &str, image: Image) -> Result<()> {
+        let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
+        let project = project.to_owned();
+        run_blocking(move || assets::store(&*fs, &dirs, &project, &image)).await
+    }
+
+    /// Remove the icons of a project which no longer are for anything. Whatever
+    /// that is because of has already been done, so it does not fail if this
+    /// does.
+    async fn clean_icons(&self, project: &str) {
+        let result = async {
+            let entrypoints = self.db.entrypoints(project).await?;
+            let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
+            let project = project.to_owned();
+            run_blocking(move || assets::clean(&*fs, &dirs, &project, &entrypoints)).await
+        };
+
+        if let Err(e) = result.await {
+            tracing::warn!("could not remove icons of {project} that are no longer used: {e:#}");
+        }
+    }
+
+    /// Whether the copy of an icon is as it should be.
+    async fn has_icon(&self, project: &str, icon: Icon) -> Result<bool> {
+        let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
+        let project = project.to_owned();
+        run_blocking(move || Ok(assets::intact(&*fs, &dirs, &project, &icon))).await
     }
 
     /// Make sure that what was unpacked for a package still is there.
@@ -1780,7 +1821,8 @@ impl App {
         let exposure = self.exposure(package, entrypoints).await?;
         let changes = agreed(name, version, &exposure.missing, allow_missing)?;
 
-        self.change(package, &exposure, changes, force).await?;
+        self.change(package, &exposure, changes, None, force)
+            .await?;
         forgotten(name, &exposure.missing);
         Ok(())
     }
@@ -1807,8 +1849,31 @@ impl App {
     }
 
     /// Expose something from a version which is already installed and make it the
-    /// active one, unless it already is.
+    /// active one, unless it already is. If what changes has a new icon, that is
+    /// `image`.
     async fn change(
+        &self,
+        package: &Package,
+        exposure: &Exposure,
+        changes: Changes,
+        image: Option<Image>,
+        force: bool,
+    ) -> Result<()> {
+        let result = async {
+            if let Some(image) = image {
+                self.store_icon(&package.name, image).await?;
+            }
+
+            self.change_exposed(package, exposure, changes, force).await
+        }
+        .await;
+
+        // This is the one from before, or the new one if it did not work out.
+        self.clean_icons(&package.name).await;
+        result
+    }
+
+    async fn change_exposed(
         &self,
         package: &Package,
         exposure: &Exposure,
@@ -1881,9 +1946,11 @@ impl App {
         package: &Package,
         exposure: &Exposure,
         changes: Changes,
+        image: Option<Image>,
         force: bool,
     ) -> Result<()> {
-        self.change(package, exposure, changes, force).await?;
+        self.change(package, exposure, changes, image, force)
+            .await?;
 
         for Missing { name, reason, .. } in &exposure.missing {
             tracing::warn!("{name} is not exposed for now, since {reason}");
@@ -2081,7 +2148,7 @@ impl App {
         };
 
         let exposure = self.exposure(&package, entrypoints).await?;
-        self.change_entrypoints(&package, &exposure, changes, options.force)
+        self.change_entrypoints(&package, &exposure, changes, options.image, options.force)
             .await?;
 
         let state = self
@@ -2143,7 +2210,12 @@ impl App {
                 entry.path = path.unwrap_or(entry.path);
                 entry.choices.apply(options.choices);
 
-                changes.forget.push(name.to_owned());
+                if options.reset {
+                    changes.forget.push(name.to_owned());
+                } else if entry.name != name {
+                    changes.rename = Some((name.to_owned(), entry.name.clone()));
+                }
+
                 changes.add.push(entry.clone());
                 after.explicit.insert(i, entry.clone());
                 (entry.name, entry.choices)
@@ -2160,6 +2232,7 @@ impl App {
 
                 if options.reset {
                     entry = Modified::new(&entry.automatic);
+                    changes.reset.push(entry.automatic.clone());
                 }
 
                 let link = planned
@@ -2179,18 +2252,23 @@ impl App {
 
                 after.modified.retain(|e| e.automatic != entry.automatic);
                 after.removed.remove(&entry.automatic);
-                changes.reset.push(entry.automatic.clone());
+                changes.modify = Some(entry.clone());
 
                 if !entry.is_unchanged() {
                     after.modified.push(entry.clone());
                     after.modified.sort_by(|a, b| a.automatic.cmp(&b.automatic));
-                    changes.modify = Some(entry.clone());
                 }
 
                 (entry.name().to_owned(), entry.choices)
             };
 
-        if after == before {
+        // There is no other copy of an icon, so this is how to get it back.
+        let restores_icon = match &options.image {
+            Some(image) => !self.has_icon(project, image.icon).await?,
+            None => false,
+        };
+
+        if after == before && !restores_icon {
             task.done(format!("{name} in {what} already is like that"));
             return Ok(());
         }
@@ -2218,7 +2296,7 @@ impl App {
             bail!("{target} can't be run, since {}; {hint}", missing.reason);
         }
 
-        self.change_entrypoints(&package, &exposure, changes, options.force)
+        self.change_entrypoints(&package, &exposure, changes, options.image, options.force)
             .await?;
 
         let state = self
@@ -2418,7 +2496,7 @@ impl App {
         }
 
         let exposure = self.exposure(&package, entrypoints).await?;
-        self.change_entrypoints(&package, &exposure, changes, false)
+        self.change_entrypoints(&package, &exposure, changes, None, false)
             .await?;
 
         // What it was used instead of.
@@ -2601,6 +2679,8 @@ impl App {
             .delete_package(name.clone(), version.clone())
             .await?;
 
+        self.clean_icons(name).await;
+
         let fs = self.fs.clone();
 
         run_blocking(move || remove_package(&*fs, &dir)).await?;
@@ -2700,7 +2780,23 @@ impl App {
 
     /// Check if anything has changed since it was installed.
     pub async fn verify(self: &Arc<Self>, packages: Vec<Package>) -> Result<Vec<Result<Verified>>> {
-        self.parallel(packages, |app, package| async move {
+        let mut icons = BTreeMap::<String, i64>::new();
+
+        // These are the same for every version, so only one of them has them.
+        for package in &packages {
+            let id = icons.entry(package.name.clone()).or_insert(package.id);
+
+            if package.active {
+                *id = package.id;
+            }
+        }
+
+        let packages = packages
+            .into_iter()
+            .map(|package| (icons.get(&package.name) == Some(&package.id), package))
+            .collect();
+
+        self.parallel(packages, |app, (has_icons, package)| async move {
             let task = app
                 .ui
                 .task("Checking", format!("{} {}", package.name, package.version));
@@ -2709,14 +2805,32 @@ impl App {
             let dir = app.dirs.package(&package.name, &package.version);
 
             let exposed = app.db.exposed(package.id).await?;
-            let fs = app.fs.clone();
+            let (fs, dirs) = (app.fs.clone(), app.dirs.clone());
+
+            let entrypoints = if has_icons {
+                app.db.entrypoints(&package.name).await?
+            } else {
+                Entrypoints::default()
+            };
+
+            let name = package.name.clone();
 
             let links = run_blocking(move || {
-                Ok(exposed
+                let mut changed = exposed
                     .into_iter()
                     .filter(|placed| !expose::intact(&*fs, &dir, placed))
                     .map(|placed| placed.path)
-                    .collect())
+                    .collect::<Vec<_>>();
+
+                // Several entrypoints can have the same one.
+                let icons = entrypoints
+                    .icons()
+                    .filter(|icon| !assets::intact(&*fs, &dirs, &name, icon))
+                    .map(|icon| path_text(&dirs.icon(&name, icon)))
+                    .collect::<Result<BTreeSet<_>>>()?;
+
+                changed.extend(icons);
+                Ok(changed)
             })
             .await?;
 

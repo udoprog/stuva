@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 use relative_path::{RelativePath, RelativePathBuf};
 
+use crate::assets;
 use crate::db::{Checksum, Placed};
 use crate::dirs::{Dirs, Prefix};
 use crate::entry::Names;
@@ -92,10 +93,14 @@ pub enum Occupant {
 /// Determines the icons of what is in the menu.
 struct Icons<'a> {
     fs: &'a dyn Filesystem,
+    dirs: &'a Dirs,
     name: &'a str,
     /// Where the package is at the moment.
     dir: &'a Path,
     names: &'a Names,
+    /// Where those that the user has chosen are, by what they are for. `None`
+    /// if there is something wrong with one.
+    chosen: HashMap<&'a str, Option<PathBuf>>,
     /// What has been read so far, by what it is bundled with.
     bundled: HashMap<&'a RelativePath, Bundled>,
 }
@@ -124,30 +129,49 @@ impl<'a> Icons<'a> {
         Ok(bundled)
     }
 
-    /// The icon of a program, which is the first one there is out of what the
-    /// user has chosen, what is bundled with it and the default.
-    fn get(&mut self, dirs: &Dirs, program: &'a Link) -> Result<Ready> {
+    /// The icon that the user has chosen for a program. If that is gone there is
+    /// no other copy of it, so it is as if there was none.
+    fn chosen(&mut self, program: &'a Link) -> Option<PathBuf> {
+        let command = program.dest.as_str();
+        let (fs, dirs, name) = (self.fs, self.dirs, self.name);
+        let icon = self.names.icon(command)?;
+
+        self.chosen
+            .entry(command)
+            .or_insert_with(|| {
+                if assets::intact(fs, dirs, name, icon) {
+                    return Some(dirs.icon(name, icon));
+                }
+
+                tracing::warn!(
+                    "the icon that was chosen for {command} is gone or has changed, so another one is used; choose it again with `stuva entry edit {name} {command} --icon <path>`"
+                );
+                None
+            })
+            .clone()
+    }
+
+    /// An icon for a program which the user has not chosen one for, which is
+    /// the one that is bundled with it or else the default.
+    fn generate(&mut self, program: &'a Link) -> Result<Ready> {
         let command = program.dest.as_str();
 
-        let (area, dest, data) = if let Some(icon) = self.names.icon(command) {
-            let dest = format!("{}/{command}.{}", self.name, icon.extension());
-            (Area::Assets, dest, icon.data().to_vec())
-        } else if let Some(icon) = self.bundled(program)?.icon {
-            (Area::Data, format!("stuva/icons/{command}.png"), icon)
+        let (dest, data) = if let Some(icon) = self.bundled(program)?.icon {
+            (format!("stuva/icons/{command}.png"), icon)
         } else {
             let icon = icon::house(&format!("\n{MARKER}{}\n", self.name));
-            (Area::Data, format!("stuva/icons/{command}.svg"), icon)
+            (format!("stuva/icons/{command}.svg"), icon)
         };
 
         let link = Link {
-            area,
+            area: Area::Data,
             dest: RelativePathBuf::from(dest),
             source: program.source.clone(),
             kind: LinkKind::Icon,
         };
 
         Ok(Ready {
-            path: link.dest.to_path(dirs.area(area)),
+            path: link.dest.to_path(&self.dirs.data),
             link,
             content: Content::File {
                 data,
@@ -197,9 +221,11 @@ pub fn prepare(
 
     let mut icons = Icons {
         fs,
+        dirs,
         name,
         dir,
         names,
+        chosen: HashMap::new(),
         bundled: HashMap::new(),
     };
 
@@ -241,18 +267,21 @@ pub fn prepare(
                 let command = commands.first().map(|command| names.exposed(command));
                 let title = command.and_then(|command| names.title(command));
 
+                let run = command.and_then(run_by);
+                let chosen = run.and_then(|run| icons.chosen(run));
+
                 // The one that it has is kept unless the user has chosen
                 // another.
-                let icon = match command.and_then(run_by) {
-                    Some(run) if names.icon(run.dest.as_str()).is_some() || !has_icon(&text) => {
-                        Some(icons.get(dirs, run)?)
-                    }
+                let generated = match run {
+                    Some(run) if chosen.is_none() && !has_icon(&text) => Some(icons.generate(run)?),
                     _ => None,
                 };
 
-                let path = icon.as_ref().map(|icon| icon.path.as_path());
+                let icon = chosen
+                    .as_deref()
+                    .or(generated.as_ref().map(|icon| icon.path.as_path()));
 
-                let Some(text) = desktop(name, &text, &program, title, path)? else {
+                let Some(text) = desktop(name, &text, &program, title, icon)? else {
                     tracing::warn!(
                         "leaving out {}, since it does not run any of the programs in {name}",
                         link.source
@@ -260,7 +289,7 @@ pub fn prepare(
                     continue;
                 };
 
-                used.extend(icon);
+                used.extend(generated);
 
                 Content::File {
                     data: text.into_bytes(),
@@ -275,17 +304,24 @@ pub fn prepare(
                 let command = run.dest.as_str();
                 let bundled = icons.bundled(run)?.title;
                 let title = names.title(command).or(bundled.as_deref());
-                let icon = icons.get(dirs, run)?;
+
+                let icon = match icons.chosen(run) {
+                    Some(path) => path,
+                    None => {
+                        let icon = icons.generate(run)?;
+                        let path = icon.path.clone();
+                        used.push(icon);
+                        path
+                    }
+                };
 
                 let text = launcher(
                     name,
                     title.unwrap_or(command),
                     &run.dest.to_path(&dirs.bin),
-                    &icon.path,
+                    &icon,
                     (run.kind == LinkKind::Wine).then_some(source.as_path()),
                 )?;
-
-                used.push(icon);
 
                 Content::File {
                     data: text.into_bytes(),
@@ -339,8 +375,6 @@ pub fn occupant(fs: &dyn Filesystem, dirs: &Dirs, name: &str, path: &Path) -> Re
             .read_link(path)
             .with_context(context)?
             .starts_with(dirs.packages.join(name)),
-        // These are copied as they are, so there is nothing in them to tell.
-        Kind::File if path.starts_with(dirs.assets.join(name)) => true,
         Kind::File => {
             let mut head = Vec::new();
 
@@ -364,7 +398,22 @@ pub fn occupant(fs: &dyn Filesystem, dirs: &Dirs, name: &str, path: &Path) -> Re
 
 /// Put something in place, replacing whatever is there in one go.
 pub fn place(fs: &dyn Filesystem, ready: &Ready) -> Result<()> {
-    let path = &ready.path;
+    replace(fs, &ready.path, |temporary| match &ready.content {
+        Content::Symlink(target) => fs.symlink(target, temporary),
+        Content::File { data, executable } => fs.write_new(temporary, data, *executable),
+    })
+}
+
+/// Write a file, replacing whatever is there in one go.
+pub fn write(fs: &dyn Filesystem, path: &Path, data: &[u8]) -> Result<()> {
+    replace(fs, path, |temporary| fs.write_new(temporary, data, false))
+}
+
+fn replace(
+    fs: &dyn Filesystem,
+    path: &Path,
+    create: impl FnOnce(&Path) -> io::Result<()>,
+) -> Result<()> {
     let context = || format!("creating {}", path.display());
 
     let parent = path
@@ -378,11 +427,7 @@ pub fn place(fs: &dyn Filesystem, ready: &Ready) -> Result<()> {
 
     optional(fs.remove_file(&temporary)).with_context(context)?;
 
-    let result = match &ready.content {
-        Content::Symlink(target) => fs.symlink(target, &temporary),
-        Content::File { data, executable } => fs.write_new(&temporary, data, *executable),
-    }
-    .and_then(|()| fs.rename(&temporary, path));
+    let result = create(&temporary).and_then(|()| fs.rename(&temporary, path));
 
     if result.is_err() {
         _ = fs.remove_file(&temporary);
@@ -404,13 +449,6 @@ pub fn remove(fs: &dyn Filesystem, dirs: &Dirs, name: &str, path: &Path) -> Resu
                 path.display()
             );
         }
-    }
-
-    // Only succeeds if there is nothing else in it.
-    if path.starts_with(&dirs.assets)
-        && let Some(parent) = path.parent()
-    {
-        _ = fs.remove_dir(parent);
     }
 
     Ok(())

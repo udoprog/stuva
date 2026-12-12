@@ -12,7 +12,7 @@ use crate::config::Config;
 use crate::db::Package;
 use crate::dirs::Dirs;
 use crate::entry::{Choices, Kind, Wanted};
-use crate::icon::Icon;
+use crate::icon::Image;
 use crate::identify;
 use crate::info;
 use crate::platform::Platform;
@@ -294,8 +294,9 @@ struct ChoiceArgs {
 }
 
 impl ChoiceArgs {
-    async fn choices(self, system: &System) -> Result<Choices> {
-        let icon = match self.icon {
+    /// The icon still has to be stored if there is one.
+    async fn choices(self, system: &System) -> Result<(Choices, Option<Image>)> {
+        let image = match self.icon {
             Some(path) => {
                 let path = match &system.env.current_dir {
                     Some(dir) => dir.join(path),
@@ -303,17 +304,19 @@ impl ChoiceArgs {
                 };
 
                 let fs = system.fs.clone();
-                Some(run_blocking(move || Icon::read(&*fs, &path)).await?)
+                Some(run_blocking(move || Image::read(&*fs, &path)).await?)
             }
             None => None,
         };
 
-        Ok(Choices {
+        let choices = Choices {
             kind: self.kind,
             desktop: (self.desktop || self.no_desktop).then_some(self.desktop),
             title: self.title,
-            icon,
-        })
+            icon: image.as_ref().map(|image| image.icon),
+        };
+
+        Ok((choices, image))
     }
 }
 
@@ -500,9 +503,12 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                 choices,
                 force,
             } => {
+                let (choices, image) = choices.choices(system).await?;
+
                 let options = AddOptions {
                     name,
-                    choices: choices.choices(system).await?,
+                    choices,
+                    image,
                     force,
                 };
 
@@ -521,11 +527,14 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                 reset,
                 force,
             } => {
+                let (choices, image) = choices.choices(system).await?;
+
                 let options = EditOptions {
                     reset,
                     name: new_name,
                     path,
-                    choices: choices.choices(system).await?,
+                    choices,
+                    image,
                     force,
                 };
 

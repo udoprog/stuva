@@ -1,5 +1,7 @@
 //! The database, which knows what is installed and what is in the cache.
 
+mod config;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,26 +9,63 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use relative_path::RelativePathBuf;
+use rust_embed::RustEmbed;
 use sqll::{
-    Error, JournalMode, Migrations, OpenOptions, Pool, PoolBuilder, Row, Statements, TypedStatement,
+    Connection, Error, JournalMode, Migrations, OpenOptions, Pool, PoolBuilder, Row, Statements,
+    TypedStatement,
 };
 
+use self::config::{Config, Setting};
 use crate::blocking::run_blocking;
-use crate::entry::{self, Choices, Entrypoint, Entrypoints, Modified};
-use crate::icon::Icon;
-use crate::identify;
+use crate::entry::{Choices, Entrypoint, Entrypoints, Modified};
 use crate::platform::Platform;
 use crate::recipe::Choice;
 use crate::strategy::{Area, Link, LinkKind};
 
-const MIGRATIONS: &[(&str, &str)] = &[
-    ("0001_init", include_str!("db/0001_init.sql")),
-    ("0002_activated", include_str!("db/0002_activated.sql")),
-    ("0003_policies", include_str!("db/0003_policies.sql")),
-    ("0004_entrypoints", include_str!("db/0004_entrypoints.sql")),
-    ("0005_modified", include_str!("db/0005_modified.sql")),
-    ("0006_icons", include_str!("db/0006_icons.sql")),
-];
+/// The schema comes first, followed by the migrations that lead up to it. See
+/// the top of the first one for how to make a change.
+#[derive(RustEmbed)]
+#[folder = "migrations"]
+struct Embedded;
+
+/// The schema of a new database, and what has to be run on one that is not.
+struct Schema {
+    base: String,
+    /// By what they are recorded as, in order.
+    migrations: Vec<(String, String)>,
+}
+
+impl Schema {
+    fn load() -> Result<Self> {
+        let mut names = Embedded::iter().collect::<Vec<_>>();
+        names.sort();
+
+        let mut files = names.into_iter().map(|name| {
+            let context = || format!("reading the migration {name}");
+            let file = Embedded::get(&name).with_context(context)?;
+            let sql = String::from_utf8(file.data.into_owned()).with_context(context)?;
+            let id = name.strip_suffix(".sql").with_context(context)?;
+            anyhow::Ok((id.to_owned(), sql))
+        });
+
+        let (_, base) = files.next().context("there is no schema")??;
+
+        Ok(Self {
+            base,
+            migrations: files.collect::<Result<_>>()?,
+        })
+    }
+
+    fn apply(&self, c: &Connection) -> Result<(), Error> {
+        Migrations::new()
+            .fresh_schema(&self.base)
+            // Tables that others refer to are replaced by some of them.
+            .foreign_keys_off(true)
+            .run(c, self.migrations.iter().map(|(id, sql)| (id, sql)))?;
+
+        Ok(())
+    }
+}
 
 /// How many reads can happen at the same time.
 const READERS: usize = 4;
@@ -37,7 +76,7 @@ pub type Sha256 = [u8; 32];
 pub type Checksum = [u8; 16];
 
 /// A version of a project which is unpacked.
-#[derive(Debug, Clone, Row)]
+#[derive(Debug, Clone)]
 pub struct Package {
     pub id: i64,
     pub name: String,
@@ -69,32 +108,23 @@ pub struct Policy {
 }
 
 #[derive(Debug, Clone, Row)]
-struct PolicyRow {
-    platform: Option<String>,
-    desktop: Option<bool>,
-    recipe: Option<String>,
-    stow: bool,
+struct PackageRow {
+    id: i64,
+    name: String,
+    version: String,
+    active: bool,
+    activated: i64,
+    url: String,
+    sha256: Sha256,
+    config: String,
 }
 
 #[derive(Debug, Clone, Row)]
 struct EntrypointRow {
+    explicit: bool,
     name: String,
-    path: String,
-    kind: Option<String>,
-    desktop: Option<bool>,
-    title: Option<String>,
-    icon: Option<Vec<u8>>,
-}
-
-#[derive(Debug, Clone, Row)]
-struct ModifiedRow {
-    automatic: String,
-    name: Option<String>,
     path: Option<String>,
-    kind: Option<String>,
-    desktop: Option<bool>,
-    title: Option<String>,
-    icon: Option<Vec<u8>>,
+    config: String,
 }
 
 /// Something unpacked from an archive.
@@ -142,12 +172,15 @@ pub struct Placed {
 pub struct Changes {
     /// The names of explicit entrypoints to forget about.
     pub forget: Vec<String>,
+    /// What an explicit entrypoint is called and what to call it instead, which
+    /// comes before anything else that changes about it.
+    pub rename: Option<(String, String)>,
     /// Explicit entrypoints to add, or to replace by their names.
     pub add: Vec<Entrypoint>,
     /// The names of automatic entrypoints to forget what was decided about,
     /// which comes before anything else that is decided about them.
     pub reset: Vec<String>,
-    /// What is different about an automatic entrypoint.
+    /// What is different about an automatic entrypoint, which can be nothing.
     pub modify: Option<Modified>,
     /// The name of an automatic entrypoint to no longer expose.
     pub remove: Option<String>,
@@ -190,24 +223,18 @@ pub struct NewPackage {
 #[derive(Statements)]
 #[sql(read_only)]
 struct Read {
-    #[sql = "SELECT id, name, version, active, activated, url, sha256, repo, tag, asset, wine_prefix FROM packages ORDER BY name, id"]
-    packages: TypedStatement<(), Package>,
+    #[sql = "SELECT p.id, p.name, p.version, p.active, p.activated, p.url, p.sha256, (SELECT json_group_object(c.key, json(c.value)) FROM package_config AS c WHERE c.package_id = p.id) FROM packages AS p ORDER BY p.name, p.id"]
+    packages: TypedStatement<(), PackageRow>,
     #[sql = "SELECT path, size, executable, checksum, target FROM files WHERE package_id = ? ORDER BY path"]
     files: TypedStatement<(i64,), FileRow>,
     #[sql = "SELECT area, dest, source, kind FROM links WHERE package_id = ? ORDER BY area, dest"]
     links: TypedStatement<(i64,), LinkRow>,
     #[sql = "SELECT area, dest, source, kind, path, checksum FROM exposed WHERE package_id = ? ORDER BY area, dest"]
     exposed: TypedStatement<(i64,), ExposedRow>,
-    #[sql = "SELECT platform, desktop, recipe, stow FROM policies WHERE name = ?"]
-    policy: TypedStatement<(String,), PolicyRow>,
-    #[sql = "SELECT advice FROM policies WHERE name = ?"]
-    advice: TypedStatement<(String,), (String,)>,
-    #[sql = "SELECT name, path, kind, desktop, title, icon FROM entrypoints WHERE package = ? ORDER BY name"]
+    #[sql = "SELECT json_group_object(key, json(value)) FROM project_config WHERE project = ?"]
+    project: TypedStatement<(String,), (String,)>,
+    #[sql = "SELECT e.explicit, e.name, e.path, (SELECT json_group_object(c.key, json(c.value)) FROM entrypoint_config AS c WHERE c.entrypoint_id = e.id) FROM entrypoints AS e WHERE e.project = ? ORDER BY e.name"]
     entrypoints: TypedStatement<(String,), EntrypointRow>,
-    #[sql = "SELECT automatic, name, path, kind, desktop, title, icon FROM modified_entrypoints WHERE package = ? ORDER BY automatic"]
-    modified_entrypoints: TypedStatement<(String,), ModifiedRow>,
-    #[sql = "SELECT name FROM removed_entrypoints WHERE package = ?"]
-    removed_entrypoints: TypedStatement<(String,), (String,)>,
     #[sql = "SELECT p.name, p.version FROM exposed AS e JOIN packages AS p ON p.id = e.package_id WHERE e.path = ?"]
     owner: TypedStatement<(String,), (String, String)>,
     #[sql = "SELECT url, file, name, final_url, size, sha256, etag, last_modified FROM archives WHERE url = ?"]
@@ -221,78 +248,32 @@ struct Read {
 #[derive(Statements)]
 #[allow(clippy::type_complexity)]
 struct Write {
-    #[sql = "INSERT INTO packages (name, version, strategy, url, sha256, repo, tag, asset, wine_prefix, installed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, unixepoch()) RETURNING id"]
-    insert_package: TypedStatement<
-        (
-            String,
-            String,
-            String,
-            String,
-            Sha256,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            bool,
-        ),
-        (i64,),
-    >,
+    #[sql = "INSERT OR IGNORE INTO projects (name) VALUES (?)"]
+    insert_project: TypedStatement<(String,), ()>,
+    #[sql = "DELETE FROM projects WHERE name NOT IN (SELECT name FROM packages)"]
+    delete_projects: TypedStatement<(), ()>,
+    #[sql = "INSERT OR REPLACE INTO project_config (project, key, value) VALUES (?, ?, ?)"]
+    put_project_config: TypedStatement<(String, String, String), ()>,
+    #[sql = "DELETE FROM project_config WHERE project = ? AND key = ?"]
+    delete_project_config: TypedStatement<(String, String), ()>,
+    #[sql = "INSERT INTO packages (name, version, url, sha256, installed_at) VALUES (?, ?, ?, ?, unixepoch()) RETURNING id"]
+    insert_package: TypedStatement<(String, String, String, Sha256), (i64,)>,
     #[sql = "DELETE FROM packages WHERE name = ? AND version = ?"]
     delete_package: TypedStatement<(String, String), ()>,
-    #[sql = "INSERT OR REPLACE INTO policies (name, platform, desktop, recipe, advice, stow) VALUES (?, ?, ?, ?, ?, ?)"]
-    put_policy: TypedStatement<
-        (
-            String,
-            Option<String>,
-            Option<bool>,
-            Option<String>,
-            String,
-            bool,
-        ),
-        (),
-    >,
-    #[sql = "DELETE FROM policies WHERE name NOT IN (SELECT name FROM packages)"]
-    delete_policies: TypedStatement<(), ()>,
-    #[sql = "INSERT OR REPLACE INTO entrypoints (package, name, path, kind, desktop, title, icon) VALUES (?, ?, ?, ?, ?, ?, ?)"]
-    put_entrypoint: TypedStatement<
-        (
-            String,
-            String,
-            String,
-            Option<String>,
-            Option<bool>,
-            Option<String>,
-            Option<Vec<u8>>,
-        ),
-        (),
-    >,
-    #[sql = "DELETE FROM entrypoints WHERE package = ? AND name = ?"]
-    delete_entrypoint: TypedStatement<(String, String), ()>,
-    #[sql = "INSERT OR REPLACE INTO modified_entrypoints (package, automatic, name, path, kind, desktop, title, icon) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"]
-    put_modified_entrypoint: TypedStatement<
-        (
-            String,
-            String,
-            Option<String>,
-            Option<String>,
-            Option<String>,
-            Option<bool>,
-            Option<String>,
-            Option<Vec<u8>>,
-        ),
-        (),
-    >,
-    #[sql = "DELETE FROM modified_entrypoints WHERE package = ? AND automatic = ?"]
-    delete_modified_entrypoint: TypedStatement<(String, String), ()>,
-    #[sql = "DELETE FROM removed_entrypoints WHERE package = ? AND name = ?"]
-    delete_removed_entrypoint: TypedStatement<(String, String), ()>,
-    #[sql = "INSERT OR IGNORE INTO removed_entrypoints (package, name) VALUES (?, ?)"]
-    insert_removed_entrypoint: TypedStatement<(String, String), ()>,
-    #[sql = "DELETE FROM entrypoints WHERE package NOT IN (SELECT name FROM packages)"]
-    delete_entrypoints: TypedStatement<(), ()>,
-    #[sql = "DELETE FROM modified_entrypoints WHERE package NOT IN (SELECT name FROM packages)"]
-    delete_modified_entrypoints: TypedStatement<(), ()>,
-    #[sql = "DELETE FROM removed_entrypoints WHERE package NOT IN (SELECT name FROM packages)"]
-    delete_removed_entrypoints: TypedStatement<(), ()>,
+    #[sql = "INSERT INTO package_config (package_id, key, value) VALUES (?, ?, ?)"]
+    insert_package_config: TypedStatement<(i64, String, String), ()>,
+    #[sql = "INSERT INTO entrypoints (project, explicit, name, path) VALUES (?, ?, ?, ?) ON CONFLICT (project, explicit, name) DO UPDATE SET path = excluded.path RETURNING id"]
+    put_entrypoint: TypedStatement<(String, bool, String, Option<String>), (i64,)>,
+    #[sql = "UPDATE entrypoints SET name = ? WHERE project = ? AND explicit = 1 AND name = ?"]
+    rename_entrypoint: TypedStatement<(String, String, String), ()>,
+    #[sql = "DELETE FROM entrypoints WHERE project = ? AND explicit = ? AND name = ?"]
+    delete_entrypoint: TypedStatement<(String, bool, String), ()>,
+    #[sql = "DELETE FROM entrypoints WHERE project = ? AND explicit = 0 AND path IS NULL AND id NOT IN (SELECT entrypoint_id FROM entrypoint_config)"]
+    delete_unchanged_entrypoints: TypedStatement<(String,), ()>,
+    #[sql = "INSERT OR REPLACE INTO entrypoint_config (entrypoint_id, key, value) VALUES (?, ?, ?)"]
+    put_entrypoint_config: TypedStatement<(i64, String, String), ()>,
+    #[sql = "DELETE FROM entrypoint_config WHERE entrypoint_id = ? AND key = ?"]
+    delete_entrypoint_config: TypedStatement<(i64, String), ()>,
     #[sql = "INSERT INTO files (package_id, path, size, executable, checksum, target) VALUES (?, ?, ?, ?, ?, ?)"]
     insert_file: TypedStatement<(i64, String, i64, bool, Option<Checksum>, Option<String>), ()>,
     #[sql = "INSERT INTO links (package_id, area, dest, source, kind) VALUES (?, ?, ?, ?, ?)"]
@@ -366,45 +347,111 @@ impl Write {
         }
 
         for forget in &changes.forget {
-            self.delete_entrypoint.execute((name, forget))?;
+            self.delete_entrypoint.execute((name, true, forget))?;
+        }
+
+        if let Some((from, to)) = &changes.rename {
+            self.rename_entrypoint.execute((to, name, from))?;
         }
 
         for entry in &changes.add {
-            self.put_entrypoint.execute((
-                name,
-                &entry.name,
-                entry.path.as_str(),
-                entry.choices.kind.map(entry::Kind::as_str),
-                entry.choices.desktop,
-                entry.choices.title.as_deref(),
-                entry.choices.icon.as_ref().map(Icon::data),
-            ))?;
+            let Entrypoint {
+                name: entry,
+                path,
+                choices,
+            } = entry;
+
+            self.configure_entrypoint(name, true, entry, Some(path.as_str()), chosen(choices))?;
         }
 
         for reset in &changes.reset {
-            self.delete_modified_entrypoint.execute((name, reset))?;
-            self.delete_removed_entrypoint.execute((name, reset))?;
+            self.delete_entrypoint.execute((name, false, reset))?;
         }
 
-        if let Some(entry) = &changes.modify {
-            self.put_modified_entrypoint.execute((
-                name,
-                &entry.automatic,
-                entry.name.as_deref(),
-                entry.path.as_ref().map(|path| path.as_str()),
-                entry.choices.kind.map(entry::Kind::as_str),
-                entry.choices.desktop,
-                entry.choices.title.as_deref(),
-                entry.choices.icon.as_ref().map(Icon::data),
-            ))?;
+        let modified = changes.modify.iter().cloned().map(|entry| (entry, false));
+        let removed = changes.remove.iter().map(|n| (Modified::new(n), true));
+
+        for (entry, removed) in modified.chain(removed) {
+            let Modified {
+                automatic,
+                name: rename,
+                path,
+                choices,
+            } = &entry;
+
+            let settings = chosen(choices).into_iter().chain([
+                config::RENAME.set(rename.as_ref()),
+                config::REMOVED.flag(removed),
+            ]);
+
+            let path = path.as_ref().map(|path| path.as_str());
+            self.configure_entrypoint(name, false, automatic, path, settings)?;
         }
 
-        if let Some(remove) = &changes.remove {
-            self.insert_removed_entrypoint.execute((name, remove))?;
+        self.delete_unchanged_entrypoints.execute((name,))?;
+        Ok(())
+    }
+
+    /// Add or replace what is known about an entrypoint.
+    fn configure_entrypoint(
+        &mut self,
+        project: &str,
+        explicit: bool,
+        name: &str,
+        path: Option<&str>,
+        settings: impl IntoIterator<Item = Setting>,
+    ) -> Result<(), Error> {
+        let (id,) = self
+            .put_entrypoint
+            .bind((project, explicit, name, path))?
+            .next()
+            .transpose()?
+            .ok_or_else(|| Error::custom("no id for the entrypoint"))?;
+
+        for Setting { key, value } in settings {
+            match value {
+                Some(value) => self.put_entrypoint_config.execute((id, key, value))?,
+                None => self.delete_entrypoint_config.execute((id, key))?,
+            };
         }
 
         Ok(())
     }
+
+    /// Add or replace what has been decided about a project.
+    fn configure_project(
+        &mut self,
+        project: &str,
+        settings: impl IntoIterator<Item = Setting>,
+    ) -> Result<(), Error> {
+        self.insert_project.execute((project,))?;
+
+        for Setting { key, value } in settings {
+            match value {
+                Some(value) => self.put_project_config.execute((project, key, value))?,
+                None => self.delete_project_config.execute((project, key))?,
+            };
+        }
+
+        Ok(())
+    }
+}
+
+/// What to store for the choices about any entrypoint.
+fn chosen(choices: &Choices) -> [Setting; 4] {
+    let Choices {
+        kind,
+        desktop,
+        title,
+        icon,
+    } = choices;
+
+    [
+        config::KIND.set(kind.as_ref()),
+        config::DESKTOP.set(desktop.as_ref()),
+        config::TITLE.set(title.as_ref()),
+        config::ICON.set(icon.as_ref()),
+    ]
 }
 
 /// A handle to the database.
@@ -444,12 +491,10 @@ impl Db {
             .busy_timeout(Duration::from_secs(10));
 
         let pool = run_blocking(move || {
+            let schema = Schema::load()?;
+
             PoolBuilder::new(options, READERS)
-                .with_write_setup(|c| {
-                    Migrations::new()
-                        .run(c, MIGRATIONS.iter().copied())
-                        .map(|_| ())
-                })
+                .with_write_setup(move |c| schema.apply(c))
                 .open::<Read, Write>(&path)
                 .with_context(|| format!("opening the database {}", path.display()))
         })
@@ -489,7 +534,30 @@ impl Db {
     /// Everything which is installed, ordered by name and then by when they
     /// were.
     pub(crate) async fn packages(&self) -> Result<Vec<Package>> {
-        self.read(|r| r.packages.query()?.collect()).await
+        let rows = self
+            .read(|r| r.packages.query()?.collect::<Result<Vec<_>, _>>())
+            .await?;
+
+        rows.into_iter()
+            .map(|row| {
+                let owner = format!("{} {}", row.name, row.version);
+                let config = Config::parse(&owner, &row.config)?;
+
+                Ok(Package {
+                    id: row.id,
+                    name: row.name,
+                    version: row.version,
+                    active: row.active,
+                    activated: row.activated,
+                    url: row.url,
+                    sha256: row.sha256,
+                    repo: config.get(config::REPO)?,
+                    tag: config.get(config::TAG)?,
+                    asset: config.get(config::ASSET)?,
+                    wine_prefix: config.is(config::WINE_PREFIX)?,
+                })
+            })
+            .collect()
     }
 
     /// Every version of a project which is installed.
@@ -537,92 +605,79 @@ impl Db {
     pub(crate) async fn entrypoints(&self, name: &str) -> Result<Entrypoints> {
         let key = name.to_owned();
 
-        let (explicit, modified, removed) = self
-            .read(move |r| {
-                let explicit = r
-                    .entrypoints
-                    .bind((&key,))?
-                    .collect::<Result<Vec<_>, _>>()?;
-                let modified = r
-                    .modified_entrypoints
-                    .bind((&key,))?
-                    .collect::<Result<Vec<_>, _>>()?;
-                let removed = r
-                    .removed_entrypoints
-                    .bind((&key,))?
-                    .collect::<Result<Vec<_>, _>>()?;
-                Ok((explicit, modified, removed))
-            })
+        let rows = self
+            .read(move |r| r.entrypoints.bind((key,))?.collect::<Result<Vec<_>, _>>())
             .await?;
 
-        let explicit = explicit
-            .into_iter()
-            .map(|row| {
-                Ok(Entrypoint {
-                    name: row.name,
-                    path: RelativePathBuf::from(row.path),
-                    choices: choices(row.kind, row.desktop, row.title, row.icon)?,
-                })
-            })
-            .collect::<Result<_>>()?;
+        let mut out = Entrypoints::default();
 
-        let modified = modified
-            .into_iter()
-            .map(|row| {
-                Ok(Modified {
-                    automatic: row.automatic,
-                    name: row.name,
-                    path: row.path.map(RelativePathBuf::from),
-                    choices: choices(row.kind, row.desktop, row.title, row.icon)?,
-                })
-            })
-            .collect::<Result<_>>()?;
+        for row in rows {
+            let owner = format!("the entrypoint {} of {name}", row.name);
+            let config = Config::parse(&owner, &row.config)?;
+            let path = row.path.map(RelativePathBuf::from);
 
-        Ok(Entrypoints {
-            explicit,
-            modified,
-            removed: removed.into_iter().map(|(name,)| name).collect(),
-        })
+            let choices = Choices {
+                kind: config.get(config::KIND)?,
+                desktop: config.get(config::DESKTOP)?,
+                title: config.get(config::TITLE)?,
+                icon: config.get(config::ICON)?,
+            };
+
+            if row.explicit {
+                out.explicit.push(Entrypoint {
+                    path: path.with_context(|| format!("the database has no path for {owner}"))?,
+                    name: row.name,
+                    choices,
+                });
+            } else if config.is(config::REMOVED)? {
+                out.removed.insert(row.name);
+            } else {
+                let modified = Modified {
+                    automatic: row.name,
+                    name: config.get(config::RENAME)?,
+                    path,
+                    choices,
+                };
+
+                // All there is can be something that only a newer version knows
+                // of.
+                if !modified.is_unchanged() {
+                    out.modified.push(modified);
+                }
+            }
+        }
+
+        Ok(out)
+    }
+
+    /// Everything that is stored about a project.
+    async fn project(&self, name: &str) -> Result<Config> {
+        let key = name.to_owned();
+
+        let (config,) = self
+            .read(move |r| r.project.bind((key,))?.next().transpose())
+            .await?
+            .with_context(|| format!("reading what has been decided about {name}"))?;
+
+        Config::parse(name, &config)
     }
 
     /// What has been decided about a project.
     pub(crate) async fn policy(&self, name: &str) -> Result<Policy> {
-        let key = name.to_owned();
-
-        let row = self
-            .read(move |r| r.policy.bind((key,))?.next().transpose())
-            .await?;
-
-        let Some(row) = row else {
-            return Ok(Policy::default());
-        };
-
-        let platform = match &row.platform {
-            Some(text) => Some(identify::parse_platform(text).with_context(|| {
-                format!(
-                    "the database has {name} for an unknown platform ({text}), was it written by a newer version of stuva?"
-                )
-            })?),
-            None => None,
-        };
+        let config = self.project(name).await?;
 
         Ok(Policy {
-            platform,
-            desktop: row.desktop,
-            recipe: row.recipe.as_deref().map(Choice::from),
-            stow: row.stow,
+            platform: config.get(config::PLATFORM)?,
+            desktop: config.get(config::DESKTOP)?,
+            recipe: config.get(config::RECIPE)?,
+            stow: config.is(config::STOW)?,
         })
     }
 
     /// What the user has last been told by the recipe of a project.
     pub(crate) async fn advice(&self, name: &str) -> Result<String> {
-        let key = name.to_owned();
-
-        let row = self
-            .read(move |r| r.advice.bind((key,))?.next().transpose())
-            .await?;
-
-        Ok(row.map(|(advice,)| advice).unwrap_or_default())
+        let config = self.project(name).await?;
+        Ok(config.get(config::ADVICE)?.unwrap_or_default())
     }
 
     /// The name and version of the package which exposes something at `path`.
@@ -637,35 +692,44 @@ impl Db {
         self.write(move |w| {
             let p = &package;
 
+            let Policy {
+                platform,
+                desktop,
+                recipe,
+                stow,
+            } = &p.policy;
+
+            w.configure_project(
+                &p.name,
+                [
+                    config::PLATFORM.set(platform.as_ref()),
+                    config::DESKTOP.set(desktop.as_ref()),
+                    config::RECIPE.set(recipe.as_ref()),
+                    config::STOW.flag(*stow),
+                    config::ADVICE.set(Some(&p.advice).filter(|advice| !advice.is_empty())),
+                ],
+            )?;
+
             w.delete_package.execute((&p.name, &p.version))?;
 
             let (id,) = w
                 .insert_package
-                .bind((
-                    &p.name,
-                    &p.version,
-                    p.strategy,
-                    &p.url,
-                    &p.sha256,
-                    &p.repo,
-                    &p.tag,
-                    &p.asset,
-                    p.wine_prefix,
-                ))?
+                .bind((&p.name, &p.version, &p.url, &p.sha256))?
                 .next()
                 .transpose()?
                 .ok_or_else(|| Error::custom("no id for the inserted package"))?;
 
-            let platform = p.policy.platform.map(|platform| platform.to_string());
-            let recipe = p.policy.recipe.as_ref().map(Choice::as_str);
-            w.put_policy.execute((
-                &p.name,
-                platform,
-                p.policy.desktop,
-                recipe,
-                &p.advice,
-                p.policy.stow,
-            ))?;
+            for Setting { key, value } in [
+                config::STRATEGY.set(Some(&p.strategy.to_owned())),
+                config::REPO.set(p.repo.as_ref()),
+                config::TAG.set(p.tag.as_ref()),
+                config::ASSET.set(p.asset.as_ref()),
+                config::WINE_PREFIX.flag(p.wine_prefix),
+            ] {
+                if let Some(value) = value {
+                    w.insert_package_config.execute((id, key, value))?;
+                }
+            }
 
             for file in &p.files {
                 w.insert_file.execute((
@@ -715,10 +779,7 @@ impl Db {
     pub(crate) async fn delete_package(&self, name: String, version: String) -> Result<()> {
         self.write(move |w| {
             w.delete_package.execute((name, version))?;
-            w.delete_policies.execute(())?;
-            w.delete_entrypoints.execute(())?;
-            w.delete_modified_entrypoints.execute(())?;
-            w.delete_removed_entrypoints.execute(())?;
+            w.delete_projects.execute(())?;
             Ok(())
         })
         .await
@@ -781,29 +842,6 @@ impl Db {
     }
 }
 
-fn choices(
-    kind: Option<String>,
-    desktop: Option<bool>,
-    title: Option<String>,
-    icon: Option<Vec<u8>>,
-) -> Result<Choices> {
-    let kind = match &kind {
-        Some(text) => Some(entry::Kind::from_text(text).with_context(|| {
-            format!(
-                "the database has an entrypoint of an unknown kind ({text}), was it written by a newer version of stuva?"
-            )
-        })?),
-        None => None,
-    };
-
-    Ok(Choices {
-        kind,
-        desktop,
-        title,
-        icon: icon.map(Icon::stored),
-    })
-}
-
 fn link(area: &str, dest: String, source: String, kind: &str) -> Result<Link> {
     let (Some(area), Some(kind)) = (Area::from_text(area), LinkKind::from_text(kind)) else {
         anyhow::bail!(
@@ -821,10 +859,12 @@ fn link(area: &str, dest: String, source: String, kind: &str) -> Result<Link> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use relative_path::RelativePathBuf;
     use sqll::{Connection, Migrations};
 
-    use super::{ArchiveRow, Changes, Db, FileRow, MIGRATIONS, NewPackage, Placed, Policy};
+    use super::{ArchiveRow, Changes, Db, FileRow, NewPackage, Placed, Policy, Schema};
     use crate::entry::{Choices, Entrypoint, Entrypoints, Kind, Modified};
     use crate::icon::Icon;
     use crate::platform::Platform;
@@ -964,7 +1004,7 @@ mod tests {
                 kind,
                 desktop: kind.map(|_| true),
                 title: kind.map(|_| String::from("C \n%")),
-                icon: kind.map(|_| Icon::stored(vec![0, 255, 1])),
+                icon: kind.and_then(|_| Icon::from_text("00112233445566778899aabbccddeeff.svg")),
             },
         };
 
@@ -1007,16 +1047,29 @@ mod tests {
 
         let changes = Changes {
             forget: vec![String::from("b")],
-            reset: vec![String::from("d"), String::from("e")],
+            rename: Some((String::from("c"), String::from("g"))),
+            add: vec![entry("g", None)],
+            reset: vec![String::from("d")],
+            modify: Some(modified("d", Some("h"))),
+            ..Changes::default()
+        };
+        db.activate(String::from("a"), a2, vec![], changes)
+            .await
+            .unwrap();
+        expected.explicit = vec![entry("g", None)];
+        expected.removed.clear();
+        expected.modified.insert(0, modified("d", Some("h")));
+        assert_eq!(db.entrypoints("a").await.unwrap(), expected);
+
+        // Nothing is left of it once it is like it was.
+        let changes = Changes {
             modify: Some(modified("d", None)),
             ..Changes::default()
         };
         db.activate(String::from("a"), a2, vec![], changes)
             .await
             .unwrap();
-        expected.explicit.remove(0);
-        expected.removed.clear();
-        expected.modified = vec![modified("d", None)];
+        expected.modified.remove(0);
 
         // Kept for as long as there is any version left.
         let delete = |version: &str| db.delete_package(String::from("a"), version.to_owned());
@@ -1027,48 +1080,402 @@ mod tests {
         assert_eq!(db.entrypoints("b").await.unwrap().explicit.len(), 1);
     }
 
+    /// Make a database like a released version of stuva did, which has the first
+    /// `migrations`.
+    fn earlier(path: &Path, migrations: usize) -> Connection {
+        let c = Connection::open(path).unwrap();
+        let schema = Schema::load().unwrap();
+        let all = schema.migrations.iter().map(|(id, sql)| (id, sql));
+        Migrations::new().run(&c, all.take(migrations)).unwrap();
+        c
+    }
+
+    /// The rows of a query which has one column of text.
+    fn rows(c: &Connection, sql: &str) -> Vec<String> {
+        let mut stmt = c.prepare(sql).unwrap();
+        let mut out = Vec::new();
+
+        while let Some(row) = stmt.next::<String>().unwrap() {
+            out.push(row);
+        }
+
+        out
+    }
+
+    /// Everything about the schema of a database, other than how it is written.
+    fn schema(c: &Connection) -> Vec<String> {
+        let mut out = rows(
+            c,
+            "SELECT json_array('column', t.name, t.wr, t.strict, c.cid, c.name, c.type, c.\"notnull\", c.dflt_value, c.pk, c.hidden)
+             FROM pragma_table_list AS t, pragma_table_xinfo(t.name) AS c
+             WHERE t.schema = 'main' AND t.name NOT LIKE 'sqlite_%'
+             UNION ALL
+             SELECT json_array('reference', t.name, r.\"table\", r.\"from\", r.\"to\", r.on_update, r.on_delete)
+             FROM pragma_table_list AS t, pragma_foreign_key_list(t.name) AS r
+             UNION ALL
+             SELECT json_array('index', t.name, i.name, i.\"unique\", i.origin, i.partial, x.seqno, x.name, x.\"desc\", x.coll, x.key)
+             FROM pragma_table_list AS t, pragma_index_list(t.name) AS i, pragma_index_xinfo(i.name) AS x
+             WHERE t.schema = 'main' AND t.name NOT LIKE 'sqlite_%'
+             UNION ALL
+             SELECT json_array('object', type, name, tbl_name) FROM sqlite_schema
+             ORDER BY 1",
+        );
+
+        // There is nothing else that tells about these.
+        let sql = "SELECT tbl_name || char(10) || sql FROM sqlite_schema WHERE sql IS NOT NULL ORDER BY name";
+
+        for text in rows(c, sql) {
+            let text = text
+                .lines()
+                .map(|line| line.split("--").next().unwrap())
+                .collect::<String>()
+                .split_whitespace()
+                .collect::<String>();
+
+            let checks = text.split("CHECK(").skip(1).map(|rest| {
+                let mut depth = 1;
+                let end = rest.find(|c| {
+                    depth += i32::from(c == '(') - i32::from(c == ')');
+                    depth == 0
+                });
+                rest.get(..end.unwrap()).unwrap()
+            });
+
+            let table = text.split("CREATE").next().unwrap();
+            out.extend(checks.map(|check| format!("check {table} {check}")));
+            let partial = text.split_once("WHERE").map(|(_, rest)| rest);
+            out.extend(partial.map(|partial| format!("partial {table} {partial}")));
+        }
+
+        out
+    }
+
+    #[test]
+    fn schema_is_what_migrations_lead_to() {
+        let schemas = [true, false].map(|fresh| {
+            let c = Connection::open_in_memory().unwrap();
+            c.execute("PRAGMA foreign_keys = ON").unwrap();
+            let mut schema = Schema::load().unwrap();
+            let ids = schema.migrations.iter().map(|(id, _)| id.clone());
+            let ids = ids.collect::<Vec<_>>();
+            assert_eq!(ids[..2], ["0001_init", "0002_activated"]);
+
+            if !fresh {
+                let first = schema.migrations.remove(0);
+                Migrations::new().run(&c, [first]).unwrap();
+            }
+
+            schema.apply(&c).unwrap();
+            assert_eq!(rows(&c, "SELECT id FROM migrations ORDER BY id"), ids);
+            self::schema(&c)
+        });
+
+        let [fresh, migrated] = schemas;
+        assert_eq!(fresh, migrated);
+
+        for expected in [
+            "check entrypoints explicit=0ORpathISNOTNULL",
+            "partial packages active=1",
+        ] {
+            assert!(fresh.iter().any(|line| line == expected), "{fresh:#?}");
+        }
+    }
+
     #[tokio::test]
-    async fn migrates_what_was_exposed() {
+    async fn every_table_is_strict() {
+        let c = Connection::open_in_memory().unwrap();
+        Schema::load().unwrap().apply(&c).unwrap();
+
+        // The other one belongs to what runs the migrations.
+        let sql =
+            "SELECT name FROM pragma_table_list WHERE strict = 0 AND name NOT LIKE 'sqlite_%'";
+        assert_eq!(rows(&c, sql), ["migrations"]);
+    }
+
+    #[tokio::test]
+    async fn migrates_what_was_released() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.db");
 
-        let c = Connection::open(&path).unwrap();
-        let earlier = MIGRATIONS.iter().copied().take(3);
-        Migrations::new().run(&c, earlier).unwrap();
-
+        let c = earlier(&path, 2);
         c.execute(
-            "INSERT INTO packages (id, name, version, active, strategy, url, sha256, installed_at)
-             VALUES (1, 'a', '1', 0, 'flat', '', zeroblob(32), 0), (2, 'a', '2', 1, 'flat', '', zeroblob(32), 0);
+            "INSERT INTO packages (id, name, version, active, activated, strategy, url, sha256, repo, tag, asset, installed_at)
+             VALUES (3, 'a', '1', 0, 4, 'flat', 'u1', zeroblob(32), 'o/a', 'v1', 'a \"1\" å.zip', 10),
+                    (5, 'a', '2', 1, 7, 'prefix', 'u2', zeroblob(32), 'o/a', 'v2', NULL, 11),
+                    (6, 'b', '1', 1, 6, 'lone', 'u3', zeroblob(32), NULL, NULL, NULL, 12);
+             INSERT INTO files (package_id, path, size, executable, checksum, target)
+             VALUES (3, 'a', 1, 1, zeroblob(16), NULL), (5, 'a', 1, 1, zeroblob(16), NULL), (5, 'b', 0, 0, NULL, 'a');
              INSERT INTO links (package_id, area, dest, source, kind, path, checksum)
-             VALUES (1, 'bin', 'a', 'a', 'symlink', NULL, NULL), (1, 'bin', 'b', 'b', 'wine-wrapper', NULL, NULL), (2, 'bin', 'a', 'a', 'symlink', '/bin/a', zeroblob(16));
-             INSERT INTO policies (name, desktop) VALUES ('a', 1);",
+             VALUES (3, 'bin', 'a', 'a', 'symlink', NULL, NULL), (3, 'bin', 'b', 'b', 'wrapper', NULL, NULL), (5, 'bin', 'a', 'a', 'symlink', '/bin/a', zeroblob(16));
+             INSERT INTO archives (url, file, name, final_url, size, sha256) VALUES ('u1', 'f', 'n', 'u', 1, zeroblob(32));
+             INSERT INTO installations (name, version, url, installed_at) VALUES ('a', '1', 'u1', 10), ('c', '1', 'u4', 13);",
+        )
+        .unwrap();
+        drop(c);
+
+        // Opening it again changes nothing.
+        for _ in 0..2 {
+            let db = Db::open(&path).await.unwrap();
+
+            let packages = db.packages().await.unwrap();
+            let text = |text: &str| Some(text.to_owned());
+            let found = packages
+                .iter()
+                .map(|p| (p.id, &*p.name, &*p.version, p.active, p.activated, &*p.url))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                found,
+                [
+                    (3, "a", "1", false, 4, "u1"),
+                    (5, "a", "2", true, 7, "u2"),
+                    (6, "b", "1", true, 6, "u3")
+                ]
+            );
+
+            let found = packages
+                .into_iter()
+                .map(|p| (p.repo, p.tag, p.asset, p.wine_prefix))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                found,
+                [
+                    (text("o/a"), text("v1"), text("a \"1\" å.zip"), false),
+                    (text("o/a"), text("v2"), None, false),
+                    (None, None, None, false)
+                ]
+            );
+
+            assert_eq!(db.files(3).await.unwrap().len(), 1);
+            assert_eq!(db.files(5).await.unwrap().len(), 2);
+            assert_eq!(db.links(3).await.unwrap().len(), 2);
+            assert_eq!(db.links(5).await.unwrap(), [link()]);
+            assert!(db.exposed(3).await.unwrap().is_empty());
+
+            let placed = Placed {
+                link: link(),
+                path: String::from("/bin/a"),
+                checksum: Some([0; 16]),
+            };
+            assert_eq!(db.exposed(5).await.unwrap(), [placed]);
+            assert_eq!(db.policy("a").await.unwrap(), Policy::default());
+            assert_eq!(db.entrypoints("a").await.unwrap(), Entrypoints::default());
+            assert_eq!(db.archives().await.unwrap().len(), 1);
+            let mut retained = db.retained(2).await.unwrap();
+            retained.sort();
+            assert_eq!(retained, ["u1", "u2", "u3", "u4"]);
+        }
+
+        let c = Connection::open(&path).unwrap();
+        let strategies =
+            "SELECT value FROM package_config WHERE key = 'strategy' ORDER BY package_id";
+        assert_eq!(
+            rows(&c, strategies),
+            [r#""flat""#, r#""prefix""#, r#""lone""#]
+        );
+        let installed = "SELECT CAST(installed_at AS TEXT) FROM packages ORDER BY id";
+        assert_eq!(rows(&c, installed), ["10", "11", "12"]);
+        drop(c);
+
+        // What belongs to a package still goes along with it.
+        let db = Db::open(&path).await.unwrap();
+        db.install(package("a", "3"), vec![]).await.unwrap();
+        assert_eq!(recent(&db).await, ["3", "2", "1"]);
+        db.delete_package(String::from("a"), String::from("2"))
+            .await
+            .unwrap();
+        assert!(db.files(5).await.unwrap().is_empty());
+        assert!(db.exposed(5).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn only_what_was_chosen_is_stored() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let db = Db::open(&path).await.unwrap();
+        db.install(package("a", "1"), vec![]).await.unwrap();
+
+        let c = Connection::open(&path).unwrap();
+        let stored = || {
+            rows(
+                &c,
+                "SELECT key || ' ' || value FROM project_config
+                 UNION ALL SELECT key || ' ' || value FROM package_config
+                 UNION ALL SELECT key || ' ' || value FROM entrypoint_config
+                 UNION ALL SELECT name || ' entrypoint' FROM entrypoints ORDER BY 1",
+            )
+        };
+        assert_eq!(stored(), [r#"strategy "flat""#]);
+
+        let all = NewPackage {
+            repo: Some(String::from("o/a")),
+            advice: String::from("b\nc"),
+            wine_prefix: true,
+            policy: Policy {
+                platform: Some(Platform::WINDOWS),
+                desktop: Some(false),
+                recipe: Some(Choice::None),
+                stow: true,
+            },
+            changes: Changes {
+                remove: Some(String::from("d")),
+                ..Changes::default()
+            },
+            ..package("a", "1")
+        };
+        db.install(all, vec![]).await.unwrap();
+        assert_eq!(
+            stored(),
+            [
+                r#"advice "b\nc""#,
+                "d entrypoint",
+                "desktop false",
+                r#"platform "windows""#,
+                r#"recipe "none""#,
+                "removed true",
+                r#"repo "o/a""#,
+                "stow true",
+                r#"strategy "flat""#,
+                "wine_prefix true",
+            ]
+        );
+
+        let reset = NewPackage {
+            changes: Changes {
+                reset: vec![String::from("d")],
+                ..Changes::default()
+            },
+            ..package("a", "1")
+        };
+        db.install(reset, vec![]).await.unwrap();
+        assert_eq!(stored(), [r#"strategy "flat""#]);
+
+        db.delete_package(String::from("a"), String::from("1"))
+            .await
+            .unwrap();
+        assert!(stored().is_empty());
+        assert!(rows(&c, "SELECT name FROM projects").is_empty());
+    }
+
+    #[tokio::test]
+    async fn leaves_what_it_does_not_know_of() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let db = Db::open(&path).await.unwrap();
+
+        let entry = |name: &str, title: &str| Entrypoint {
+            name: name.to_owned(),
+            path: RelativePathBuf::from("x"),
+            choices: Choices {
+                title: Some(title.to_owned()),
+                ..Choices::default()
+            },
+        };
+        let changes = Changes {
+            add: vec![entry("b", "c")],
+            remove: Some(String::from("d")),
+            ..Changes::default()
+        };
+        let first = NewPackage {
+            changes,
+            ..package("a", "1")
+        };
+        let id = db.install(first, vec![]).await.unwrap();
+
+        let c = Connection::open(&path).unwrap();
+        c.execute(
+            "INSERT INTO project_config VALUES ('a', 'later', '{\"x\": [1]}');
+             INSERT INTO package_config SELECT id, 'later', '1' FROM packages;
+             INSERT INTO entrypoints (project, explicit, name) VALUES ('a', 0, 'e');
+             INSERT INTO entrypoint_config SELECT id, 'later', 'null' FROM entrypoints",
         )
         .unwrap();
 
-        drop(c);
+        let found = db.entrypoints("a").await.unwrap();
+        assert_eq!(found.explicit, [entry("b", "c")]);
+        assert!(found.modified.is_empty());
+        assert_eq!(found.removed.len(), 1);
+        assert_eq!(db.policy("a").await.unwrap(), Policy::default());
+        assert_eq!(db.packages().await.unwrap().len(), 1);
 
-        let db = Db::open(&path).await.unwrap();
-        assert_eq!(db.links(1).await.unwrap().len(), 2);
-        assert_eq!(db.links(2).await.unwrap(), [link()]);
-        let versions = db.versions("a").await.unwrap();
+        db.install(package("a", "2"), vec![]).await.unwrap();
+        let changes = Changes {
+            rename: Some((String::from("b"), String::from("f"))),
+            add: vec![entry("f", "g")],
+            modify: Some(Modified::new("e")),
+            ..Changes::default()
+        };
+        db.activate(String::from("a"), id, vec![], changes)
+            .await
+            .unwrap();
         assert_eq!(
-            versions.iter().map(|p| p.wine_prefix).collect::<Vec<_>>(),
-            [true, false]
+            db.entrypoints("a").await.unwrap().explicit,
+            [entry("f", "g")]
         );
-        assert!(db.exposed(1).await.unwrap().is_empty());
 
-        let placed = Placed {
-            link: link(),
-            path: String::from("/bin/a"),
-            checksum: Some([0; 16]),
-        };
-        assert_eq!(db.exposed(2).await.unwrap(), [placed]);
+        let later = "SELECT e.name FROM entrypoint_config JOIN entrypoints AS e ON e.id = entrypoint_id WHERE key = 'later' ORDER BY 1";
+        assert_eq!(rows(&c, later), ["d", "e", "f"]);
+        let later = "SELECT value FROM project_config WHERE key = 'later'";
+        assert_eq!(rows(&c, later), [r#"{"x": [1]}"#]);
+    }
 
-        let policy = Policy {
-            desktop: Some(true),
-            ..Policy::default()
+    #[tokio::test]
+    async fn refuses_what_it_can_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let db = Db::open(&path).await.unwrap();
+
+        let changes = Changes {
+            add: vec![Entrypoint {
+                name: String::from("b"),
+                path: RelativePathBuf::from("x"),
+                choices: Choices::default(),
+            }],
+            ..Changes::default()
         };
-        assert_eq!(db.policy("a").await.unwrap(), policy);
+        let package = NewPackage {
+            changes,
+            ..package("a", "1")
+        };
+        db.install(package, vec![]).await.unwrap();
+        let c = Connection::open(&path).unwrap();
+
+        for (key, value) in [
+            ("platform", r#""beos""#),
+            ("recipe", "1"),
+            ("stow", r#""partly""#),
+            ("desktop", "null"),
+        ] {
+            c.execute("DELETE FROM project_config").unwrap();
+            c.execute(format!(
+                "INSERT INTO project_config VALUES ('a', '{key}', '{value}')"
+            ))
+            .unwrap();
+
+            let error = db.policy("a").await.unwrap_err().to_string();
+            let expected = format!("the database has a with an unknown {key} ({value}), was it");
+            assert!(error.starts_with(&expected), "{error}");
+        }
+
+        for (key, value) in [
+            ("kind", r#""flatpak""#),
+            ("icon", r#""../a.svg""#),
+            ("title", "true"),
+        ] {
+            c.execute("DELETE FROM entrypoint_config").unwrap();
+            c.execute(format!(
+                "INSERT INTO entrypoint_config SELECT id, '{key}', '{value}' FROM entrypoints"
+            ))
+            .unwrap();
+
+            let error = db.entrypoints("a").await.unwrap_err().to_string();
+            let expected = format!("the entrypoint b of a with an unknown {key} ({value})");
+            assert!(error.contains(&expected), "{error}");
+        }
+
+        c.execute("INSERT INTO package_config SELECT id, 'repo', '1' FROM packages")
+            .unwrap();
+        let error = db.packages().await.unwrap_err().to_string();
+        assert!(error.contains("a 1 with an unknown repo (1)"), "{error}");
     }
 
     /// The versions of `a`, with the one that was used last first.
@@ -1105,9 +1512,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.db");
 
-        let c = Connection::open(&path).unwrap();
-        let first = MIGRATIONS.iter().copied().take(1);
-        Migrations::new().run(&c, first).unwrap();
+        let c = earlier(&path, 1);
 
         // The first version is active, despite being installed before others.
         for (name, version, active) in [("a", 1, 1), ("a", 2, 0), ("a", 3, 0), ("b", 1, 1)] {
