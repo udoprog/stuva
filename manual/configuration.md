@@ -65,6 +65,9 @@ stuva cache clear
 * `GITHUB_TOKEN` or `GH_TOKEN` is used for requests to the GitHub API, which
   allows for more of them. It is not used for downloads, so installing from
   private repositories is not supported.
+* `STUVA_WINE` is what to run [programs for
+  Windows](windows.md#what-they-are-run-with) with: `wine`, `proton`, or the path
+  of either.
 * `RUST_LOG` changes what is logged, such as `RUST_LOG=stuva=debug`. This takes
   precedence over `-v`.
 * `NO_COLOR` turns off colors.

@@ -37,6 +37,9 @@ stuva install owner/repo --asset static
 If the same file is there in several formats, the first of `.tar.gz`, `.zip`,
 `.tar.xz` and `.tar.zst` is used.
 
+If there is only something for Windows, stuva asks if you want that instead. See
+[Programs for Windows](windows.md).
+
 Updates stay with the same variant. Where GitHub provides a checksum of the
 file, what was downloaded has to match it.
 
@@ -184,9 +187,13 @@ done, which `--plain` does in a terminal as well. Results are written to
 standard output, and everything else to standard error. The exit status is zero
 only if everything went well.
 
+Questions are only asked in a terminal. What to do about them otherwise is in
+[Programs for Windows](windows.md#deciding-up-front).
+
 Use `-v` to see more of what is going on. It can be repeated up to three times,
 and includes what is logged by the libraries which stuva uses.
 
 ## Next
 
+* [Programs for Windows](windows.md) is about running those through Wine.
 * [How archives are installed](strategies.md) explains what goes where, and why.

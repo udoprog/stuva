@@ -77,6 +77,17 @@ exposes:
         chapter: ("strategies", "How archives are installed"),
     },
     Demo {
+        tab: "Windows",
+        title: "Only for Windows? That works too",
+        about: "stuva asks first, then sets it up to run through Wine, or Proton from Steam. Your answers are remembered for updates.",
+        transcript: "> stuva install skuza-oss/vodka
+v0.6.1 of skuza-oss/vodka is for Windows, and not x86_64-linux. Install it to be run through Wine? [y/N] y
+✓ Downloaded vodka-win64.zip (16.5 MiB in 492ms)
+Add vodka-launcher to the menu of applications? [y/N] y
+✓ Installed vodka 0.6.1 (vodka, vodka-launcher)",
+        chapter: ("windows", "Programs for Windows"),
+    },
+    Demo {
         tab: "Verify",
         title: "Know when something has changed",
         about: "stuva remembers the size and checksum of every file it installs, and can tell you which ones are no longer what they were.",

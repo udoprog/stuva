@@ -20,9 +20,12 @@ This is all it takes:
 2. [Managing packages](packages.md): everything you do from day to day, such as
    installing, updating, going back to an earlier version and removing.
 
+3. [Programs for Windows](windows.md): installing what is only published for
+   Windows, and running it through Wine or Proton.
+
 ## Getting to know it
 
-3. [How archives are installed](strategies.md): where things end up and why,
+4. [How archives are installed](strategies.md): where things end up and why,
    and what happens when stuva does not know how to install something.
-4. [Configuration](configuration.md): you don't need any, but here is what you
+5. [Configuration](configuration.md): you don't need any, but here is what you
    can change.

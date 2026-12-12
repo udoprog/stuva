@@ -32,6 +32,9 @@ Most of it is exposed through symbolic links, apart from:
   path.
 * **Desktop entries**, which are copied with the programs they run changed to
   full paths, since `~/.local/bin` is not always in the `PATH` of desktops.
+* **[Programs for Windows](windows.md)**, which are exposed through a script that
+  runs them with Wine or Proton. Their desktop entries and icons are generated,
+  with the icons in `~/.local/share/stuva/icons`.
 
 Libraries and headers are not exposed. Programs in the package find their own,
 and others should not pick them up by accident.
@@ -57,7 +60,8 @@ in are ignored.
 3. **lone** is for archives with a single program somewhere inside of them.
 
 Programs are recognized by their contents rather than by what they are called,
-and those for other platforms are ignored.
+and those for other platforms are ignored unless you ask for them with
+`--platform`.
 
 Use `stuva inspect` to see what would be done without installing anything:
 
