@@ -40,6 +40,7 @@ enum Command {
     /// repository: <owner>/<repo>[@<tag>].
     #[command(visible_alias = "add")]
     Install {
+        /// What to install.
         #[arg(required = true, value_name = "SOURCE")]
         sources: Vec<String>,
         #[command(flatten)]
@@ -51,6 +52,7 @@ enum Command {
     },
     /// Show what is in an archive, and how it would be installed.
     Inspect {
+        /// What to look at, which is anything that can be installed.
         source: String,
         #[command(flatten)]
         identity: IdentityArgs,

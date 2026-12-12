@@ -1,0 +1,111 @@
+# How archives are installed
+
+Programs in an archive often look for their libraries and data relative to
+where they are themselves. Spreading the contents of an archive over `bin`,
+`lib` and `share` is a good way to break that, so stuva does not.
+
+Every archive is instead unpacked as it is into a directory of its own. Only
+what the rest of the system needs to find is then exposed:
+
+```text
+~/.local/share/stuva/packages/fd/10.5.2/    the archive
+~/.local/bin/fd                             links to the program in it
+~/.local/share/man/man1/fd.1                links to the manual page in it
+```
+
+## What is exposed
+
+| What | Where |
+|-|-|
+| Programs | `~/.local/bin` |
+| Manual pages | `~/.local/share/man` |
+| Completions for bash | `~/.local/share/bash-completion/completions` |
+| Completions for fish | `~/.local/share/fish/vendor_completions.d` |
+| Completions for zsh | `~/.local/share/zsh/site-functions` |
+| Icons | `~/.local/share/icons` |
+| Desktop entries | `~/.local/share/applications` |
+
+Most of it is exposed through symbolic links, apart from:
+
+* **Scripts**, which tend to look for things relative to the path they were run
+  by. These are exposed through a small script that runs them by their real
+  path.
+* **Desktop entries**, which are copied with the programs they run changed to
+  full paths, since `~/.local/bin` is not always in the `PATH` of desktops.
+
+Libraries and headers are not exposed. Programs in the package find their own,
+and others should not pick them up by accident.
+
+zsh does not look in `~/.local/share/zsh/site-functions` unless you tell it to.
+Add this to your `.zshrc` before `compinit`:
+
+```sh
+fpath=(~/.local/share/zsh/site-functions $fpath)
+```
+
+## Strategies
+
+What to expose is decided by the first of these strategies to recognize the
+structure of the archive. Directories that everything in the archive is wrapped
+in are ignored.
+
+1. **prefix** is for archives laid out like `/usr/local`, with programs in a
+   `bin` directory at the root, in `usr` or in `usr/local`.
+2. **flat** is for archives with programs at the root, next to whatever they
+   need. A script is only exposed if there are no other programs, and it is
+   named after the project.
+3. **lone** is for archives with a single program somewhere inside of them.
+
+Programs are recognized by their contents rather than by what they are called,
+and those for other platforms are ignored.
+
+Use `stuva inspect` to see what would be done without installing anything:
+
+```text
+> stuva inspect sharkdp/fd
+fd-v10.5.2-x86_64-unknown-linux-gnu.tar.gz
+  name      fd (from the name of the archive)
+  version   10.5.2 (from the tag of the release)
+  platform  x86_64-linux-gnu
+  strategy  flat
+
+exposes:
+  /home/you/.local/bin/fd links to fd
+  ...
+```
+
+## When stuva does not know
+
+If none of the strategies apply, or the name or version can't be determined,
+nothing is installed. stuva shows what it did figure out instead, followed by
+the structure of the archive:
+
+```text
+jq-1.7.1.tar.gz
+  name      jq (from the name of the archive)
+  version   1.7.1 (from the name of the archive)
+  platform  not mentioned
+  strategy  none of them apply
+
+strategies which were tried:
+  prefix  there is no bin directory with programs in it
+  flat    the only programs at the root are scripts, and none of them are named jq: compile-ios.sh
+  lone    there are no native programs which can be run here
+```
+
+This one is right to be rejected, since it is the source code. If you come
+across one that should work, [open an
+issue](https://github.com/udoprog/stuva/issues) with what `stuva inspect` says
+about it.
+
+## Archives which are refused
+
+Archives with entries that lead outside of where they are unpacked are never
+installed. That goes for absolute paths, `..`, links to somewhere else, and
+things unpacked through links.
+
+## If something goes wrong
+
+An installation is recorded once everything is in place. If it fails before
+that, what was there before is restored. If stuva is killed, running the same
+command again picks up from there.

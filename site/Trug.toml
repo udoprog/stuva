@@ -1,0 +1,24 @@
+[build]
+target = "index.html"
+dist = "dist"
+
+[style]
+classes = "src/style.rs"
+prefix = "site-"
+
+[watch]
+ignore = ["target", "dist"]
+
+[[module]]
+package = "reinstallme-trug"
+version = "0.1.1"
+config = { name = "stuva", repo = "udoprog/stuva", platforms = ["x86_64-linux", "aarch64-macos"], version = "any", windows = "none" }
+
+# manual.rs is rendered from ../manual by the trug-manual module
+# and compiled in through build.rs.
+[[module]]
+package = "trug-manual"
+version = "0.3.0"
+root = ".."
+read = ["manual/**/*.md"]
+config = { source = "manual", blob = "https://github.com/udoprog/stuva/blob/main/" }

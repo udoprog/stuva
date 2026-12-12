@@ -1,0 +1,134 @@
+# Managing packages
+
+## Installing
+
+`stuva install` takes any number of sources, which are worked on at the same
+time:
+
+```sh
+# The latest release of a GitHub repository
+stuva install sharkdp/fd
+
+# A specific release
+stuva install BurntSushi/ripgrep@14.1.0
+
+# The URL of a repository, a release, or a file in one
+stuva install https://github.com/neovim/neovim/releases/latest
+
+# Any other archive
+stuva install https://example.com/tool-1.0-linux-x86_64.tar.gz
+stuva install ./tool-1.0.zip
+```
+
+Archives can be `.tar.gz` or `.zip`. What they are is determined from what is
+in them rather than what they are called.
+
+For releases, stuva picks the file that is for your platform. If there are
+several which could be, it lists them and lets you tell which one with
+`--asset`, which is part of the name of the file:
+
+```sh
+stuva install owner/repo --asset static
+```
+
+Updates stay with the same variant. Where GitHub provides a checksum of the
+file, what was downloaded has to match it.
+
+### Names and versions
+
+The name and version of a package are determined from the name of the archive,
+the directory it is wrapped in, the release and the URL. If that is not
+possible, or you want something else, use `--as`:
+
+```sh
+stuva install ./build.tar.gz --as tool@1.0
+```
+
+### Conflicts
+
+stuva does not replace files that something else has put in the way, and tells
+you about them before anything is changed. Use `--force` to replace them, which
+is also how to reinstall a version that is already installed. Something that
+belongs to another package is never replaced.
+
+## Listing
+
+```text
+> stuva list
+*  fd       10.5.2  github.com/sharkdp/fd
+   ripgrep  14.1.0  github.com/BurntSushi/ripgrep
+*  ripgrep  16.0.0  github.com/BurntSushi/ripgrep
+```
+
+The versions in use are marked with a `*`.
+
+## Updating
+
+```text
+> stuva outdated
+ripgrep  14.1.0  ->  16.0.0
+
+> stuva update
+✓ Downloaded ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz (2.1 MiB in 46ms)
+✓ Installed ripgrep 16.0.0, up from 14.1.0 (rg)
+```
+
+Both take the names of packages to limit what they look at. Pre-releases are
+ignored unless you use `--pre`. Packages which were not installed from GitHub
+can't be updated this way.
+
+If a release does not have a file for your platform yet, stuva goes with the
+newest one that does.
+
+## Switching between versions
+
+The previous version is kept when something is updated:
+
+```text
+> stuva use ripgrep@14.1.0
+· using ripgrep 14.1.0
+```
+
+## Verifying
+
+`stuva verify` compares what is installed to what was in the archives, and
+exits with an error if anything differs:
+
+```text
+> stuva verify
+fd 10.5.2: ok
+ripgrep 14.1.0: changed
+  modified README.md
+ripgrep 16.0.0: ok
+```
+
+Files can be `modified`, `missing` or `added`. Something which is no longer
+exposed the way it was is `replaced`. Use `stuva install --force` to restore it.
+
+## Removing
+
+```sh
+# Every version
+stuva remove ripgrep
+
+# Only one of them
+stuva remove ripgrep@14.1.0
+```
+
+If anything has been modified or added since it was installed, it is listed and
+the package is left alone unless you use `--force`.
+
+## In scripts
+
+While something is being worked on it is shown with progress bars, but only if
+the output is a terminal. Otherwise there is one line for each thing that is
+done, which `--plain` does in a terminal as well. Results are written to
+standard output, and everything else to standard error. The exit status is zero
+only if everything went well.
+
+Use `-v` to see more of what is going on. It can be repeated up to three times,
+and includes what is logged by the libraries which stuva uses.
+
+## Next
+
+* [How archives are installed](strategies.md)

@@ -1,0 +1,65 @@
+# Configuration
+
+Everything has a default, so there does not have to be a configuration. If
+there is one it is in `~/.config/stuva/config.toml`:
+
+```toml
+# How many of the last installations to keep the archives of.
+keep_archives = 5
+
+# How many things to work on at the same time.
+parallel = 4
+
+# Where to expose programs.
+bin_dir = "~/bin"
+```
+
+`github_api` sets another URL for the GitHub API, which is
+`https://api.github.com` by default.
+
+## Directories
+
+stuva follows the [XDG base directory
+specification](https://specifications.freedesktop.org/basedir-spec/latest/):
+
+| Variable | Default | What stuva keeps there |
+|-|-|-|
+| `XDG_DATA_HOME` | `~/.local/share` | Packages and the database in `stuva`, and what is exposed other than programs |
+| `XDG_CACHE_HOME` | `~/.cache` | Downloaded archives in `stuva` |
+| `XDG_CONFIG_HOME` | `~/.config` | The configuration in `stuva` |
+
+The specification does not have a variable for programs. stuva uses the first
+of these that is set:
+
+1. `XDG_BIN_HOME`
+2. `bin_dir` in the configuration
+3. `bin` next to `XDG_DATA_HOME`, which is `~/.local/bin` by default
+
+Changing any of these does not move what is already installed.
+
+## The cache
+
+Archives are kept in the cache by their URL, and are only downloaded again if
+they have changed. Once something has been installed, those that are no longer
+needed are removed. The ones that are kept belong to:
+
+* Every version that is installed.
+* The last `keep_archives` installations, even if those have been removed
+  since.
+
+```sh
+# What is in it
+stuva cache list
+
+# Remove all of it, which does not affect what is installed
+stuva cache clear
+```
+
+## Environment variables
+
+* `GITHUB_TOKEN` or `GH_TOKEN` is used for requests to the GitHub API, which
+  allows for more of them. It is not used for downloads, so installing from
+  private repositories is not supported.
+* `RUST_LOG` changes what is logged, such as `RUST_LOG=stuva=debug`. This takes
+  precedence over `-v`.
+* `NO_COLOR` turns off colors.
