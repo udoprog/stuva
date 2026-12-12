@@ -278,12 +278,15 @@ pub(super) fn applications(fs: &dyn Filesystem, path: &Path) -> Result<Vec<Strin
     Ok(Vec::new())
 }
 
-/// The programs in a manifest which are shown to the user, or all of them if
-/// none are.
+/// The programs in a manifest which are shown to the user or that can be run by
+/// name, or all of them if there are none.
 fn listed(manifest: &str) -> Vec<String> {
     let Ok(document) = Document::parse(manifest) else {
         return Vec::new();
     };
+
+    let mut listed = Vec::new();
+    let mut hidden = Vec::new();
 
     // The namespaces depend on the version of Windows that it is for.
     let applications = document
@@ -291,18 +294,35 @@ fn listed(manifest: &str) -> Vec<String> {
         .children()
         .filter(|node| node.tag_name().name() == "Applications")
         .flat_map(|node| node.children())
-        .filter(|node| node.tag_name().name() == "Application")
-        .filter_map(|node| Some((node.attribute("Executable")?, node)));
+        .filter(|node| node.tag_name().name() == "Application");
 
-    let (shown, hidden) = applications.partition::<Vec<_>, _>(|(_, node)| {
-        !node.children().any(|node| {
+    for node in applications {
+        let program = node.attribute("Executable");
+
+        let is_hidden = node.children().any(|node| {
             node.tag_name().name() == "VisualElements"
                 && node.attribute("AppListEntry") == Some("none")
-        })
-    });
+        });
 
-    let listed = if shown.is_empty() { hidden } else { shown };
-    listed.iter().map(|(path, _)| (*path).to_owned()).collect()
+        if is_hidden {
+            hidden.extend(program);
+        } else {
+            listed.extend(program);
+        }
+
+        // What an alias runs can be something else than the application.
+        let aliases = node
+            .children()
+            .filter(|node| node.tag_name().name() == "Extensions")
+            .flat_map(|node| node.children())
+            .filter(|node| node.attribute("Category") == Some("windows.appExecutionAlias"))
+            .filter_map(|node| node.attribute("Executable").or(program));
+
+        listed.extend(aliases);
+    }
+
+    let listed = if listed.is_empty() { hidden } else { listed };
+    listed.into_iter().map(str::to_owned).collect()
 }
 
 #[cfg(test)]
@@ -321,11 +341,16 @@ mod tests {
         let hidden = r#"<Application Id="B" Executable="app\b.exe"><uap:VisualElements AppListEntry="none"/></Application>"#;
         let hosted = r#"<Application Id="C" StartPage="https://example.com"/>"#;
 
+        let alias = r#"<Application Id="D" Executable="d.exe"><uap:VisualElements AppListEntry="none"/><Extensions><uap:Extension Category="windows.appExecutionAlias"><uap:AppExecutionAlias><uap:ExecutionAlias Alias="d.exe"/></uap:AppExecutionAlias></uap:Extension></Extensions></Application>"#;
+        let other = alias.replace("<uap:Extension ", r#"<uap:Extension Executable="e.exe" "#);
+
         for (text, expected) in [
             (
-                manifest(&[shown, hidden, hosted].concat()),
-                &["app\\A.exe"][..],
+                manifest(&[shown, hidden, alias].concat()),
+                &["app\\A.exe", "d.exe"][..],
             ),
+            (manifest(&[hidden, &other].concat()), &["e.exe"]),
+            (manifest(&[shown, hidden, hosted].concat()), &["app\\A.exe"]),
             (manifest(hidden), &["app\\b.exe"]),
             (manifest(hosted), &[]),
             (String::from("<Package/>"), &[]),

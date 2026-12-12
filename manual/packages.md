@@ -104,6 +104,8 @@ Links in a `.deb` or `.rpm` to something else in it by its full path, like
 something outside of the package are left out, and you are told which ones.
 
 An `.msi` with its files next to it, such as in a `.cab`, can't be installed.
+Neither can an `.msixbundle`, but it is a `.zip` which you can take the `.msix`
+for your architecture out of.
 
 If a release has an archive for your platform, that is what stuva picks. Without
 one, or if it does not say what it is for and so could be the source code, it
