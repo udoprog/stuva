@@ -14,7 +14,7 @@ use crate::entry::Names;
 use crate::exe::{self, Bundled};
 use crate::format::{HEAD, is_graphical};
 use crate::fs::{Filesystem, Kind, optional};
-use crate::icon::find::{self, Type, Wanted};
+use crate::icon::find::{self, Candidate, Type, Wanted};
 use crate::icon::{self, Image};
 use crate::strategy::{Area, Link, LinkKind};
 use crate::tree::confine;
@@ -159,19 +159,32 @@ impl<'a> Icons<'a> {
     /// the one that is bundled with it, a file in the package or else the
     /// default.
     fn generate(&mut self, program: &'a Link) -> Result<Ready> {
+        if let Some(icon) = self.preferred(program) {
+            return Ok(icon);
+        }
+
         if let Some(icon) = self.bundled(program)?.icon {
             return Ok(self.file(program, "png", icon));
         }
 
-        if let Some(icon) = self.packaged(program) {
+        if let Some(icon) = self.packaged(program, &|_| true) {
             return Ok(icon);
         }
 
         Ok(self.file(program, "svg", icon::house(&self.comment())))
     }
 
-    /// The best icon among the files in the package which is not damaged.
-    fn packaged(&self, program: &Link) -> Option<Ready> {
+    /// A file in the package that the user wants to have instead of what the
+    /// program or its desktop entry comes with.
+    fn preferred(&self, program: &Link) -> Option<Ready> {
+        self.packaged(program, &|found| {
+            found.is_chosen() && found.priority >= find::BUNDLED
+        })
+    }
+
+    /// The best icon among the files in the package which is not damaged, out of
+    /// those that can be used.
+    fn packaged(&self, program: &Link, can_use: &dyn Fn(&Candidate) -> bool) -> Option<Ready> {
         let Unpacked {
             dir,
             install,
@@ -182,11 +195,12 @@ impl<'a> Icons<'a> {
             command: program.dest.as_str(),
             program: &program.source,
             package: self.name,
+            pictures: self.names.pictures(),
         };
 
         let found = find::candidates(images, &wanted, &find::heads(self.fs, dir));
 
-        found.into_iter().find_map(|found| {
+        found.into_iter().filter(can_use).find_map(|found| {
             let image = match Image::read(self.fs, &found.path.to_path(dir)) {
                 Ok(image) => image,
                 Err(e) => {
@@ -360,7 +374,8 @@ pub fn prepare(
                 // The one that it has is kept unless the user has chosen
                 // another.
                 let generated = match run {
-                    Some(run) if chosen.is_none() && !has_icon(&text) => Some(icons.generate(run)?),
+                    Some(run) if chosen.is_none() && has_icon(&text) => icons.preferred(run),
+                    Some(run) if chosen.is_none() => Some(icons.generate(run)?),
                     _ => None,
                 };
 

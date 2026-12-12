@@ -2,13 +2,17 @@
 
 use anyhow::{Context as _, Result, bail};
 
-use super::{App, Inspected, Options, parse_spec};
+use super::{App, Inspected, Options, inside, parse_spec};
 use crate::blocking::run_blocking;
+use crate::classify::chosen::Classified;
 use crate::classify::{Classes, Files, Subject};
 use crate::db::Install;
+use crate::entry::Exposure;
+use crate::expose::argument;
+use crate::kept;
 use crate::report;
 use crate::source::Source;
-use crate::strategy::{self, Outcome};
+use crate::strategy;
 use crate::system::Env;
 use crate::tree::Tree;
 
@@ -74,11 +78,6 @@ impl App {
             let name = inspection.identity.name.as_ref();
             let name = name.map_or("", |name| name.value.as_str());
 
-            let planned = match &inspection.outcome {
-                Outcome::Planned(_, plan) => plan.links.as_slice(),
-                Outcome::Rejected(..) => &[],
-            };
-
             let subject = Subject {
                 name,
                 tree: &inspection.tree,
@@ -89,7 +88,6 @@ impl App {
                     recipe: None,
                     package: None,
                 },
-                planned,
                 exposure: &inspection.exposure,
             };
 
@@ -122,17 +120,83 @@ impl App {
     }
 
     async fn inspect_installed(&self, install: &Install) -> Result<String> {
+        let dirs = self.dirs.clone();
+
+        self.describe_installed(install, move |described| {
+            let Described {
+                install,
+                tree,
+                exposure,
+                classes,
+                classified,
+            } = described;
+
+            report::installed(install, tree, exposure, &classes, classified, &dirs)
+        })
+        .await
+    }
+
+    /// Describe what the files at a path, or which match a pattern, are used as
+    /// in what is installed.
+    pub async fn classes_at(&self, spec: &str, text: &str) -> Result<String> {
+        let installs = self.find(spec).await?;
+
+        let install = installs
+            .into_iter()
+            .max_by_key(|install| (install.active, install.activated))
+            .with_context(|| format!("{spec} is not installed"))?;
+
+        let path = inside(&install.name, text)?;
+
+        let files = self.db.files(install.id).await?;
+        let of = [path.clone()];
+        let is_there = files.iter().any(|file| kept::covers(&of, &file.path));
+
+        if !is_there {
+            let entrypoints = self.db.entrypoints(&install.name).await?;
+
+            if entrypoints.classified.get(&path).is_none() {
+                bail!(
+                    "there is nothing at {path} in {} {}, see `stuva inspect {}` for what there is",
+                    install.name,
+                    install.version,
+                    argument(&install.name)
+                );
+            }
+        }
+
+        self.describe_installed(&install, move |mut described| {
+            let classes = &mut described.classes;
+            classes.all.retain(|c| kept::covers(&of, c.path.as_str()));
+
+            report::classes_at(
+                described.install,
+                described.exposure,
+                &described.classes,
+                described.classified,
+                &path,
+            )
+        })
+        .await
+    }
+
+    /// Determine what the files in an install are used as.
+    async fn describe_installed(
+        &self,
+        install: &Install,
+        describe: impl FnOnce(Described<'_>) -> String + Send + 'static,
+    ) -> Result<String> {
         let name = &install.name;
         self.check_there(name, &install.version).await?;
 
         let dir = self.live(install).await?;
         let files = self.db.files(install.id).await?;
-        let planned = self.db.links(install.id).await?;
         let host = self.target(self.db.policy(name).await?.platform);
         let entrypoints = self.db.entrypoints(name).await?;
+        let classified = entrypoints.classified.clone();
         let exposure = self.exposure(install, entrypoints).await?;
 
-        let (fs, dirs, install) = (self.fs.clone(), self.dirs.clone(), install.clone());
+        let (fs, install) = (self.fs.clone(), install.clone());
 
         run_blocking(move || {
             let tree = Tree::installed(&*fs, &dir, &files);
@@ -147,15 +211,28 @@ impl App {
                     recipe: None,
                     package: None,
                 },
-                planned: &planned,
                 exposure: &exposure,
             };
 
             let classes = Classes::new(&*fs, &Files::Installed(&dir), &subject)?;
-            Ok(report::installed(
-                &install, &tree, &exposure, &classes, &dirs,
-            ))
+
+            Ok(describe(Described {
+                install: &install,
+                tree: &tree,
+                exposure: &exposure,
+                classes,
+                classified: &classified,
+            }))
         })
         .await
     }
+}
+
+/// What is in an install, and what it is used as.
+struct Described<'a> {
+    install: &'a Install,
+    tree: &'a Tree,
+    exposure: &'a Exposure,
+    classes: Classes,
+    classified: &'a Classified,
 }

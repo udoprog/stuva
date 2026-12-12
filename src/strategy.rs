@@ -291,20 +291,9 @@ impl Context<'_> {
     /// Expose a program under its own name, or that of the package if it is
     /// named after the platform it is for, like `yq_linux_amd64`.
     fn expose(&self, plan: &mut Plan, path: &RelativePath, runnable: Runnable) {
-        let Some(file_name) = path.file_name() else {
-            return;
-        };
-
-        let stem = without_exe(file_name);
-        let parsed = identify::parse(stem);
-
-        let name = if parsed.platform.is_empty() {
-            stem.to_owned()
-        } else {
-            parsed.name.unwrap_or_else(|| self.name.to_owned())
-        };
-
-        self.expose_as(plan, RelativePathBuf::from(name), path, runnable);
+        if let Some(name) = command(path, self.name) {
+            self.expose_as(plan, RelativePathBuf::from(name), path, runnable);
+        }
     }
 
     fn expose_as(
@@ -402,6 +391,18 @@ impl Context<'_> {
             _ => None,
         })
     }
+}
+
+/// What to run the program at `path` by, if it is in the package `name`.
+pub fn command(path: &RelativePath, name: &str) -> Option<String> {
+    let stem = without_exe(path.file_name()?);
+    let parsed = identify::parse(stem);
+
+    Some(if parsed.platform.is_empty() {
+        stem.to_owned()
+    } else {
+        parsed.name.unwrap_or_else(|| name.to_owned())
+    })
 }
 
 /// The name of a program without the extension that those for Windows have.

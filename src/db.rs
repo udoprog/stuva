@@ -20,6 +20,7 @@ use self::config::{Config, Setting};
 pub use self::id::InstallId;
 use self::id::{EntrypointId, HistoryId};
 use crate::blocking::run_blocking;
+use crate::classify::chosen::Classified;
 use crate::current::{How, Snapshot};
 use crate::entry::{Choices, Entrypoint, Entrypoints, Modified};
 use crate::kept::Rules;
@@ -205,6 +206,8 @@ pub struct Changes {
     pub modify: Option<Modified>,
     /// The name of an automatic entrypoint to no longer expose.
     pub remove: Option<String>,
+    /// Everything that the files in the package are, if that changes.
+    pub classified: Option<Classified>,
 }
 
 impl Changes {
@@ -239,6 +242,10 @@ impl Changes {
         if let Some(name) = &self.remove {
             to.modified.retain(|e| e.automatic != *name);
             to.removed.insert(name.clone());
+        }
+
+        if let Some(classified) = &self.classified {
+            to.classified.clone_from(classified);
         }
 
         to.explicit.sort_by(|a, b| a.name.cmp(&b.name));
@@ -479,6 +486,11 @@ impl Write {
 
             let path = path.as_ref().map(|path| path.as_str());
             self.configure_entrypoint(name, false, automatic, path, settings)?;
+        }
+
+        if let Some(classified) = &changes.classified {
+            let value = Some(classified).filter(|classified| !classified.is_empty());
+            self.configure_package(name, [config::CLASSIFIED.set(value)])?;
         }
 
         self.delete_unchanged_entrypoints.execute((name,))?;
@@ -755,7 +767,8 @@ impl Db {
             .collect()
     }
 
-    /// What has been decided about the entrypoints of a package.
+    /// What has been decided about the entrypoints of a package, and about what
+    /// is in it.
     pub(crate) async fn entrypoints(&self, name: &str) -> Result<Entrypoints> {
         let key = name.to_owned();
 
@@ -763,7 +776,14 @@ impl Db {
             .read(move |r| r.entrypoints.bind((key,))?.collect::<Result<Vec<_>, _>>())
             .await?;
 
-        let mut out = Entrypoints::default();
+        let mut out = Entrypoints {
+            classified: self
+                .package(name)
+                .await?
+                .get(config::CLASSIFIED)?
+                .unwrap_or_default(),
+            ..Entrypoints::default()
+        };
 
         for row in rows {
             let owner = format!("the entrypoint {} of {name}", row.name);
@@ -1075,6 +1095,8 @@ mod tests {
     use sqll::{Connection, Migrations};
 
     use super::{ArchiveRow, Changes, Db, FileRow, NewInstall, Placed, Policy, Schema};
+    use crate::classify::Kind as Class;
+    use crate::classify::chosen::{Classification, Classified};
     use crate::current::{How, Snapshot};
     use crate::entry::{Choices, Entrypoint, Entrypoints, Kind, Modified};
     use crate::icon::Icon;
@@ -1257,9 +1279,20 @@ mod tests {
         install("a", "1", add(entry("b", None))).await.unwrap();
         install("b", "1", add(entry("b", None))).await.unwrap();
 
+        let mut classified = Classified::default();
+
+        for (path, kind, priority) in [("x/*", Class::Icon, Some(7)), ("y", Class::None, None)] {
+            classified.insert(Classification {
+                path: path.to_owned(),
+                kind,
+                priority,
+            });
+        }
+
         let changes = Changes {
             remove: Some(String::from("d")),
             modify: Some(modified("e", Some("f"))),
+            classified: Some(classified.clone()),
             ..add(entry("c", Some(Kind::Wine)))
         };
         let mut applied = db.entrypoints("a").await.unwrap();
@@ -1271,6 +1304,7 @@ mod tests {
             explicit: vec![entry("b", None), entry("c", Some(Kind::Wine))],
             modified: vec![modified("e", Some("f"))],
             removed: [String::from("d")].into(),
+            classified,
         };
         assert_eq!(db.entrypoints("a").await.unwrap(), expected);
 
@@ -1295,6 +1329,7 @@ mod tests {
         // Nothing is left of it once it is like it was.
         let changes = Changes {
             modify: Some(modified("d", None)),
+            classified: Some(Classified::default()),
             ..Changes::default()
         };
         changes.apply(&mut applied);
@@ -1302,6 +1337,7 @@ mod tests {
             .await
             .unwrap();
         expected.modified.remove(0);
+        expected.classified = Classified::default();
         assert_eq!(applied, expected);
 
         // Kept for as long as there is any install left.
@@ -1850,6 +1886,13 @@ mod tests {
         let least = [r#"strategy "flat""#, "through_current true"];
         assert_eq!(stored(), least);
 
+        let mut classified = Classified::default();
+        classified.insert(Classification {
+            path: String::from("x"),
+            kind: Class::Entry,
+            priority: None,
+        });
+
         let all = NewInstall {
             repo: Some(String::from("o/a")),
             advice: String::from("b\nc"),
@@ -1863,6 +1906,7 @@ mod tests {
             },
             changes: Changes {
                 remove: Some(String::from("d")),
+                classified: Some(classified),
                 ..Changes::default()
             },
             ..install("a", "1")
@@ -1872,6 +1916,7 @@ mod tests {
             stored(),
             [
                 r#"advice "b\nc""#,
+                r#"classified [{"as":"entry","path":"x"}]"#,
                 r#"current "copy""#,
                 "d entrypoint",
                 "desktop false",
@@ -1889,6 +1934,7 @@ mod tests {
         let reset = NewInstall {
             changes: Changes {
                 reset: vec![String::from("d")],
+                classified: Some(Classified::default()),
                 ..Changes::default()
             },
             ..install("a", "1")

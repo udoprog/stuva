@@ -74,7 +74,8 @@ packages, see [Installing stuva][installing].
   own, so programs still find their libraries and data. Only what the rest of
   your system looks for is exposed, in the [XDG directories]: programs, manual
   pages, shell completions, icons and desktop entries. `stuva inspect` shows what
-  each file is used as, both before and after you install something.
+  each file is used as, both before and after you install something, and `stuva
+  classify` changes it.
 * **Paths stay the same.** Programs are run from one directory whichever version
   is in use, so what a program remembers about where it is still works after an
   update.

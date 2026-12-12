@@ -8,21 +8,27 @@
 //!
 //! Priorities can be compared within a [`Kind`], but not between them.
 
+pub mod chosen;
+
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap};
 use std::io::Read;
 use std::path::Path;
 
 use anyhow::{Context as _, Result};
 use relative_path::{RelativePath, RelativePathBuf};
 
+use clap::ValueEnum;
+use serde::{Deserialize, Serialize};
+
+use self::chosen::{Applied, Candidate};
 use crate::archive::Selection;
 use crate::entry::Exposure;
 use crate::exe;
 use crate::expose::{has_icon, program_name};
 use crate::format::Format;
 use crate::fs::Filesystem;
-use crate::icon::find::{self, Wanted, is_image};
+use crate::icon::find::{self, CLASSIFIED, Wanted, is_image};
 use crate::icon::{self, Image};
 use crate::strategy::extras::{Extra, recognize};
 use crate::strategy::{self, Area, Link, LinkKind, Runnable, is_chore, is_helper, is_vendored};
@@ -42,7 +48,8 @@ const INTERNAL: u32 = 10;
 const FOUND: &str = "found by stuva";
 
 /// What a file can be used as.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, ValueEnum, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Kind {
     /// Something to run.
     Entry,
@@ -57,6 +64,8 @@ pub enum Kind {
     Man,
     /// Completions for a shell.
     Completion,
+    /// Nothing at all, which only the user can say.
+    None,
 }
 
 impl Kind {
@@ -68,6 +77,7 @@ impl Kind {
             Self::Theme => "theme",
             Self::Man => "man",
             Self::Completion => "completion",
+            Self::None => "none",
         }
     }
 
@@ -107,10 +117,26 @@ pub struct Subject<'a> {
     pub name: &'a str,
     pub tree: &'a Tree,
     pub strategy: &'a strategy::Context<'a>,
-    /// What a strategy or a recipe came up with.
-    pub planned: &'a [Link],
     /// What is exposed once the user has had their say about it.
     pub exposure: &'a Exposure,
+}
+
+impl<'a> Subject<'a> {
+    /// What the menu runs for a desktop entry. One that runs something which is
+    /// not exposed is left out.
+    fn run_by(&self, entry: &RelativePath) -> Option<&'a str> {
+        let (_, node) = self.tree.file(entry)?;
+        let exposure = self.exposure;
+
+        let mut runs = node
+            .runs
+            .iter()
+            .map(|run| exposure.names.exposed(program_name(run)))
+            .map(|name| exposure.program(name));
+
+        let first = runs.next()??;
+        runs.all(|run| run.is_some()).then(|| first.dest.as_str())
+    }
 }
 
 /// Where the files which are classified are.
@@ -159,13 +185,18 @@ impl Classes {
     }
 
     fn planned(&mut self, subject: &Subject<'_>) {
-        let Subject {
-            planned, exposure, ..
-        } = *subject;
+        let exposure = subject.exposure;
+
+        let Applied {
+            candidates,
+            pictures,
+            ..
+        } = &exposure.automatic;
 
         let is_planned = |link: &Link| {
-            planned
+            candidates
                 .iter()
+                .map(|candidate| &candidate.link)
                 .any(|l| (l.area, &l.dest, &l.source) == (link.area, &link.dest, &link.source))
         };
 
@@ -175,13 +206,24 @@ impl Classes {
             .filter(|link| link.area == Area::Bin && !is_planned(link));
 
         let chosen = chosen.map(|link| (link, CHOSEN, "chosen by you"));
-        let found = planned.iter().map(|link| (link, PLANNED, FOUND));
+
+        let found = candidates.iter().map(
+            |Candidate {
+                 link,
+                 priority,
+                 chosen,
+             }| (link, *priority, if *chosen { CLASSIFIED } else { FOUND }),
+        );
 
         for (link, priority, why) in chosen.chain(found) {
             if let Some(kind) = Kind::of(link) {
                 let program = (kind == Kind::Entry).then_some(link.dest.as_str());
                 self.push(&link.source, kind, program, priority, why);
             }
+        }
+
+        for path in &pictures.none {
+            self.push(path, Kind::None, None, 0, CLASSIFIED);
         }
     }
 
@@ -283,6 +325,7 @@ impl Classes {
                 command: link.dest.as_str(),
                 program: &link.source,
                 package: name,
+                pictures: &exposure.automatic.pictures,
             })
             .collect::<Vec<_>>();
 
@@ -292,6 +335,7 @@ impl Classes {
                 command: "",
                 program: RelativePath::new(""),
                 package: name,
+                pictures: &exposure.automatic.pictures,
             });
         }
 
@@ -344,6 +388,13 @@ impl Classes {
             }
         }
 
+        for path in &self.with_icon.clone() {
+            if let Some(program) = subject.run_by(path) {
+                let why = "named by the desktop entry";
+                self.push(path, Kind::Icon, Some(program), find::BUNDLED, why);
+            }
+        }
+
         for wanted in &wanted {
             let program = Some(wanted.command).filter(|command| !command.is_empty());
             let head = |path: &RelativePath| heads.get(path).cloned();
@@ -359,38 +410,19 @@ impl Classes {
 
     /// Pick what is used, going by what is exposed.
     fn pick(&mut self, subject: &Subject<'_>) {
-        let Subject { tree, exposure, .. } = *subject;
-        let names = &exposure.names;
-
-        // What the menu runs for each desktop entry. Those that run something
-        // which is not exposed are left out.
-        let run_by = |entry: &RelativePath| {
-            let (_, node) = tree.file(entry)?;
-
-            let mut runs = node
-                .runs
-                .iter()
-                .map(|run| names.exposed(program_name(run)))
-                .map(|name| exposure.program(name));
-
-            let first = runs.next()??;
-            runs.all(|run| run.is_some()).then(|| first.dest.as_str())
-        };
-
+        let exposure = subject.exposure;
         let mut exposed = BTreeSet::new();
-        // The programs which are in the menu without an icon of their own.
-        let mut without_icon = BTreeSet::new();
+        // The programs which are in the menu, along with the desktop entry if
+        // that names an icon.
+        let mut in_menu = BTreeSet::new();
 
         for link in &exposure.links {
             match link.kind {
-                LinkKind::Launcher => without_icon.extend(link.program()),
+                LinkKind::Launcher => in_menu.extend(link.program().map(|name| (name, None))),
                 LinkKind::Desktop => {
-                    let Some(program) = run_by(&link.source) else {
-                        continue;
-                    };
-
-                    if !self.with_icon.contains(&link.source) {
-                        without_icon.insert(program);
+                    if let Some(program) = subject.run_by(&link.source) {
+                        let own = self.with_icon.get(&link.source);
+                        in_menu.insert((program, own.map(|path| path.as_relative_path())));
                     }
                 }
                 _ => {}
@@ -402,34 +434,33 @@ impl Classes {
             }
         }
 
-        without_icon.retain(|program| names.icon(program).is_none());
+        in_menu.retain(|(program, _)| exposure.names.icon(program).is_none());
+        let chosen = &exposure.automatic.pictures.icons;
 
-        let mut best = BTreeMap::new();
+        let icons = in_menu
+            .into_iter()
+            .filter_map(|(program, own)| {
+                let icons = self.all.iter().enumerate().filter(|(_, class)| {
+                    class.kind == Kind::Icon
+                        && class.program.as_deref() == Some(program)
+                        && (own == Some(&class.path) || !self.with_icon.contains(&class.path))
+                });
 
-        for class in &mut self.all {
-            let program = class.program.as_deref();
+                let best = icons.max_by_key(|(_, class)| {
+                    let is_chosen = chosen.contains_key(&class.path);
+                    let is_own = own == Some(&class.path);
+                    (class.priority, is_chosen, is_own, Reverse(&class.path))
+                });
 
-            if class.kind != Kind::Icon {
-                class.used = exposed.contains(&(class.kind, &*class.path, program));
-                continue;
-            }
+                best.map(|(index, _)| index)
+            })
+            .collect::<BTreeSet<_>>();
 
-            let Some(program) = program.and_then(|program| without_icon.get(program)) else {
-                continue;
+        for (index, class) in self.all.iter_mut().enumerate() {
+            class.used = match class.kind {
+                Kind::Icon => icons.contains(&index),
+                kind => exposed.contains(&(kind, &*class.path, class.program.as_deref())),
             };
-
-            let rank = (class.priority, Reverse(&class.path));
-
-            match best.get(program) {
-                Some((other, _)) if *other >= rank => {}
-                _ => {
-                    best.insert(*program, (rank, &mut class.used));
-                }
-            }
-        }
-
-        for (_, used) in best.into_values() {
-            *used = true;
         }
 
         self.all.sort_by(|a, b| {

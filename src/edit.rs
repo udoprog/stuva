@@ -10,6 +10,7 @@ mod tests;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use crate::classify::chosen::Classification;
 use crate::db::Policy;
 use crate::dirs::Dirs;
 use crate::entry::{Choices, Entrypoints, Kind};
@@ -56,7 +57,7 @@ pub struct State<'a> {
     pub version: Option<&'a str>,
     pub policy: &'a Policy,
     pub entrypoints: &'a Entrypoints,
-    /// What a recipe or a strategy came up with.
+    /// What there is without any entrypoints of the user.
     pub planned: &'a [Link],
     pub ready: &'a [Ready],
 }
@@ -201,6 +202,7 @@ pub fn settings(
     }
 
     policies(&mut out, before, after);
+    classes(&mut out, before, after);
 
     let explicit = |state: &State<'_>| {
         let entries = state.entrypoints.explicit.iter();
@@ -259,6 +261,18 @@ fn policies(out: &mut Settings, before: &State<'_>, after: &State<'_>) {
     out.choice("recipe", from, to);
     out.put("stow", yes(old.stow), yes(new.stow));
     out.put("current", old.current.as_str(), new.current.as_str());
+}
+
+fn classes(out: &mut Settings, before: &State<'_>, after: &State<'_>) {
+    let [old, new] = [before, after].map(|state| &state.entrypoints.classified);
+
+    let paths = old.iter().chain(new.iter()).map(|c| c.path.as_str());
+
+    for path in paths.collect::<BTreeSet<_>>() {
+        let [from, to] = [old, new].map(|all| all.get(path).map(Classification::describe));
+        let what = format!("class of {path}");
+        out.choice(what, from.as_deref(), to.as_deref());
+    }
 }
 
 /// Compare an entrypoint, which there might not be one of before or after.

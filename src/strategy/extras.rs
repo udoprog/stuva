@@ -172,12 +172,41 @@ fn man_section(path: &RelativePath, format: &Format, trusted: bool) -> Option<ch
     valid.then_some(section)
 }
 
-/// The command that a file has completions for, and where they belong.
-fn completion(path: &RelativePath) -> Option<(String, RelativePathBuf)> {
+/// Where a manual page belongs, going by nothing but what it is called.
+pub fn man(path: &RelativePath) -> Option<RelativePathBuf> {
     let name = path.file_name()?;
-    let mut dirs = path.parent()?.iter();
+    let (stem, ext) = name.strip_suffix(".gz").unwrap_or(name).rsplit_once('.')?;
+    let section = ext.chars().next().filter(|c| ('1'..='9').contains(c))?;
+    (!stem.is_empty()).then(|| RelativePathBuf::from(format!("man/man{section}/{name}")))
+}
 
-    if !dirs.any(|dir| {
+/// Where an image belongs for it to be found by its name. That is the same place
+/// in a theme if it is in one, or else where icons without one are.
+pub fn theme(path: &RelativePath) -> Option<RelativePathBuf> {
+    path.extension()
+        .filter(|ext| ["png", "svg"].iter().any(|e| ext.eq_ignore_ascii_case(e)))?;
+
+    let parts = path.iter().collect::<Vec<_>>();
+    let at = parts.iter().rposition(|part| *part == "icons");
+
+    let rest = at
+        .and_then(|at| parts.get(at.checked_add(1)?..))
+        .filter(|rest| !rest.is_empty());
+
+    let mut out = RelativePathBuf::from("icons");
+
+    match rest {
+        Some(rest) => out.extend(rest),
+        None => out.push(path.file_name()?),
+    }
+
+    Some(out)
+}
+
+/// The command that a file has completions for, and where they belong. It has to
+/// be somewhere that tells that this is what it is.
+fn completion(path: &RelativePath) -> Option<(String, RelativePathBuf)> {
+    let is_for_them = |dir| {
         matches!(
             dir,
             "autocomplete"
@@ -188,9 +217,17 @@ fn completion(path: &RelativePath) -> Option<(String, RelativePathBuf)> {
                 | "shell-completions"
                 | "shell_completions"
         )
-    }) {
-        return None;
-    }
+    };
+
+    path.parent()?
+        .iter()
+        .any(is_for_them)
+        .then(|| completes(path))?
+}
+
+/// The same for something that is known to be completions.
+pub fn completes(path: &RelativePath) -> Option<(String, RelativePathBuf)> {
+    let name = path.file_name()?;
 
     let bash = |command: &str| {
         (

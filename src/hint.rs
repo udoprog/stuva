@@ -3,9 +3,12 @@
 use std::fmt::{self, Write};
 use std::iter;
 
+use clap::ValueEnum;
 use reqwest::Url;
 
 use crate::archive::Archive;
+use crate::classify::Kind;
+use crate::classify::chosen::Classified;
 use crate::db::Install;
 use crate::entry::Choices;
 use crate::expose::argument;
@@ -71,6 +74,36 @@ impl Hints {
         add("prefix", "--prefix <DIR>", |_| true);
         add("prefix", "--no-prefix", |(.., choices)| {
             choices.prefix.is_some()
+        });
+    }
+
+    /// Add how to tell what files in a package are.
+    pub fn classify(&mut self, package: &str, path: &str) {
+        let path = match path {
+            "<PATH>" => path.to_owned(),
+            path => argument(path),
+        };
+
+        let kinds = Kind::value_variants();
+        let kinds = kinds.iter().map(|kind| kind.as_str()).collect::<Vec<_>>();
+        let (package, kinds) = (argument(package), kinds.join("|"));
+        let command = format!("stuva classify {package} {path} --as <{kinds}>");
+        self.add("classes", command);
+    }
+
+    /// Add how to go back to what stuva comes up with for a path.
+    pub fn reset_class(&mut self, package: &str, path: &str) {
+        self.each("classes", [path], "<PATH>", |path| {
+            format!("stuva classify {} {path} --reset", argument(package))
+        });
+    }
+
+    /// The same for everything that has been classified in a package.
+    pub fn reset_classes(&mut self, package: &str, classified: &Classified) {
+        let paths = classified.iter().map(|c| c.path.as_str());
+
+        self.each("classes", paths, "<PATH>", |path| {
+            format!("stuva classify {} {path} --reset", argument(package))
         });
     }
 

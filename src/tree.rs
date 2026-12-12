@@ -513,6 +513,13 @@ impl Tree {
         self.nodes.iter().map(|(path, node)| (path.as_ref(), node))
     }
 
+    /// Everything in the tree which is not a directory.
+    pub fn files(&self) -> impl Iterator<Item = &RelativePath> {
+        self.iter()
+            .filter(|(_, node)| node.kind != NodeKind::Dir)
+            .map(|(path, _)| path)
+    }
+
     /// Everything directly inside of the given directory.
     pub fn children<'a>(
         &'a self,

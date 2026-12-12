@@ -172,7 +172,7 @@ async fn deb() {
     let entry = |icon: &str| format!("[Desktop Entry]\nExec=/opt/app/app\n{icon}");
     let (own, none) = (entry("Icon=app\n"), entry(""));
 
-    for (entry, used) in [(own, ""), (none, "* ")] {
+    for (entry, is_own) in [(own, true), (none, false)] {
         let path = env.path("app.deb");
         env.put(
             &path,
@@ -190,13 +190,23 @@ async fn deb() {
         let platform = ["--platform", "x86_64-linux"];
         let icon = "icon 410032 usr/share/pixmaps/app.png for app, named after the program, and where icons belong";
 
-        let expected = [
+        // Nothing that is found is better than the one that it names.
+        let icons = if is_own {
+            let own = "* icon 1000000 usr/share/applications/app.desktop for app, named by the desktop entry";
+            vec![own.to_owned(), icon.to_owned()]
+        } else {
+            vec![format!("* {icon}")]
+        };
+
+        let mut expected = vec![
             "* entry 100 usr/bin/app for app, found by stuva",
             "entry 50 opt/app/helper, a program which is not picked on its own",
-            &format!("{used}{icon}"),
+        ];
+        expected.extend(icons.iter().map(String::as_str));
+        expected.extend([
             "* desktop 100 usr/share/applications/app.desktop, found by stuva",
             "* man 100 usr/share/man/man1/app.1, found by stuva",
-        ];
+        ]);
 
         assert_eq!(
             env.classes(&[&[path], &platform[..]].concat()).await,

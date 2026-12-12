@@ -175,7 +175,8 @@ The classes are:
 - **entry**, something to run.
 - **icon**, what could be [the icon](entrypoints.md#icons) of a program in the
   menu of applications. It is only used if the program is in the menu, and neither
-  you nor its desktop entry has chosen another one.
+  you nor its desktop entry has chosen another one. One that the desktop entry
+  names is listed with that as its path.
 - **desktop**, a desktop entry.
 - **theme**, a part of an icon theme, which is where desktop entries look for the
   icon that they name.
@@ -187,6 +188,87 @@ others of the same class, and means nothing between different ones. If there are
 several icons for a program, the one with the highest is used. What has less than
 100 in any other class was recognized, but is not exposed on its own. If that is a
 program, you can [name it yourself](entrypoints.md).
+
+## Telling what a file is
+
+If stuva is wrong about a file, or does not use one that you want it to, tell what
+it is with `stuva classify`. The path is relative to the directory of the install,
+and the class is one of those above:
+
+```text
+> stuva classify sketch lib/convert --as entry
+✓ Classified lib/convert in sketch 1.0 as entry
+  class of lib/convert: default -> entry
+  created link /home/you/.local/bin/convert
+
+> stuva classify sketch art/dark.svg --as icon
+✓ Classified art/dark.svg in sketch 1.0 as icon
+  class of art/dark.svg: default -> icon
+  changed link /home/you/.local/share/stuva/icons/sketch.svg
+    - /home/you/.local/share/stuva/packages/sketch/current/share/icons/hicolor/scalable/apps/sketch.svg
+    + /home/you/.local/share/stuva/packages/sketch/current/art/dark.svg
+```
+
+Everything that depends on it is made again right away, such as scripts, desktop
+entries and icons. What was unpacked is left as it is.
+
+* `--as none` is for something that is not to be used as anything. It does not
+  remove [entrypoints that you have named](entrypoints.md#naming-something-to-run)
+  yourself.
+* `--reset` goes back to what stuva comes up with.
+* Without either of them, you are shown what the file is used as and how to change
+  it.
+
+What you tell replaces what stuva came up with for the file. An icon is an
+exception, since it is only about what the menu shows: a file that is a part of a
+theme still is if you classify it as an icon. It is used for every program in the
+package, so use `stuva entry edit --icon` to [give one to a single
+program](entrypoints.md#icons), which goes before it.
+
+The path can also be a directory, which is about everything in it, or a pattern
+[like for `stuva files keep`](files.md#telling-what-to-keep). If several of them are
+about the same file, the closest one is used: `doc/tool.1` goes before `doc/*.1`,
+and that before `doc`.
+
+### When there are several
+
+There can only be one icon for a program, and one program by each name. What you
+have classified is used before anything that stuva found, unless you give it a
+`--priority`. That is compared to those which `stuva inspect` shows, and the
+highest one is used:
+
+```text
+> stuva -q classify sketch art/dark.svg --as icon --priority 500000
+✓ Classified art/dark.svg in sketch 1.0 as icon with priority 500000
+· nothing that is exposed is different because of it, see `stuva classify sketch art/dark.svg` for what is used
+```
+
+Here it still goes before the icon that stuva found, which has 432048, but would not
+go before one that is bundled with a program or named by its desktop entry, which
+has 1000000. Between two with the same priority yours is used, and then the one with
+the path that sorts first. Without `--priority` it is 2000000. An entrypoint that
+you have named always goes before what is classified.
+
+### In other versions
+
+It belongs to the package, so it is used for every version. If there is nothing at
+the path in one of them, you are told so when you update or switch to it, and what
+stuva comes up with is used there:
+
+```text
+> stuva install ./sketch-1.1-x86_64-linux.tar.gz
+warning: sketch: art/dark.svg as icon with priority 500000 makes no difference to 1.1, since there is nothing at art/dark.svg
+✓ Installed sketch 1.1 (convert, sketch)
+  version: 1.0 -> 1.1
+  changed link /home/you/.local/share/stuva/icons/sketch.svg
+    - /home/you/.local/share/stuva/packages/sketch/current/art/dark.svg
+    + /home/you/.local/share/stuva/packages/sketch/current/share/icons/hicolor/scalable/apps/sketch.svg
+```
+
+`stuva info` and `stuva inspect` show what you have classified, and the commands to
+change it. A package that is [just stowed](entrypoints.md#just-stowing-it) does not
+expose any of it. All of it is forgotten once you remove the last install of the
+package.
 
 ## When stuva does not know
 

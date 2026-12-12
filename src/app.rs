@@ -1,5 +1,6 @@
 //! What stuva does, behind its command line.
 
+mod classify;
 mod current;
 mod inspect;
 mod wine;
@@ -24,11 +25,12 @@ use crate::archive::{Archive, Selection};
 use crate::assets;
 use crate::blocking::run_blocking;
 use crate::cache::{Cache, Cached};
+use crate::classify::chosen::{Applied, Resolved as Classes, Unused};
 use crate::config::Config;
 use crate::current::{How, Snapshot};
 use crate::db::{Changes, Db, FileRow, Install, InstallId, NewInstall, Placed, Policy, Sha256};
 use crate::dirs::{Dirs, Prefix};
-use crate::edit::{self, Edits};
+use crate::edit::{self, Edits, FileEdit};
 use crate::entry::{
     self, Choices, Entrypoint, Entrypoints, Exposure, File, Missing, Modified, Names, Origin,
     Wanted,
@@ -722,6 +724,7 @@ impl App {
                 let _guard = self.commit.lock().await;
                 let edits = self.expose_again(same, install, &exposure).await?;
                 forgotten(&name, &exposure.missing);
+                unused(&name, &version, &exposure.automatic);
                 advise();
                 task.done_with(done, edits.describe());
                 return Ok(());
@@ -769,6 +772,7 @@ impl App {
             links,
             names,
             missing,
+            automatic,
             ..
         } = exposure;
 
@@ -795,7 +799,7 @@ impl App {
             // What is updated is told along with what it is updated from.
             version: options.previous.is_none().then_some(version.as_str()),
             policy: &policy,
-            planned: &plan.links,
+            planned: &automatic.links,
             changes: &changes,
         };
 
@@ -928,6 +932,7 @@ impl App {
         }
 
         forgotten(&name, &missing);
+        unused(&name, &version, &automatic);
         advise();
 
         let from = options
@@ -1004,11 +1009,12 @@ impl App {
             .modified
             .retain(|entry| !gone.reset.contains(&entry.automatic));
 
+        let automatic = exposure.automatic.links.clone();
         let mut added = Vec::<(Entrypoint, bool)>::new();
 
         for wanted in &options.entries {
             let named = self
-                .name_entrypoint(place, &entrypoints, planned, wanted.clone())
+                .name_entrypoint(place, &entrypoints, &automatic, wanted.clone())
                 .await?;
 
             let Named::New { entry, ask } = named else {
@@ -1047,9 +1053,11 @@ impl App {
 
         let with_added = entrypoints.expose(
             &entry::Target {
+                name: place.name,
                 host: &self.host,
                 policy: place.policy,
                 planned,
+                resolved: &entrypoints.classified.resolve(tree.files()),
                 wine_prefix,
             },
             &|path| coming.look(path, |path| Ok(File::in_tree(tree, path))),
@@ -1707,6 +1715,8 @@ impl App {
             None => Entrypoints::default(),
         };
 
+        let classified = entrypoints.classified.resolve(tree.files());
+
         let host = self.target(resolved.platform);
         let windows = self.host.with(Platform::WINDOWS);
 
@@ -1741,6 +1751,7 @@ impl App {
             let names = graphical
                 .iter()
                 .filter(|link| entrypoints.follows_package(link))
+                .filter(|link| !classified.is_replaced(&link.source))
                 .map(|link| link.dest.to_string())
                 .collect::<Vec<_>>();
 
@@ -1794,6 +1805,7 @@ impl App {
                 let paths = entrypoints
                     .paths(planned)
                     .map(RelativePath::to_owned)
+                    .chain(classified.files.keys().cloned())
                     .chain(wanted)
                     .collect();
 
@@ -1805,9 +1817,11 @@ impl App {
 
         let exposure = entrypoints.expose(
             &entry::Target {
+                name: identity.name.as_ref().map_or("", |name| &name.value),
                 host: &self.host,
                 policy: &policy,
                 planned,
+                resolved: &classified,
                 wine_prefix,
             },
             &|path| coming.look(path, |path| Ok(File::in_tree(&tree, path))),
@@ -2240,7 +2254,7 @@ impl App {
             decided.push(path);
         }
 
-        let edits = Edits {
+        let mut edits = Edits {
             settings: edit::decisions(&decided, &rules_before, &rules),
             ..Edits::default()
         };
@@ -2256,13 +2270,69 @@ impl App {
             None => format!("Forgot about {what} in {name}"),
         };
 
-        task.done_with(done, edits.describe());
+        // What is exposed can be made from what is moved along, or from what has
+        // been changed in place.
+        let result = async {
+            if decision == Some(Decision::Keep) {
+                let active = installs.iter().find(|install| install.active).cloned();
+                self.bring_along(installs).await?;
 
-        if decision == Some(Decision::Keep) {
-            self.bring_along(installs).await?;
+                if let Some(active) = active {
+                    edits.files = self.refresh(&active).await;
+                }
+            }
+
+            anyhow::Ok(())
         }
+        .await;
 
-        Ok(())
+        task.done_with(done, edits.describe());
+        result
+    }
+
+    /// Expose the install in use again if that would not be the same as it is.
+    /// Returns which files are different. This is for after something else has
+    /// been done, so it does not fail if this does.
+    async fn refresh(&self, install: &Install) -> Vec<FileEdit> {
+        let name = &install.name;
+
+        let result = async {
+            let entrypoints = self.db.entrypoints(name).await?;
+            let exposure = self.exposure(install, entrypoints).await?;
+            let dir = self.live(install).await?;
+            // What an earlier version of stuva has exposed is not different for
+            // being somewhere else.
+            let exposes = self.exposes(install).await?;
+            let files = self.db.files(install.id).await?;
+
+            let ready = self
+                .prepare(
+                    name,
+                    &dir,
+                    &exposes,
+                    &files,
+                    exposure.links.clone(),
+                    exposure.names.clone(),
+                )
+                .await?;
+
+            let before = self.placed(name).await?;
+
+            if self.different(name, &before, &ready).await?.is_empty() {
+                return Ok(Vec::new());
+            }
+
+            let edits = self
+                .change_entrypoints(install, &exposure, Changes::default(), None, false)
+                .await?;
+
+            anyhow::Ok(edits.files)
+        };
+
+        result.await.unwrap_or_else(|e| {
+            tracing::warn!("{name}: could not make what is exposed again: {e:#}");
+            Vec::new()
+        })
     }
 
     /// Bring what is kept from other installs to the one in use. Nothing in
@@ -2482,13 +2552,14 @@ impl App {
         let installs = self.db.installs_of(name).await?;
         let active = installs.iter().find(|install| install.active);
 
+        let policy = self.db.policy(name).await?;
+        let entrypoints = self.db.entrypoints(name).await?;
+
         let planned = match active {
-            Some(install) => self.db.links(install.id).await?,
+            Some(install) => self.automatic(install, &entrypoints).await?,
             None => Vec::new(),
         };
 
-        let policy = self.db.policy(name).await?;
-        let entrypoints = self.db.entrypoints(name).await?;
         let mut after = entrypoints.clone();
         decided.changes.apply(&mut after);
 
@@ -2510,14 +2581,21 @@ impl App {
             decided.changes.rename.as_ref(),
         );
 
+        let files = self.different(name, before, ready).await?;
+        Ok(Edits { settings, files })
+    }
+
+    /// Determine which files are going to be different.
+    async fn different(
+        &self,
+        name: &str,
+        before: &Before,
+        ready: &Arc<[Ready]>,
+    ) -> Result<Vec<FileEdit>> {
         let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
         let name = name.to_owned();
         let (before, ready) = (before.ready.clone(), ready.clone());
-
-        let files =
-            run_blocking(move || Ok(edit::files(&*fs, &dirs, &name, &before, &ready))).await?;
-
-        Ok(Edits { settings, files })
+        run_blocking(move || Ok(edit::files(&*fs, &dirs, &name, &before, &ready))).await
     }
 
     /// Put everything that an install exposes in place, instead of what is
@@ -2618,7 +2696,7 @@ impl App {
             let decided = Decided {
                 version: Some(&version),
                 policy: &install.policy,
-                planned: &install.links,
+                planned: &exposure.automatic.links,
                 changes: &install.changes,
             };
 
@@ -2794,7 +2872,24 @@ impl App {
             .change(install, &exposure, changes, None, force)
             .await?;
         forgotten(name, &exposure.missing);
+        unused(name, version, &exposure.automatic);
         Ok(edits)
+    }
+
+    /// What there is to expose in an install without any entrypoints of the
+    /// user.
+    async fn automatic(&self, install: &Install, entrypoints: &Entrypoints) -> Result<Vec<Link>> {
+        if entrypoints.classified.is_empty() {
+            return self.db.links(install.id).await;
+        }
+
+        // The others can be broken, which is not a problem here.
+        let only = Entrypoints {
+            classified: entrypoints.classified.clone(),
+            ..Entrypoints::default()
+        };
+
+        Ok(self.exposure(install, only).await?.automatic.links)
     }
 
     /// Determine what an install exposes.
@@ -2805,15 +2900,27 @@ impl App {
         let (fs, host) = (self.fs.clone(), self.host);
         let wine_prefix = install.wine_prefix;
 
+        let resolved = if entrypoints.classified.is_empty() {
+            Classes::default()
+        } else {
+            let files = self.db.files(install.id).await?;
+            let files = files.iter().map(|file| RelativePath::new(&file.path));
+            entrypoints.classified.resolve(files)
+        };
+
         let paths = entrypoints
             .paths(&planned)
             .map(RelativePath::to_owned)
+            .chain(resolved.files.keys().cloned())
             .collect();
 
         let coming = self.coming_to_installed(install, paths).await?;
+        let name = install.name.clone();
 
         run_blocking(move || {
             let target = entry::Target {
+                name: &name,
+                resolved: &resolved,
                 host: &host,
                 policy: &policy,
                 planned: &planned,
@@ -2862,7 +2969,6 @@ impl App {
         let Install { name, version, .. } = install;
         let Exposure { links, names, .. } = exposure;
         let policy = self.db.policy(name).await?;
-        let planned = self.db.links(install.id).await?;
         let replacing = self.replacing(name, version, policy.current, false).await?;
 
         // It comes first, since what is exposed can be in there.
@@ -2874,7 +2980,7 @@ impl App {
             let decided = Decided {
                 version: Some(version),
                 policy: &policy,
-                planned: &planned,
+                planned: &exposure.automatic.links,
                 changes: &changes,
             };
 
@@ -3125,7 +3231,7 @@ impl App {
             choices: options.choices,
         };
 
-        let planned = self.db.links(install.id).await?;
+        let planned = self.automatic(&install, &entrypoints).await?;
 
         let (mut entry, ask) = match self
             .name_entrypoint(&place, &entrypoints, &planned, wanted)
@@ -3212,8 +3318,8 @@ impl App {
         let task = self.ui.task("Changing", format!("{name} in {package}"));
 
         let policy = self.db.policy(package).await?;
-        let planned = self.db.links(install.id).await?;
         let before = self.db.entrypoints(package).await?;
+        let planned = self.automatic(&install, &before).await?;
         let mut after = before.clone();
 
         let place = Place {
@@ -3532,8 +3638,8 @@ impl App {
         let task = self.ui.task("Removing", format!("{name} from {package}"));
 
         let policy = self.db.policy(package).await?;
-        let planned = self.db.links(install.id).await?;
         let mut entrypoints = self.db.entrypoints(package).await?;
+        let planned = self.automatic(&install, &entrypoints).await?;
         let mut changes = Changes::default();
 
         if entrypoints.origin(name) == Origin::Explicit {
@@ -3598,7 +3704,14 @@ impl App {
             let mut listed = Vec::<Listed>::new();
 
             if let Some(install) = installs.iter().find(|i| i.name == package && i.active) {
-                planned = self.db.links(install.id).await?;
+                planned = match self.automatic(install, &entrypoints).await {
+                    Ok(planned) => planned,
+                    // The rest of it is still of use.
+                    Err(e) => {
+                        tracing::warn!("{e:#}");
+                        self.db.links(install.id).await?
+                    }
+                };
 
                 for Placed { link, .. } in self.db.exposed(install.id).await? {
                     if link.area != Area::Bin {
@@ -4481,6 +4594,23 @@ fn forgotten(package: &str, missing: &[Missing]) {
             }
             None => tracing::info!("{package}: the entrypoint {name} is gone, since {reason}"),
         }
+    }
+}
+
+/// Warn about what the user has told about files which makes no difference to
+/// an install.
+fn unused(package: &str, version: &str, automatic: &Applied) {
+    for Unused {
+        classification,
+        reason,
+        ..
+    } in &automatic.unused
+    {
+        tracing::warn!(
+            "{package}: {} as {} makes no difference to {version}, since {reason}",
+            classification.path,
+            classification.describe()
+        );
     }
 }
 

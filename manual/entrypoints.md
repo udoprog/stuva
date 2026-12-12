@@ -270,11 +270,13 @@ with `--icon`.
 
 The icon in the menu is the first one there is of these:
 
-1. The one that you have chosen.
-2. The one that the desktop entry in the package has.
-3. The one that is bundled with the program, if it is for Windows.
-4. The best file in the package that looks like its icon.
-5. A little red house, which is that of stuva.
+1. The one that you have chosen with `--icon`.
+2. A file in the package that you have [told is an
+   icon](strategies.md#telling-what-a-file-is).
+3. The one that the desktop entry in the package has.
+4. The one that is bundled with the program, if it is for Windows.
+5. The best file in the package that looks like its icon.
+6. A little red house, which is that of stuva.
 
 A PNG, SVG or `.ico` file looks like the icon if it is named after the program or
 the package, like `nvim.png`, `nvim-128.png` or `org.neovim.nvim.svg`, or if it is
@@ -283,7 +285,8 @@ in `share/icons`. The name of the program goes before that of the package, then 
 theme goes before `share/pixmaps` and that before anywhere else, and last an SVG or
 the largest image is used. Each version of the package is looked through again, so
 the icon can be another one after an update. `stuva inspect <package>` [lists all
-of them](strategies.md#what-each-file-is-for), and which one is used.
+of them](strategies.md#what-each-file-is-for), and which one is used. If another one
+of them is better, `stuva classify <package> <path> --as icon` picks that.
 
 What was added to the menu by a version of stuva from before there was a house
 gets one the next time that the package is changed or updated.

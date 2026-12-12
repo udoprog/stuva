@@ -10,6 +10,7 @@ use clap::{ArgAction, Args, Parser, Subcommand};
 
 use crate::app::{self, AddOptions, App, EditOptions, Options};
 use crate::blocking::run_blocking;
+use crate::classify;
 use crate::config::Config;
 use crate::current::How;
 use crate::db::Install;
@@ -106,6 +107,34 @@ enum Command {
         source: String,
         #[command(flatten)]
         identity: IdentityArgs,
+    },
+    /// Show what files in a package are used as, or tell what they are.
+    ///
+    /// What you tell goes before what stuva comes up with, and is remembered for
+    /// every version of the package. Everything that depends on it is made
+    /// again, such as desktop entries and icons. `stuva inspect` shows what
+    /// every file is used as.
+    Classify {
+        /// The name of the package. To only look at it, this can also be
+        /// <name>@<version>.
+        package: String,
+        /// The files, relative to the directory of the install. This can also
+        /// be a directory or a pattern, like for `stuva files keep`.
+        path: String,
+        /// What the files are, or `none` to not use them as anything.
+        #[arg(long = "as", value_name = "CLASS", value_enum)]
+        class: Option<classify::Kind>,
+        /// Which one to use if there are several for the same thing, where the
+        /// highest is. Without it, it goes before everything that stuva comes
+        /// up with.
+        #[arg(long, value_name = "N", requires = "class")]
+        priority: Option<u32>,
+        /// Go back to what stuva comes up with.
+        #[arg(long, conflicts_with = "class")]
+        reset: bool,
+        /// Replace files which are in the way.
+        #[arg(short, long)]
+        force: bool,
     },
     /// List what is installed.
     #[command(visible_alias = "ls")]
@@ -665,6 +694,27 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             let text = app.inspect(&source, env, &options).await?;
             ui.close();
             ui.print(&text);
+            Ok(true)
+        }
+        Command::Classify {
+            package,
+            path,
+            class,
+            priority,
+            reset,
+            force,
+        } => {
+            let _lock = app.lock().await?;
+
+            if class.is_none() && !reset {
+                let text = app.classes_at(&package, &path).await?;
+                ui.close();
+                ui.print(&text);
+                return Ok(true);
+            }
+
+            app.classify(&package, &path, class, priority, force)
+                .await?;
             Ok(true)
         }
         Command::List => {

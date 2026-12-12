@@ -64,6 +64,9 @@ warning: game: game.ini is the one that was kept, and the one which came with th
   that it is in. This is for logs, caches and other things that can be created
   again.
 
+If something that is moved changes how a program is run, such as an icon of your
+own, the scripts, desktop entries and icons of the package are made again.
+
 ## Telling what to keep
 
 Paths are relative to the directory of the install. One of a directory is about

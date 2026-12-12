@@ -15,11 +15,13 @@ use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 use relative_path::{RelativePath, RelativePathBuf};
 
+use crate::classify::chosen::{Applied, Classified, Resolved};
 use crate::db::Policy;
 use crate::expose::{desktop_commands, program_name};
 use crate::format::{Format, head_size, is_graphical};
 use crate::fs::{self, Filesystem, optional};
 use crate::icon::Icon;
+use crate::icon::find::Pictures;
 use crate::platform::{Host, Os, Platform};
 use crate::strategy::{Area, Link, LinkKind, Plan};
 use crate::tree::Tree;
@@ -198,6 +200,9 @@ pub struct Entrypoints {
     pub modified: Vec<Modified>,
     /// The names of automatic ones which are not to be exposed.
     pub removed: BTreeSet<String>,
+    /// What the files in the package are, which changes what there is of
+    /// everything that is automatic.
+    pub classified: Classified,
 }
 
 /// Something that the user has decided on which can't be exposed, and why.
@@ -212,11 +217,15 @@ pub struct Missing {
 
 /// An install, as far as it matters for what it exposes.
 pub struct Target<'a> {
+    /// The name of the package.
+    pub name: &'a str,
     /// The platform that stuva runs on.
     pub host: &'a Host,
     pub policy: &'a Policy,
     /// What a recipe or a strategy came up with.
     pub planned: &'a [Link],
+    /// What the user has told about its files.
+    pub resolved: &'a Resolved,
     /// Whether its scripts are to use the Wine prefix of the package.
     pub wine_prefix: bool,
 }
@@ -225,6 +234,9 @@ pub struct Target<'a> {
 #[derive(Debug, Default)]
 pub struct Exposure {
     pub links: Vec<Link>,
+    /// What there is to expose without any entrypoints of the user, which is
+    /// what those are applied to.
+    pub automatic: Applied,
     pub names: Names,
     pub missing: Vec<Missing>,
     /// Those of what the user has decided on which are in the menu of
@@ -267,9 +279,15 @@ pub struct Names {
     wines: BTreeMap<String, Runner>,
     /// The Wine prefixes of the user, by what is exposed.
     prefixes: BTreeMap<String, PathBuf>,
+    pictures: Pictures,
 }
 
 impl Names {
+    /// What the user has told about the icons in the package.
+    pub fn pictures(&self) -> &Pictures {
+        &self.pictures
+    }
+
     /// What the program that a desktop entry in the archive runs is exposed as.
     pub fn exposed<'a>(&'a self, command: &'a str) -> &'a str {
         self.commands.get(command).map_or(command, String::as_str)
@@ -297,12 +315,12 @@ impl Names {
 }
 
 /// A program that the user has decided something about.
-struct Program {
-    link: Link,
+pub struct Program {
+    pub link: Link,
     /// Whether it is in the menu, if that has been chosen.
-    desktop: Option<bool>,
+    pub desktop: Option<bool>,
     /// Whether it gets a generated desktop entry otherwise.
-    launch: bool,
+    pub launch: bool,
 }
 
 /// A file in an install, as far as it matters for running it.
@@ -405,7 +423,7 @@ impl File {
 impl Target<'_> {
     /// Determine how to run what is at `path` by `name`, or else why that can't
     /// be done.
-    fn program(
+    pub fn program(
         &self,
         name: &str,
         path: &RelativePath,
@@ -642,7 +660,17 @@ impl Entrypoints {
     /// Decide what an install exposes. What the user has named goes first, then
     /// what they have changed or removed or that it is only stowed, and then
     /// what was planned by a recipe or else a strategy.
+    ///
+    /// What was planned is first changed by what the user has told that the files
+    /// are.
     pub fn expose(&self, target: &Target<'_>, look: Look<'_>) -> Result<Exposure> {
+        let automatic = target.resolved.apply(target, look)?;
+
+        let target = &Target {
+            planned: &automatic.links,
+            ..*target
+        };
+
         let mut out = Exposure::default();
         let mut programs = Vec::new();
         let mut decided = Self {
@@ -702,6 +730,7 @@ impl Entrypoints {
         }
 
         out.names = self.names(target.planned, &out.links);
+        out.names.pictures = automatic.pictures.clone();
 
         let mut bundled = Vec::new();
         let mut unusable = Vec::new();
@@ -793,6 +822,7 @@ impl Entrypoints {
                 || link.program().and_then(|name| names.icon(name)).is_none()
         });
 
+        out.automatic = automatic;
         Ok(out)
     }
 }

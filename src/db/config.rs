@@ -12,6 +12,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::{Map, Value as Json};
 
+use crate::classify::chosen::Classified;
 use crate::current::{How, Seen};
 use crate::entry::Kind;
 use crate::icon::Icon;
@@ -53,6 +54,9 @@ pub const KEEP: ConfigKey<Vec<String>> = key("keep");
 pub const IGNORE: ConfigKey<Vec<String>> = key("ignore");
 /// What the recipe that was used last for a package keeps.
 pub const RECIPE_KEEP: ConfigKey<Vec<String>> = key("recipe_keep");
+
+/// What the user has told that the files in a package are.
+pub const CLASSIFIED: ConfigKey<Classified> = key("classified");
 
 /// The strategy that was used for an install.
 pub const STRATEGY: ConfigKey<String> = key("strategy");
@@ -131,16 +135,24 @@ impl Value for Vec<String> {
     }
 }
 
-impl Value for Seen {
-    fn encode(&self) -> Json {
-        // There is nothing in it that can fail.
-        serde_json::to_value(self).unwrap_or_default()
-    }
+macro_rules! json {
+    ($($ty:ty),*) => {
+        $(
+            impl Value for $ty {
+                fn encode(&self) -> Json {
+                    // There is nothing in it that can fail.
+                    serde_json::to_value(self).unwrap_or_default()
+                }
 
-    fn decode(json: &Json) -> Option<Self> {
-        Self::deserialize(json).ok()
-    }
+                fn decode(json: &Json) -> Option<Self> {
+                    Self::deserialize(json).ok()
+                }
+            }
+        )*
+    };
 }
+
+json!(Seen, Classified);
 
 macro_rules! text {
     ($($ty:ty { $encode:expr, $decode:expr })*) => {

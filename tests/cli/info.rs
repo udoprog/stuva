@@ -124,7 +124,7 @@ async fn from_a_file() {
 }
 
 /// The commands which are shown for changing something, by what that is.
-fn hints(stdout: &str) -> Vec<(String, String)> {
+pub(crate) fn hints(stdout: &str) -> Vec<(String, String)> {
     let (_, hints) = stdout.split_once("\n  to change\n").unwrap();
     let mut last = "";
 
@@ -143,7 +143,7 @@ fn hints(stdout: &str) -> Vec<(String, String)> {
 }
 
 /// Split a command like a shell does, without the name of the program.
-fn split(command: &str) -> Vec<String> {
+pub(crate) fn split(command: &str) -> Vec<String> {
     let mut args = vec![String::new()];
     let mut quoted = false;
 
@@ -181,6 +181,8 @@ async fn changed_vodka() -> Env {
         .await;
     env.ok(&["files", "keep", "vodka", "saves"]).await;
     env.ok(&["files", "ignore", "vodka", "logs"]).await;
+    env.ok(&["classify", "vodka", "some thing/*", "--as", "none"])
+        .await;
     env.put(env.package("vodka/0.7.0/my notes.txt"), "mine");
     env.put(
         env.path("icon.svg"),
@@ -201,6 +203,9 @@ async fn what_is_hinted_at_works() {
         for option in [" --wine ", " --no-wine", " --prefix ", " --no-prefix"] {
             assert!(output.contains(option), "{output}");
         }
+
+        let classes = hints.iter().filter(|(what, _)| what == "classes");
+        assert_eq!(classes.count(), usize::from(show[0] == "info"), "{output}");
 
         for (what, command) in hints {
             let path = match what.as_str() {

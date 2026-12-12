@@ -100,31 +100,49 @@ pub fn covers(rules: &[String], path: &str) -> bool {
 
 /// How specific the closest match for a path is: the number of directories deep
 /// that it is, and then whether it is an exact one.
-fn closest(rules: &[String], path: &str) -> Option<(usize, bool)> {
-    let ends = path.match_indices('/').map(|(at, _)| at);
+pub type Closeness = (usize, bool);
 
-    let parts = ends
-        .chain([path.len()])
-        .filter_map(|end| path.get(..end))
-        .enumerate()
-        .collect::<Vec<_>>();
+/// Something to compare paths with, which is a path or a pattern. It is about
+/// everything inside of what it matches.
+pub struct Matcher {
+    exact: String,
+    pattern: Option<Pattern>,
+}
 
-    rules
-        .iter()
-        .flat_map(|rule| {
-            let pattern = Pattern::new(rule).ok();
+impl Matcher {
+    pub fn new(rule: &str) -> Self {
+        Self {
+            exact: rule.to_lowercase(),
+            pattern: Pattern::new(rule).ok(),
+        }
+    }
 
-            parts.iter().filter_map(move |&(depth, part)| {
-                let exact = rule.to_lowercase() == part.to_lowercase();
+    /// How closely it matches a path, or `None` if it does not.
+    pub fn closeness(&self, path: &str) -> Option<Closeness> {
+        let ends = path.match_indices('/').map(|(at, _)| at);
+
+        ends.chain([path.len()])
+            .filter_map(|end| path.get(..end))
+            .enumerate()
+            .filter_map(|(depth, part)| {
+                let exact = self.exact == part.to_lowercase();
 
                 let matches = exact
-                    || pattern
+                    || self
+                        .pattern
                         .as_ref()
                         .is_some_and(|pattern| pattern.matches_with(part, OPTIONS));
 
                 matches.then_some((depth, exact))
             })
-        })
+            .max()
+    }
+}
+
+fn closest(rules: &[String], path: &str) -> Option<Closeness> {
+    rules
+        .iter()
+        .filter_map(|rule| Matcher::new(rule).closeness(path))
         .max()
 }
 

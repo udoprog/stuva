@@ -2,13 +2,17 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
+use std::slice;
 
-use crate::classify::{Class, Classes};
+use crate::classify::chosen::{Classification, Classified, Unused};
+use crate::classify::{Class, Classes, Kind};
 use crate::db::Install;
 use crate::dirs::Dirs;
 use crate::entry::Exposure;
 use crate::format::Format;
+use crate::hint::Hints;
 use crate::identify::{Found, Identity};
+use crate::kept;
 use crate::platform::Host;
 use crate::strategy::{self, Context, LinkKind, Outcome};
 use crate::tree::{Node, NodeKind, Tree};
@@ -219,6 +223,7 @@ pub fn installed(
     tree: &Tree,
     exposure: &Exposure,
     classes: &Classes,
+    classified: &Classified,
     dirs: &Dirs,
 ) -> String {
     let mut out = String::new();
@@ -237,7 +242,66 @@ pub fn installed(
 
         exposes(&mut out, dirs, exposure, what)?;
         write_classes(&mut out, classes)?;
-        write_structure(&mut out, tree)
+        write_structure(&mut out, tree)?;
+
+        let mut hints = Hints::default();
+        hints.classify(name, "<PATH>");
+        hints.reset_classes(name, classified);
+        hints.write(&mut out)
+    };
+
+    // Writing to a string does not fail.
+    _ = write();
+    out
+}
+
+/// Describe what the files at `path` in an install are used as.
+pub fn classes_at(
+    install: &Install,
+    exposure: &Exposure,
+    classes: &Classes,
+    classified: &Classified,
+    path: &str,
+) -> String {
+    let mut out = String::new();
+
+    let mut write = || {
+        let Install { name, version, .. } = install;
+        writeln!(out, "{} in {name} {version}", sanitize(path))?;
+
+        let of = [path.to_owned()];
+
+        // What has been decided for something else can be about it as well.
+        let is_about = |c: &Classification| {
+            kept::covers(&of, &c.path) || kept::covers(slice::from_ref(&c.path), path)
+        };
+
+        for classification in classified.iter().filter(|c| is_about(c)) {
+            let of = sanitize(&classification.path);
+            writeln!(out, "  {of} as {}, as chosen", classification.describe())?;
+        }
+
+        for unused in &exposure.automatic.unused {
+            if is_about(&unused.classification) {
+                let reason = sanitize(&unused.reason);
+                writeln!(out, "  which makes no difference, since {reason}")?;
+            }
+        }
+
+        if classes.all.is_empty() {
+            writeln!(out, "\nit is not used as anything")?;
+        }
+
+        write_classes(&mut out, classes)?;
+
+        let mut hints = Hints::default();
+        hints.classify(name, path);
+
+        if classified.get(path).is_some() {
+            hints.reset_class(name, path);
+        }
+
+        hints.write(&mut out)
     };
 
     // Writing to a string does not fail.
@@ -274,6 +338,21 @@ fn exposes(out: &mut String, dirs: &Dirs, exposure: &Exposure, what: &str) -> co
         }
     }
 
+    if !exposure.automatic.unused.is_empty() {
+        writeln!(out, "\nclassified by you, without a use for it:")?;
+
+        for Unused {
+            classification,
+            reason,
+            ..
+        } in &exposure.automatic.unused
+        {
+            let what = classification.describe();
+            let path = sanitize(&classification.path);
+            writeln!(out, "  {path} as {what}: {}", sanitize(reason))?;
+        }
+    }
+
     Ok(())
 }
 
@@ -304,12 +383,17 @@ fn write_classes(out: &mut String, classes: &Classes) -> core::fmt::Result {
                 .filter_map(|class| class.program.as_deref())
                 .collect::<Vec<_>>();
 
+            // There is nothing to compare it to.
+            let priority = match class.kind {
+                Kind::None => String::from("-"),
+                _ => class.priority.to_string(),
+            };
+
             write!(
                 out,
-                "  {} {:<10} {:>7}  {}",
+                "  {} {:<10} {priority:>7}  {}",
                 if class.used { '*' } else { ' ' },
                 class.kind.as_str(),
-                class.priority,
                 sanitize(class.path.as_str()),
             )?;
 

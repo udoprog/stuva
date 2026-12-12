@@ -133,6 +133,13 @@ pub async fn describe(app: &App, env: &Env, installs: &[Install]) -> Result<Stri
             field(&mut out, "  ", "ignores", &rules.ignore.join(", "))?;
         }
 
+        if !entrypoints.classified.is_empty() {
+            let classes = entrypoints.classified.iter();
+            let classes = classes.map(|c| format!("{} as {}", c.path, c.describe()));
+            let classes = classes.collect::<Vec<_>>().join(", ");
+            field(&mut out, "  ", "classes", &classes)?;
+        }
+
         let programs = active.iter().flat_map(|(_, exposed)| exposed);
 
         let programs = programs
@@ -226,6 +233,11 @@ pub async fn describe(app: &App, env: &Env, installs: &[Install]) -> Result<Stri
                 let command = format!("stuva files {verb} {package}{paths}");
                 hints.add("undecided", command);
             }
+        }
+
+        // There has to be a version in use to change it in.
+        if active.is_some() {
+            hints.reset_classes(name, &entrypoints.classified);
         }
 
         hints.each("in use", others, "<VERSION>", |version| {

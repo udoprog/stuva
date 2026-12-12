@@ -1,6 +1,7 @@
 //! Finding the icon of a program among the files of a package.
 
 use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
 
@@ -21,8 +22,19 @@ const SCALABLE: u32 = 2 * MAX_WIDTH;
 const BY_NAME: u32 = 100_000;
 const BY_PLACE: u32 = 10_000;
 
-/// More than that of any file, for what is bundled with the program itself.
+/// More than that of any file which is found, for what is bundled with the
+/// program itself and for what its desktop entry names.
 pub const BUNDLED: u32 = 10 * BY_NAME;
+
+/// What the user has told about the files that could be icons, which goes before
+/// what is worked out here.
+#[derive(Debug, Default, Clone)]
+pub struct Pictures {
+    /// Those which are icons, with their priorities.
+    pub icons: BTreeMap<RelativePathBuf, u32>,
+    /// What is not to be used as anything.
+    pub none: BTreeSet<RelativePathBuf>,
+}
 
 /// What has to be known about a program to find its icon.
 pub struct Wanted<'a> {
@@ -31,6 +43,7 @@ pub struct Wanted<'a> {
     /// Where the program is in the package.
     pub program: &'a RelativePath,
     pub package: &'a str,
+    pub pictures: &'a Pictures,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,13 +61,23 @@ pub struct Candidate {
     pub ty: Type,
     /// The one with the highest is the best.
     pub priority: u32,
-    ranks: Ranks,
+    /// `None` if it is the user who has told that it is one.
+    ranks: Option<Ranks>,
 }
 
 impl Candidate {
+    /// Whether it is the user who has told that it is an icon.
+    pub fn is_chosen(&self) -> bool {
+        self.ranks.is_none()
+    }
+
     /// What makes it look like the icon of the program.
     pub fn why(&self) -> &'static str {
-        match (self.ranks.name, self.ranks.place) {
+        let Some(Ranks { name, place }) = self.ranks else {
+            return CLASSIFIED;
+        };
+
+        match (name, place) {
             (3.., 1..) => "named after the program, and where icons belong",
             (3.., 0) => "named after the program",
             (1.., 1..) => "named after the package, and where icons belong",
@@ -69,6 +92,9 @@ struct Ranks {
     name: u32,
     place: u32,
 }
+
+/// Why something has the priority that it does if the user has said so.
+pub const CLASSIFIED: &str = "classified by you";
 
 /// Whether a file is called something that an icon can be.
 pub fn is_image(path: &RelativePath) -> bool {
@@ -104,17 +130,24 @@ pub fn candidates<'a>(
         .filter_map(|path| candidate(path, wanted, head))
         .collect::<Vec<_>>();
 
-    out.sort_by(|a, b| (Reverse(a.priority), &a.path).cmp(&(Reverse(b.priority), &b.path)));
+    out.sort_by(|a, b| {
+        let key = |c: &Candidate| Reverse((c.priority, c.is_chosen()));
+        (key(a), &a.path).cmp(&(key(b), &b.path))
+    });
     out
 }
 
 /// Whether a file is called something, or is somewhere, that could make it the
 /// icon of a program.
 pub fn is_likely(path: &RelativePath, wanted: &Wanted<'_>) -> bool {
-    ranks(path, wanted).is_some()
+    wanted.pictures.icons.contains_key(path) || ranks(path, wanted).is_some()
 }
 
 fn ranks(path: &RelativePath, wanted: &Wanted<'_>) -> Option<Ranks> {
+    if wanted.pictures.none.contains(path) {
+        return None;
+    }
+
     if !is_image(path) || is_vendored(path) || path.iter().any(is_screenshots) {
         return None;
     }
@@ -137,6 +170,17 @@ fn candidate(
     wanted: &Wanted<'_>,
     head: &dyn Fn(&RelativePath) -> Option<Vec<u8>>,
 ) -> Option<Candidate> {
+    if let Some(&priority) = wanted.pictures.icons.get(path) {
+        let (ty, ..) = measure(path, &head(path)?)?;
+
+        return Some(Candidate {
+            path: path.to_owned(),
+            ty,
+            priority,
+            ranks: None,
+        });
+    }
+
     let ranks @ Ranks { name, place } = ranks(path, wanted)?;
     let (ty, width, height) = measure(path, &head(path)?)?;
 
@@ -151,7 +195,7 @@ fn candidate(
         path: path.to_owned(),
         ty,
         priority,
-        ranks,
+        ranks: Some(ranks),
     })
 }
 
@@ -296,7 +340,7 @@ mod tests {
     use ico::IconImage;
     use relative_path::{RelativePath, RelativePathBuf};
 
-    use super::{Type, Wanted, candidates, heads};
+    use super::{BUNDLED, Pictures, Type, Wanted, candidates, heads};
     use crate::fs::MemoryFs;
     use crate::icon::png;
 
@@ -309,6 +353,10 @@ mod tests {
 
     /// Everything that is found for `bin/my-app` in the package `suite`.
     fn find(files: &[(&str, Vec<u8>)]) -> Vec<String> {
+        find_with(files, &Pictures::default())
+    }
+
+    fn find_with(files: &[(&str, Vec<u8>)], pictures: &Pictures) -> Vec<String> {
         let fs = MemoryFs::new();
 
         for (path, data) in files {
@@ -319,6 +367,7 @@ mod tests {
             command: "my-app",
             program: RelativePath::new("bin/my-app"),
             package: "suite",
+            pictures,
         };
 
         let find =
@@ -389,6 +438,36 @@ mod tests {
         assert!(found.is_empty(), "{found:?}");
     }
 
+    /// Those that the user has told to be icons do not have to look like one.
+    #[test]
+    fn chosen() {
+        let files = [
+            ("vendor/a.png", image(160, 90)),
+            ("docs/b.png", image(32, 32)),
+            ("my-app.png", image(32, 32)),
+            ("suite.png", image(32, 32)),
+            ("damaged.png", b"text".to_vec()),
+        ];
+
+        let mut pictures = Pictures::default();
+
+        for (path, priority) in [
+            ("vendor/a.png", 1),
+            ("docs/b.png", BUNDLED),
+            ("suite.png", 400_032),
+            ("damaged.png", u32::MAX),
+        ] {
+            pictures.icons.insert(path.into(), priority);
+        }
+
+        let expected = ["docs/b.png", "suite.png", "my-app.png", "vendor/a.png"];
+        assert_eq!(find_with(&files, &pictures), expected);
+
+        pictures.icons.clear();
+        pictures.none.insert("my-app.png".into());
+        assert_eq!(find_with(&files, &pictures), ["suite.png"]);
+    }
+
     #[test]
     fn types() {
         let fs = MemoryFs::new();
@@ -400,6 +479,7 @@ mod tests {
             command: "renamed",
             program: RelativePath::new("a.exe"),
             package: "b",
+            pictures: &Pictures::default(),
         };
 
         let paths = ["a.ICO", "b/a.svg", "gone/a.png"].map(RelativePathBuf::from);

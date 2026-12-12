@@ -2,6 +2,7 @@
 //! Nothing in here touches the actual filesystem.
 
 mod choosing;
+mod classify;
 mod current;
 mod editing;
 mod edits;
