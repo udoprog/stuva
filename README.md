@@ -71,7 +71,8 @@ packages, see [Installing stuva][installing].
   switches between them.
 * **It says so when it doesn't know.** If stuva can't tell how to install an
   archive it changes nothing, and shows what is in it along with what it could
-  and could not figure out.
+  and could not figure out. You can have it stowed anyway, and name what to
+  run yourself.
 * **It asks before it compromises.** If a project only has something for Windows,
   stuva offers to install that and run it through Wine, or Proton from Steam. It
   can add it to your menu of applications, and remembers what you decided.

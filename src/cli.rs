@@ -5,11 +5,12 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 use clap::{ArgAction, Args, Parser, Subcommand};
 
-use crate::app::{self, App, Options};
+use crate::app::{self, AddOptions, App, Options};
 use crate::blocking::run_blocking;
 use crate::config::Config;
 use crate::db::Package;
 use crate::dirs::Dirs;
+use crate::entry::Kind;
 use crate::identify;
 use crate::info;
 use crate::platform::Platform;
@@ -49,6 +50,17 @@ enum Command {
         sources: Vec<String>,
         #[command(flatten)]
         identity: IdentityArgs,
+        /// Only unpack it, without exposing anything in it.
+        ///
+        /// Use `stuva entry add` to name what to run in it. This is remembered
+        /// for when the same thing is updated or installed again.
+        #[arg(long, conflicts_with = "no_stow")]
+        stow: bool,
+        /// Expose what is in it after all, if it was only stowed before.
+        #[arg(long)]
+        no_stow: bool,
+        #[command(flatten)]
+        missing: MissingArgs,
         /// Replace the same version if it is already installed, and files
         /// which are in the way.
         #[arg(short, long)]
@@ -74,9 +86,19 @@ enum Command {
     Use {
         /// The version to use, as <name>@<version>.
         package: String,
+        #[command(flatten)]
+        missing: MissingArgs,
         /// Replace files which are in the way.
         #[arg(short, long)]
         force: bool,
+    },
+    /// Manage what packages are run by.
+    ///
+    /// What you name yourself is remembered for every version of a package, and
+    /// goes before what stuva comes up with on its own.
+    Entry {
+        #[command(subcommand)]
+        command: EntryCommand,
     },
     /// Remove what is installed.
     ///
@@ -134,6 +156,8 @@ enum Command {
         /// Include pre-releases.
         #[arg(long)]
         pre: bool,
+        #[command(flatten)]
+        missing: MissingArgs,
     },
     /// Manage the cache of downloaded archives.
     Cache {
@@ -146,6 +170,71 @@ enum Command {
         #[arg(short, long)]
         force: bool,
     },
+}
+
+#[derive(Subcommand)]
+enum EntryCommand {
+    /// Name something to run in a package.
+    Add {
+        /// The name of the package.
+        package: String,
+        /// The file to run, relative to the directory of the package. What looks
+        /// like programs is listed if this is left out.
+        path: Option<String>,
+        /// What to run it by, instead of the name of the file.
+        #[arg(long = "as", value_name = "NAME")]
+        name: Option<String>,
+        /// How to run it, instead of what is determined from the file.
+        #[arg(long, value_enum)]
+        kind: Option<Kind>,
+        #[command(flatten)]
+        menu: MenuArgs,
+        /// Replace files which are in the way.
+        #[arg(short, long)]
+        force: bool,
+    },
+    /// List what packages are run by.
+    #[command(visible_alias = "ls")]
+    List {
+        /// The name of a package, which is all of them by default.
+        package: Option<String>,
+    },
+    /// Remove something that a package is run by.
+    ///
+    /// Something which stuva came up with on its own stays removed when the
+    /// package is updated.
+    #[command(visible_alias = "rm")]
+    Remove {
+        /// The name of the package.
+        package: String,
+        /// What it is run by.
+        name: String,
+    },
+}
+
+#[derive(Args)]
+struct MissingArgs {
+    /// Go on without an entrypoint that you have added, if what it runs is no
+    /// longer there. It is forgotten. Can be repeated.
+    #[arg(long = "allow-missing", value_name = "NAME")]
+    allow_missing: Vec<String>,
+}
+
+#[derive(Args)]
+struct MenuArgs {
+    /// Add the graphical programs for Windows in it to the menu of
+    /// applications, which is remembered as well.
+    #[arg(long, conflicts_with = "no_desktop")]
+    desktop: bool,
+    /// Do not add anything to the menu of applications, nor ask about it.
+    #[arg(long)]
+    no_desktop: bool,
+}
+
+impl MenuArgs {
+    fn desktop(&self) -> Option<bool> {
+        (self.desktop || self.no_desktop).then_some(self.desktop)
+    }
 }
 
 #[derive(Subcommand)]
@@ -173,13 +262,8 @@ struct IdentityArgs {
     /// for when the same thing is updated or installed again.
     #[arg(long, value_name = "PLATFORM", value_parser = platform)]
     platform: Option<Platform>,
-    /// Add the graphical programs for Windows in it to the menu of
-    /// applications, which is remembered as well.
-    #[arg(long, conflicts_with = "no_desktop")]
-    desktop: bool,
-    /// Do not add anything to the menu of applications, nor ask about it.
-    #[arg(long)]
-    no_desktop: bool,
+    #[command(flatten)]
+    menu: MenuArgs,
     /// The recipe to install it by, if several of them match or the wrong one
     /// does, or `none` to not use any. This is remembered as well.
     #[arg(long, value_name = "NAME")]
@@ -206,7 +290,7 @@ impl IdentityArgs {
             version,
             asset: self.asset.clone(),
             platform: self.platform,
-            desktop: (self.desktop || self.no_desktop).then_some(self.desktop),
+            desktop: self.menu.desktop(),
             recipe: self.recipe.clone(),
             force,
             ..Options::default()
@@ -233,10 +317,15 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
         Command::Install {
             sources,
             identity,
+            stow,
+            no_stow,
+            missing,
             force,
         } => {
             let options = Options {
                 ask: true,
+                stow: (stow || no_stow).then_some(stow),
+                allow_missing: missing.allow_missing,
                 ..identity.options(force)?
             };
 
@@ -257,11 +346,8 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             let any = results.iter().any(Result::is_ok);
             let ok = finish(ui, results);
 
-            if any && !app.dirs.bin_in_path(env, fs) {
-                tracing::warn!(
-                    "{} is not in your PATH, so what is installed can't be run by its name",
-                    app.dirs.bin.display()
-                );
+            if any && !stow {
+                check_path(&app, system);
             }
 
             Ok(ok)
@@ -299,12 +385,69 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             ui.print(&text);
             Ok(true)
         }
-        Command::Use { package, force } => {
+        Command::Use {
+            package,
+            missing,
+            force,
+        } => {
             let _lock = app.lock().await?;
-            let package = app.activate(&package, force).await?;
+            let package = app
+                .activate(&package, force, &missing.allow_missing)
+                .await?;
             tracing::info!("using {} {}", package.name, package.version);
             Ok(true)
         }
+        Command::Entry { command } => match command {
+            EntryCommand::Add {
+                package,
+                path,
+                name,
+                kind,
+                menu,
+                force,
+            } => {
+                let options = AddOptions {
+                    name,
+                    kind,
+                    desktop: menu.desktop(),
+                    force,
+                };
+
+                let _lock = app.lock().await?;
+                app.add_entrypoint(&package, path.as_deref(), options)
+                    .await?;
+                check_path(&app, system);
+                Ok(true)
+            }
+            EntryCommand::List { package } => {
+                let listed = app.list_entrypoints(package.as_deref()).await?;
+                ui.close();
+
+                let rows = listed.into_iter().map(|entry| {
+                    let origin = if entry.explicit {
+                        "explicit"
+                    } else {
+                        "automatic"
+                    };
+
+                    [
+                        entry.package,
+                        entry.name,
+                        entry.kind.map_or("-", Kind::as_str).to_owned(),
+                        origin.to_owned(),
+                        entry.path,
+                    ]
+                });
+
+                ui.print(&table(rows.collect()));
+                Ok(true)
+            }
+            EntryCommand::Remove { package, name } => {
+                let _lock = app.lock().await?;
+                app.remove_entrypoint(&package, &name).await?;
+                Ok(true)
+            }
+        },
         Command::Remove { packages, force } => {
             let _lock = app.lock().await?;
             let packages = select(&app, &packages).await?;
@@ -406,7 +549,11 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             ui.print(&table(rows.collect()));
             Ok(finish(ui, errors))
         }
-        Command::Update { packages, pre } => {
+        Command::Update {
+            packages,
+            pre,
+            missing,
+        } => {
             let _lock = app.lock().await?;
             let packages = select(&app, &packages).await?;
             let (updates, errors) = partition(app.outdated(packages, pre).await?);
@@ -416,7 +563,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                 return Ok(true);
             }
 
-            let mut results = app.update(updates).await?;
+            let mut results = app.update(updates, &missing.allow_missing).await?;
             results.extend(errors);
             Ok(finish(ui, results))
         }
@@ -445,6 +592,16 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
         },
         // Dealt with above, since it needs none of the rest.
         Command::SelfUpdate { .. } => Ok(true),
+    }
+}
+
+/// Warn if what is exposed can't be found.
+fn check_path(app: &App, system: &System) {
+    if !app.dirs.bin_in_path(&system.env, &*system.fs) {
+        tracing::warn!(
+            "{} is not in your PATH, so what is installed can't be run by its name",
+            app.dirs.bin.display()
+        );
     }
 }
 

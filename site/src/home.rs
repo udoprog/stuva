@@ -138,7 +138,7 @@ const PROMISES: &[(&str, &str)] = &[
     ),
     (
         "It says so when it doesn't know",
-        "When stuva can't tell how to install something it changes nothing, and shows you what it found and what it was missing.",
+        "When stuva can't tell how to install something it changes nothing, and shows you what it found and what it was missing. You can have it stowed anyway, and name what to run yourself.",
     ),
     (
         "It leaves your files alone",

@@ -154,21 +154,19 @@ pub fn prepare(
 
                     icon.clone()
                 } else {
-                    let sibling = |area, kind: &[LinkKind]| {
+                    let sibling = |kind| {
                         links
                             .iter()
-                            .find(|l| {
-                                l.area == area && kind.contains(&l.kind) && l.source == link.source
-                            })
-                            .map(|l| (l.dest.as_str(), l.dest.to_path(dirs.area(area))))
+                            .find(|l| l.kind == kind && l.program() == link.program())
+                            .map(|l| (l.dest.as_str(), l.dest.to_path(dirs.area(l.area))))
                     };
 
-                    let Some((command, program)) = sibling(Area::Bin, &[LinkKind::Wine]) else {
+                    let Some((command, program)) = sibling(LinkKind::Wine) else {
                         continue;
                     };
 
                     let icon = match &found.icon {
-                        Some(..) => sibling(Area::Data, &[LinkKind::Icon]),
+                        Some(..) => sibling(LinkKind::Icon),
                         None => None,
                     };
 
@@ -282,9 +280,7 @@ pub fn remove(fs: &dyn Filesystem, dirs: &Dirs, name: &str, path: &Path) -> Resu
 
 /// Test if something is still exposed the way it was.
 pub fn intact(fs: &dyn Filesystem, package: &Path, placed: &Placed) -> bool {
-    let Some(path) = placed.path.as_deref().map(Path::new) else {
-        return true;
-    };
+    let path = Path::new(&placed.path);
 
     match placed.checksum {
         Some(expected) => {

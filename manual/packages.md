@@ -40,6 +40,9 @@ If the same file is there in several formats, the first of `.tar.gz`, `.zip`,
 If there is only something for Windows, stuva asks if you want that instead. See
 [Programs for Windows](windows.md).
 
+If stuva can't tell what to run in an archive, `--stow` unpacks it and leaves
+that up to you. See [Choosing what to run](entrypoints.md).
+
 Updates stay with the same variant. Where GitHub provides a checksum of the
 file, what was downloaded has to match it.
 
@@ -115,7 +118,8 @@ ripgrep
 
 The platform, whether it is in the menu of applications and any
 [recipe](recipes.md) that you have chosen are about the package as a whole, while
-the rest is told for each version. `<name>@<version>` limits it
+the rest is told for each version. What you have [named
+yourself](entrypoints.md) is marked as explicit. `<name>@<version>` limits it
 to one of them. Something which was not installed from GitHub is shown with the
 URL that it came from, and programs for Windows with [where they keep their
 files](windows.md#where-they-keep-their-files).
@@ -140,6 +144,10 @@ can't be updated this way.
 
 If a release does not have a file for your platform yet, stuva goes with the
 newest one that does.
+
+If something that you have [named yourself](entrypoints.md) is no longer there in
+a new version, that package is left as it is until you have [agreed to
+it](entrypoints.md#when-one-would-disappear).
 
 ## Switching between versions
 
@@ -236,4 +244,6 @@ and includes what is logged by the libraries which stuva uses.
 ## Next
 
 * [Programs for Windows](windows.md) is about running those through Wine.
+* [Choosing what to run](entrypoints.md) is about naming something in a package
+  yourself.
 * [How archives are installed](strategies.md) explains what goes where, and why.

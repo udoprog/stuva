@@ -589,6 +589,51 @@ async fn windows_program_with_scripts_for_linux() {
 
 #[tokio::test]
 #[cfg(target_os = "linux")]
+async fn named_scripts_get_the_same_prefix() {
+    let env = Env::new().await;
+    release_larp(&env, "v1.0", &["linux"]);
+    let output = env.ok(&["install", "owner/larp", "--stow"]).await;
+    assert!(!output.stderr.contains("larp-setup"), "{output:#?}");
+    env.ok(&["entry", "add", "larp", "linux/build.sh"]).await;
+    let added = env.text("bin/build.sh");
+    let prefix = env.path("share/stuva/prefixes/larp/scripts");
+    let expected = format!("\nwine_prefix='{}'\n", prefix.display());
+    assert!(added.contains(&expected), "{added}");
+    let output = env.ok(&["entry", "list"]).await;
+    assert_eq!(
+        output.stdout,
+        "larp  build.sh  script  explicit  linux/build.sh\n"
+    );
+
+    // However it is exposed.
+    release_larp(&env, "v2.0", &["linux"]);
+    env.ok(&["update"]).await;
+    assert!(env.text("bin/build.sh").contains(&expected));
+    env.ok(&["use", "larp@1.0"]).await;
+    assert_eq!(env.text("bin/build.sh"), added);
+
+    // What was not told while it was stowed is once it no longer is.
+    let args = ["install", "owner/larp@v1.0", "--no-stow"];
+    let output = env.ok(&args).await;
+    assert!(output.stderr.contains("Run larp-setup"), "{output:#?}");
+    assert_eq!(env.commands(), ["build.sh", "larp", "larp-setup"]);
+
+    // Those of anything else do not.
+    let args = [
+        "install",
+        "owner/larp@v1.0",
+        "--recipe",
+        "none",
+        "--stow",
+        "--asset",
+        "FULL",
+    ];
+    env.ok(&args).await;
+    assert!(!env.text("bin/build.sh").contains("wine_prefix"));
+}
+
+#[tokio::test]
+#[cfg(target_os = "linux")]
 async fn scripts_go_before_running_it_directly() {
     let env = Env::new().await;
     let put = |name: &str, data: Vec<u8>| {

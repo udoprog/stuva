@@ -119,6 +119,24 @@ pub struct Link {
     pub kind: LinkKind,
 }
 
+impl Link {
+    /// The name of the program which this exposes, or was generated for.
+    pub fn program(&self) -> Option<&str> {
+        let dest = self.dest.as_str();
+
+        match self.kind {
+            _ if self.area == Area::Bin => Some(dest),
+            LinkKind::Launcher => dest
+                .strip_prefix("applications/")
+                .and_then(|name| name.strip_suffix(".desktop")),
+            LinkKind::Icon => dest
+                .strip_prefix("stuva/icons/")
+                .and_then(|name| name.strip_suffix(".png")),
+            _ => None,
+        }
+    }
+}
+
 /// How to install an archive.
 #[derive(Debug, Default, Clone)]
 pub struct Plan {
@@ -341,7 +359,7 @@ impl Context<'_> {
 }
 
 /// The name of a program without the extension that those for Windows have.
-fn without_exe(name: &str) -> &str {
+pub fn without_exe(name: &str) -> &str {
     match name.rsplit_once('.') {
         Some((stem, ext)) if !stem.is_empty() && ext.eq_ignore_ascii_case("exe") => stem,
         _ => name,

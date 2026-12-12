@@ -1,0 +1,594 @@
+//! What packages are run by, and packages that are only stowed.
+
+use crate::fixtures::{Item, program, tar_gz, target};
+use crate::server::Asset;
+use crate::windows::windows_program;
+use crate::{Env, icon, pairs, release_vodka, vodka_zip};
+
+/// Which none of the strategies know what to do with.
+const KIT: &[&str] = &["tools/run", "tools/go.sh", "extra/app.exe"];
+
+impl Env {
+    /// Release a version of something which has the given files, out of those
+    /// that it can have.
+    fn kit(&self, version: &str, files: &[&str]) {
+        let (_, image) = icon(1);
+        let app = windows_program(true, Some("App"), &[(32, &image)]);
+
+        let mut items = vec![
+            Item::File("README.md", b"readme"),
+            Item::File("tools/data.txt", b"data"),
+            Item::Script("tools/other.sh", b"#!/bin/sh\n"),
+            Item::Program("tools/other", program("other")),
+        ];
+
+        for file in files {
+            items.push(match *file {
+                "extra/app.exe" => Item::File(file, &app),
+                file if file.ends_with(".sh") => Item::Script(file, b"#!/bin/sh\n"),
+                file => Item::Program(file, program(version)),
+            });
+        }
+
+        let name = format!("kit-{version}-{}.tar.gz", target());
+        let asset = Asset::new(&name, tar_gz(&items));
+        self.server
+            .release("owner/kit", &format!("v{version}"), vec![asset]);
+    }
+
+    /// Stow the first version, with entrypoints to everything in it.
+    async fn stowed(&self) {
+        self.kit("1.0", KIT);
+        self.ok(&["install", "owner/kit", "--stow"]).await;
+
+        for path in KIT {
+            self.ok(&["entry", "add", "kit", path]).await;
+        }
+    }
+
+    async fn entries(&self) -> String {
+        self.ok(&["entry", "list"]).await.stdout
+    }
+
+    async fn verifies(&self) {
+        let output = self.ok(&["verify"]).await;
+        assert!(!output.stdout.contains("changed"), "{output:#?}");
+    }
+}
+
+#[tokio::test]
+async fn stowing_exposes_nothing() {
+    let env = Env::new().await;
+    env.kit("1.0", KIT);
+
+    let output = env
+        .fails(&["install", "owner/kit"], "does not know how to install")
+        .await;
+    assert!(output.stderr.contains("use --stow to"), "{output:#?}");
+
+    let output = env.ok(&["install", "owner/kit", "--stow"]).await;
+    assert!(output.stderr.contains("✓ Stowed kit 1.0\n"), "{output:#?}");
+    assert!(
+        output.stderr.contains("use `stuva entry add kit <path>`"),
+        "{output:#?}"
+    );
+    assert!(env.exists(env.package("kit/1.0/tools/run")));
+    assert!(env.bin().is_empty());
+    assert_eq!(env.entries().await, "");
+
+    let output = env.ok(&["info", "kit"]).await;
+    assert!(output.stdout.contains("  stowed    yes"), "{output:#?}");
+    assert!(output.stdout.contains("    exposes   nothing\n"));
+
+    // Which is remembered, even for what could be exposed.
+    env.kit("2.0", &["kit"]);
+    let output = env.ok(&["update"]).await;
+    assert!(
+        output.stderr.contains("✓ Stowed kit 2.0, up from 1.0\n"),
+        "{output:#?}"
+    );
+    assert!(env.bin().is_empty());
+    let output = env.ok(&["inspect", "owner/kit"]).await;
+    assert!(output.stdout.contains("\nexposes nothing\n"), "{output:#?}");
+
+    // Until something else is asked for, which does not unpack it again.
+    env.put(env.package("kit/2.0/mine"), b"mine");
+    let output = env.ok(&["install", "owner/kit", "--no-stow"]).await;
+    assert!(output.stderr.contains("Changed how kit 2.0"), "{output:#?}");
+    assert_eq!(env.bin(), pairs(&[("kit", "kit/2.0/kit")]));
+    env.ok(&["install", "owner/kit", "--stow"]).await;
+    assert!(env.bin().is_empty());
+    assert!(env.exists(env.package("kit/2.0/mine")));
+}
+
+#[tokio::test]
+async fn stowing_still_needs_to_be_safe() {
+    let env = Env::new().await;
+
+    for (file, item, expected) in [
+        (
+            "bad-1.0.tar.gz",
+            Item::Raw("../x", b"x"),
+            "can't be unpacked",
+        ),
+        ("bad.tar.gz", Item::File("x", b"x"), "use --as bad@"),
+    ] {
+        let path = env.path(file);
+        env.put(&path, tar_gz(&[item, Item::File("y", b"y")]));
+        let args = ["install", path.to_str().unwrap(), "--stow"];
+        env.fails(&args, expected).await;
+    }
+
+    assert_eq!(env.ok(&["list"]).await.stdout, "");
+}
+
+#[tokio::test]
+async fn kinds_are_worked_out() {
+    let env = Env::new().await;
+    env.kit("1.0", KIT);
+    env.ok(&["install", "owner/kit", "--stow"]).await;
+
+    let output = env.ok(&["entry", "add", "kit", "./tools/run"]).await;
+    let expected = "✓ Added run to kit 1.0, which links to tools/run\n";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+    assert_eq!(env.read(env.path("bin/run")), program("1.0"));
+
+    let args = ["entry", "add", "kit", "tools/go.sh", "--as", "go"];
+    let output = env.ok(&args).await;
+    assert!(output.stderr.contains("which runs"), "{output:#?}");
+    let script = env.text("bin/go");
+    let path = env.package("kit/1.0/tools/go.sh");
+    assert!(script.contains(&format!("exec '{}'", path.display())));
+
+    // Which is asked about the menu, like it is when it is installed.
+    let args = ["entry", "add", "kit", "extra/app.exe"];
+    let output = env.answer(&args, "y\n").await;
+    assert!(output.ok, "{output:#?}");
+    assert!(
+        output
+            .stderr
+            .contains("Add app to the menu of applications? [y/N]"),
+        "{output:#?}"
+    );
+    assert!(
+        output
+            .stderr
+            .contains("which uses Wine to run extra/app.exe and is in the menu"),
+        "{output:#?}"
+    );
+    let prefix = env.path("share/stuva/prefixes/kit/wine");
+    assert!(
+        env.text("bin/app")
+            .contains(&format!("wine_prefix='{}'", prefix.display()))
+    );
+    let desktop = env.path("share/applications/app.desktop");
+    assert!(env.exists(&desktop));
+    assert!(env.exists(env.path("share/stuva/icons/app.png")));
+
+    assert_eq!(
+        env.entries().await,
+        "kit  app  wine    explicit  extra/app.exe\nkit  go   script  explicit  tools/go.sh\nkit  run  link    explicit  tools/run\n"
+    );
+
+    let output = env.ok(&["info", "kit"]).await;
+    let expected = format!(
+        "      {} links to tools/run (explicit)\n",
+        env.path("bin/run").display()
+    );
+    assert!(output.stdout.contains(&expected), "{output:#?}");
+    assert!(output.stdout.contains("  menu      yes\n"), "{output:#?}");
+    assert!(output.stdout.contains("  prefixes\n"), "{output:#?}");
+
+    // Everything that was generated is checked, and removed.
+    env.verifies().await;
+    let before = env.read(&desktop);
+    env.put(&desktop, b"mine");
+    assert!(!env.run(&["verify"]).await.ok);
+    env.put(&desktop, before);
+
+    // Adding it again changes the rest of it.
+    let output = env
+        .ok(&["entry", "add", "kit", "extra/app.exe", "--no-desktop"])
+        .await;
+    assert!(output.stderr.contains("Changed app in"), "{output:#?}");
+    assert!(!env.exists(&desktop));
+    let output = env.ok(&["entry", "add", "kit", "extra/app.exe"]).await;
+    assert!(output.stderr.contains("already is"), "{output:#?}");
+
+    env.ok(&["entry", "remove", "kit", "app"]).await;
+    assert_eq!(env.commands(), ["go", "run"]);
+
+    // Along with the last version.
+    env.ok(&["remove", "kit"]).await;
+    assert!(env.bin().is_empty());
+    env.ok(&["install", "owner/kit", "--stow"]).await;
+    assert_eq!(env.entries().await, "");
+}
+
+#[tokio::test]
+async fn explains_what_can_not_be_run() {
+    let env = Env::new().await;
+    env.kit("1.0", KIT);
+    env.fs
+        .put(env.path("outside"), b"#!/bin/sh\n".as_slice())
+        .unwrap();
+    env.ok(&["install", "owner/kit", "--stow"]).await;
+
+    let add = |path| ["entry", "add", "kit", path];
+
+    for args in [&["entry", "add", "kit"][..], &add("run"), &add("tools")] {
+        let output = env.fails(args, "these look like programs:").await;
+        let expected =
+            "\n  extra/app.exe\n  tools/go.sh\n  tools/other\n  tools/other.sh\n  tools/run\n";
+        assert!(output.stderr.ends_with(expected), "{output:#?}");
+    }
+
+    for (path, expected) in [
+        ("../x", "has to be the path of a file inside of kit 1.0"),
+        ("/outside", "has to be the path of a file inside of kit 1.0"),
+        ("tools/data.txt", "tools/data.txt is not a program"),
+    ] {
+        env.fails(&add(path), expected).await;
+    }
+
+    // Even if it got there some other way.
+    let link = env.package("kit/1.0/link");
+    stuva::fs::Filesystem::symlink(&env.fs, &env.path("outside"), &link).unwrap();
+    env.fails(&add("link"), "leads to something outside of the package")
+        .await;
+
+    let args = ["entry", "add", "kit", "tools/run", "--as", "../run"];
+    env.fails(&args, "can't be the name of a program").await;
+    env.fails(&["entry", "add", "kit@1.0", "tools/run"], "leave out")
+        .await;
+    env.fails(&["entry", "remove", "kit", "run"], "does not have any")
+        .await;
+    assert!(env.bin().is_empty());
+
+    // Unless the user knows better.
+    let args = [&add("tools/data.txt")[..], &["--kind", "link"]].concat();
+    env.ok(&args).await;
+    assert_eq!(env.bin(), pairs(&[("data.txt", "kit/1.0/tools/data.txt")]));
+    env.fails(
+        &["entry", "add", "kit", "tools/run", "--as", "data.txt"],
+        "data.txt already is an entrypoint of kit which runs tools/data.txt",
+    )
+    .await;
+
+    // Which is remembered as well.
+    env.kit("2.0", KIT);
+    env.ok(&["update"]).await;
+    assert_eq!(env.bin(), pairs(&[("data.txt", "kit/2.0/tools/data.txt")]));
+}
+
+#[tokio::test]
+async fn go_before_automatic_ones() {
+    let env = Env::new().await;
+    env.kit("1.0", &["kit", "tools/run"]);
+    env.ok(&["install", "owner/kit"]).await;
+    env.release("tool", "1.0");
+    env.ok(&["install", "owner/tool"]).await;
+    let automatic = "kit   kit   link  automatic  kit\n";
+    let tool = "tool  tool  link  automatic  tool\n";
+    assert_eq!(env.entries().await, format!("{automatic}{tool}"));
+
+    let args = ["entry", "add", "kit", "tools/run", "--as", "kit"];
+    let output = env.ok(&args).await;
+    assert!(
+        output.stderr.contains("instead of the automatic one"),
+        "{output:#?}"
+    );
+    assert_eq!(
+        env.ok(&["entry", "list", "kit"]).await.stdout,
+        "kit  kit  link  explicit  tools/run\n"
+    );
+
+    env.kit("2.0", &["kit", "tools/run"]);
+    env.ok(&["update"]).await;
+    let tool = ("tool", "tool/1.0/tool");
+    assert_eq!(env.bin(), pairs(&[("kit", "kit/2.0/tools/run"), tool]));
+
+    let output = env.ok(&["entry", "remove", "kit", "kit"]).await;
+    assert!(
+        output
+            .stderr
+            .contains("so the automatic one which links to kit is used again"),
+        "{output:#?}"
+    );
+    assert_eq!(env.bin(), pairs(&[("kit", "kit/2.0/kit"), tool]));
+
+    // Automatic ones stay removed, whichever version it is.
+    env.ok(&["entry", "remove", "kit", "kit"]).await;
+    env.fails(&["entry", "remove", "kit", "kit"], "is not an entrypoint")
+        .await;
+    assert_eq!(env.bin(), pairs(&[tool]));
+    let output = env.ok(&["info", "kit"]).await;
+    assert!(output.stdout.contains("  removed   kit\n"), "{output:#?}");
+
+    env.ok(&["use", "kit@1.0"]).await;
+    env.kit("3.0", &["kit"]);
+    env.ok(&["update"]).await;
+    env.ok(&["install", "owner/kit", "--force"]).await;
+    assert_eq!(env.bin(), pairs(&[tool]));
+
+    // Neither those of others nor what someone else has put there is replaced.
+    let args = ["entry", "add", "kit", "kit", "--as", "tool", "--force"];
+    env.fails(&args, "belongs to tool").await;
+    env.put(env.path("bin/mine"), b"mine");
+    let args = ["entry", "add", "kit", "kit", "--as", "mine"];
+    env.fails(&args, "exists, use --force").await;
+    assert_eq!(env.read(env.path("bin/mine")), b"mine");
+    assert_eq!(env.entries().await, "tool  tool  link  automatic  tool\n");
+    env.ok(&[&args[..], &["--force"]].concat()).await;
+    assert_eq!(env.bin(), pairs(&[("mine", "kit/3.0/kit"), tool]));
+}
+
+#[tokio::test]
+async fn menu_goes_by_the_name() {
+    let env = Env::new().await;
+    release_vodka(&env, "0.6.1", 1);
+    let args = ["install", "owner/vodka", "--platform", "windows"];
+    env.ok(&[&args[..], &["--desktop"]].concat()).await;
+
+    // Another name for the same program, which goes by what was decided about
+    // the project.
+    let path = "vodka-launcher.exe";
+    let args = ["entry", "add", "vodka", path, "--as", "drink"];
+    let output = env.answer(&args, "").await;
+    assert!(output.ok, "{output:#?}");
+    assert!(!output.stderr.contains("[y/N]"), "{output:#?}");
+
+    let runs = |name: &str| {
+        let text = env.text(&format!("share/applications/{name}.desktop"));
+        let exec = format!("\nExec={}\n", env.path("bin").join(name).display());
+        assert!(text.contains(&exec), "{text}");
+    };
+    runs("drink");
+    runs("vodka-launcher");
+
+    env.ok(&["entry", "remove", "vodka", "vodka-launcher"])
+        .await;
+    runs("drink");
+    assert!(!env.exists(env.path(crate::DESKTOP)));
+    assert!(!env.exists(env.path(crate::ICON)));
+    assert_eq!(env.commands(), ["drink", "vodka"]);
+
+    release_vodka(&env, "0.7.0", 2);
+    env.ok(&["update"]).await;
+    runs("drink");
+    assert_eq!(env.commands(), ["drink", "vodka"]);
+    env.verifies().await;
+
+    // Nothing is asked about what is only stowed, not even what it is for.
+    let path = env.path("other-1.0.zip");
+    env.put(&path, vodka_zip(1));
+    let args = ["install", path.to_str().unwrap(), "--stow"];
+    let output = env.answer(&args, "").await;
+    assert!(output.ok, "{output:#?}");
+    assert!(!output.stderr.contains("[y/N]"), "{output:#?}");
+    let output = env
+        .ok(&["entry", "add", "other", "vodka-launcher.exe"])
+        .await;
+    assert!(output.stderr.contains("use --desktop"), "{output:#?}");
+}
+
+#[tokio::test]
+async fn updates_do_not_lose_any() {
+    let env = Env::new().await;
+    env.stowed().await;
+    env.release("tool", "1.0");
+    env.ok(&["install", "owner/tool"]).await;
+
+    env.kit("1.1", KIT);
+    env.ok(&["update"]).await;
+    assert_eq!(env.commands(), ["app", "go.sh", "run", "tool"]);
+    assert!(env.text("bin/go.sh").contains("kit/1.1/tools/go.sh"));
+    let before = env.entries().await;
+
+    // Others are updated regardless.
+    env.kit("2.0", &["extra/app.exe"]);
+    env.release("tool", "2.0");
+    let output = env.fails(&["update"], "would disappear with kit 2.0").await;
+    for expected in [
+        "\n  go.sh: there is no file at tools/go.sh\n  run: there is no file at tools/run\n",
+        "use --allow-missing go.sh --allow-missing run to",
+    ] {
+        assert!(output.stderr.contains(expected), "{output:#?}");
+    }
+    assert_eq!(env.entries().await, before);
+    assert!(env.text("bin/go.sh").contains("kit/1.1/tools/go.sh"));
+    assert!(!env.exists(env.package("kit/2.0")));
+    assert_eq!(env.read(env.path("bin/tool")), program("2.0"));
+    env.verifies().await;
+
+    // Some of them is not enough, and all of them are still named.
+    let some = ["update", "--allow-missing", "run"];
+    env.fails(&some, "--allow-missing go.sh --allow-missing run")
+        .await;
+    assert_eq!(env.entries().await, before);
+
+    // One that is not missing does not matter.
+    let all = ["--allow-missing", "go.sh", "--allow-missing", "app"];
+    let output = env.ok(&[&some[..], &all].concat()).await;
+    assert!(
+        output
+            .stderr
+            .contains("kit: the entrypoint run is gone, since there is no file at tools/run"),
+        "{output:#?}"
+    );
+    assert_eq!(env.commands(), ["app", "tool"]);
+    assert!(env.text("bin/app").contains("kit/2.0/extra/app.exe"));
+
+    // They are forgotten, so they do not come back.
+    env.kit("3.0", KIT);
+    env.ok(&["update"]).await;
+    assert_eq!(env.commands(), ["app", "tool"]);
+}
+
+#[tokio::test]
+async fn other_ways_to_switch_do_not_lose_any() {
+    let env = Env::new().await;
+    env.kit("1.0", &["kit"]);
+    env.ok(&["install", "owner/kit"]).await;
+    env.kit("2.0", &["kit", "tools/run"]);
+    env.ok(&["update"]).await;
+    env.ok(&["entry", "add", "kit", "tools/run"]).await;
+
+    let before = env.bin();
+
+    for args in [
+        &["use", "kit@1.0"][..],
+        &["install", "owner/kit@v1.0"],
+        &["install", "owner/kit@v1.0", "--force"],
+        &["install", "owner/kit@v1.0", "--stow"],
+    ] {
+        env.fails(args, "use --allow-missing run").await;
+        assert_eq!(env.bin(), before);
+        env.verifies().await;
+    }
+
+    let output = env.ok(&["inspect", "owner/kit@v1.0"]).await;
+    assert!(
+        output
+            .stdout
+            .contains("\nentrypoints which would disappear:\n  run: "),
+        "{output:#?}"
+    );
+
+    env.ok(&["use", "kit@1.0", "--allow-missing", "run"]).await;
+    assert_eq!(env.bin(), pairs(&[("kit", "kit/1.0/kit")]));
+    env.ok(&["use", "kit@2.0"]).await;
+    assert_eq!(env.bin(), pairs(&[("kit", "kit/2.0/kit")]));
+}
+
+#[tokio::test]
+async fn what_changes_into_something_else() {
+    let env = Env::new().await;
+
+    let release = |version: &str, item: Item<'_>| {
+        let name = format!("kit-{version}-{}.tar.gz", target());
+        let data = tar_gz(&[Item::Program("kit", program(version)), item]);
+        let asset = Asset::new(&name, data);
+        env.server
+            .release("owner/kit", &format!("v{version}"), vec![asset]);
+    };
+
+    release("1.0", Item::Script("x/run", b"#!/bin/sh\n"));
+    env.ok(&["install", "owner/kit"]).await;
+    env.ok(&["entry", "add", "kit", "x/run"]).await;
+    assert!(env.text("bin/run").contains("kit/1.0/x/run"));
+
+    release("2.0", Item::Program("x/run", program("2.0")));
+    env.ok(&["update"]).await;
+    assert_eq!(env.read(env.path("bin/run")), program("2.0"));
+
+    // Something is there, but it can't be run.
+    release("3.0", Item::File("x/run", b"text"));
+    env.fails(&["update"], "run: x/run is not a program").await;
+
+    env.ok(&["entry", "add", "kit", "x/run", "--kind", "link"])
+        .await;
+    env.ok(&["update"]).await;
+    assert_eq!(env.read(env.path("bin/run")), b"text");
+}
+
+#[tokio::test]
+async fn without_a_version_in_use() {
+    let env = Env::new().await;
+    env.stowed().await;
+    env.kit("2.0", KIT);
+    env.ok(&["update"]).await;
+    env.ok(&["remove", "kit@2.0"]).await;
+    assert!(env.bin().is_empty());
+
+    assert!(env.entries().await.contains("kit  run    -  explicit"));
+    let expected = "use one of them first with `stuva use kit@<version>`: 1.0";
+    env.fails(&["entry", "add", "kit", "tools/other"], expected)
+        .await;
+    env.ok(&["use", "kit@1.0"]).await;
+    assert_eq!(env.commands(), ["app", "go.sh", "run"]);
+}
+
+#[tokio::test]
+async fn broken_ones_do_not_get_in_the_way() {
+    let env = Env::new().await;
+    env.stowed().await;
+    env.remove(env.package("kit/1.0/tools/run"));
+    env.remove(env.package("kit/1.0/extra/app.exe"));
+
+    // Those that are left are not forgotten by changing another one.
+    let output = env.ok(&["entry", "remove", "kit", "run"]).await;
+    assert!(
+        output.stderr.contains("app is not exposed for now"),
+        "{output:#?}"
+    );
+    assert_eq!(env.commands(), ["go.sh"]);
+    assert!(env.entries().await.contains("kit  app"));
+
+    env.ok(&["install", "owner/kit", "--force"]).await;
+    assert_eq!(env.commands(), ["app", "go.sh"]);
+    env.verifies().await;
+}
+
+/// Fail every change that a command makes one at a time, after which everything
+/// has to be like it was before.
+async fn failing(args: &[&str]) {
+    let mut failures = 0;
+
+    for after in 0.. {
+        let env = Env::new().await;
+        env.kit("1.0", KIT);
+        env.ok(&["install", "owner/kit", "--stow"]).await;
+        let add = ["entry", "add", "kit", "extra/app.exe", "--desktop"];
+        env.ok(&add).await;
+        env.ok(&["entry", "add", "kit", "tools/run"]).await;
+        env.kit("2.0", &["extra/app.exe"]);
+
+        let state = || {
+            let files = [env.path("bin"), env.path("share/applications")];
+            files
+                .iter()
+                .flat_map(|dir| env.fs.list(dir))
+                .map(|path| (env.read(&path), path))
+                .collect::<Vec<_>>()
+        };
+
+        let before = (state(), env.entries().await);
+
+        env.fs.fail(after, 1);
+        let output = env.run(args).await;
+        env.fs.fail(0, 0);
+
+        env.verifies().await;
+
+        if output.ok {
+            assert_ne!((state(), env.entries().await), before, "{output:#?}");
+
+            // Something which does not matter can fail without anything else
+            // doing so.
+            if after > 60 {
+                break;
+            }
+        } else {
+            assert_eq!((state(), env.entries().await), before, "{output:#?}");
+            failures += 1;
+        }
+    }
+
+    assert!(failures > 4, "{failures}");
+}
+
+#[tokio::test]
+async fn failing_to_add_is_undone() {
+    failing(&["entry", "add", "kit", "tools/go.sh"]).await;
+}
+
+#[tokio::test]
+async fn failing_to_remove_is_undone() {
+    failing(&["entry", "remove", "kit", "app"]).await;
+}
+
+#[tokio::test]
+async fn failing_to_update_keeps_them() {
+    failing(&["update", "--allow-missing", "run"]).await;
+}

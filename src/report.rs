@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use crate::dirs::Dirs;
+use crate::entry::Exposure;
 use crate::format::Format;
 use crate::identify::{Found, Identity};
 use crate::platform::Host;
@@ -38,15 +39,25 @@ pub struct Inspection {
     pub identity: Identity,
     pub recipes: Recipes,
     pub outcome: Outcome,
+    /// Whether it is only unpacked, so that it does not matter if there is a
+    /// strategy for it.
+    pub stow: bool,
+    /// What is exposed once the user has had their say about it.
+    pub exposure: Exposure,
 }
 
 impl Inspection {
-    /// Whether everything needed to install the archive is known.
-    pub fn is_installable(&self) -> bool {
+    /// Whether everything that is needed regardless of what is exposed is
+    /// known.
+    pub fn is_complete(&self) -> bool {
         self.identity.name.is_some()
             && self.identity.version.is_some()
             && self.tree.rejected.is_empty()
-            && matches!(self.outcome, Outcome::Planned(..))
+    }
+
+    /// Whether everything needed to install the archive is known.
+    pub fn is_installable(&self) -> bool {
+        self.is_complete() && (self.stow || matches!(self.outcome, Outcome::Planned(..)))
     }
 
     /// Describe the archive to the user. Text from the archive is made safe to
@@ -86,21 +97,13 @@ impl Inspection {
         }
 
         match &self.outcome {
+            _ if self.stow => {
+                writeln!(out, "  {:<10}none, since it is only stowed", "strategy")?;
+                self.write_exposed(out, dirs)?;
+            }
             Outcome::Planned(strategy, plan) => {
                 writeln!(out, "  {:<10}{strategy}", "strategy")?;
-                writeln!(out, "\nexposes:")?;
-
-                for link in &plan.links {
-                    let path = link.dest.to_path(dirs.area(link.area));
-
-                    writeln!(
-                        out,
-                        "  {} {} {}",
-                        sanitize(&path.to_string_lossy()),
-                        how(link.kind),
-                        sanitize(link.source.as_str())
-                    )?;
-                }
+                self.write_exposed(out, dirs)?;
 
                 if !(plan.notes.is_empty() && plan.advice.is_empty()) {
                     writeln!(out, "\nnotes:")?;
@@ -187,6 +190,43 @@ impl Inspection {
                 out,
                 "\nuse --as {name}@<version> to tell what could not be determined"
             )?;
+        } else if self.is_complete() && !self.is_installable() {
+            writeln!(
+                out,
+                "\nuse --stow to only unpack it, and `stuva entry add` to name what to run in it"
+            )?;
+        }
+
+        Ok(())
+    }
+
+    fn write_exposed(&self, out: &mut String, dirs: &Dirs) -> core::fmt::Result {
+        let Exposure { links, missing } = &self.exposure;
+
+        if links.is_empty() {
+            writeln!(out, "\nexposes nothing")?;
+        } else {
+            writeln!(out, "\nexposes:")?;
+        }
+
+        for link in links {
+            let path = link.dest.to_path(dirs.area(link.area));
+
+            writeln!(
+                out,
+                "  {} {} {}",
+                sanitize(&path.to_string_lossy()),
+                how(link.kind),
+                sanitize(link.source.as_str())
+            )?;
+        }
+
+        if !missing.is_empty() {
+            writeln!(out, "\nentrypoints which would disappear:")?;
+
+            for missing in missing {
+                writeln!(out, "  {}: {}", missing.name, sanitize(&missing.reason))?;
+            }
         }
 
         Ok(())

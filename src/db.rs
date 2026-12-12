@@ -12,6 +12,7 @@ use sqll::{
 };
 
 use crate::blocking::run_blocking;
+use crate::entry::{self, Entrypoint, Entrypoints};
 use crate::identify;
 use crate::platform::Platform;
 use crate::recipe::Choice;
@@ -21,6 +22,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0001_init", include_str!("db/0001_init.sql")),
     ("0002_activated", include_str!("db/0002_activated.sql")),
     ("0003_policies", include_str!("db/0003_policies.sql")),
+    ("0004_entrypoints", include_str!("db/0004_entrypoints.sql")),
 ];
 
 /// How many reads can happen at the same time.
@@ -45,6 +47,8 @@ pub struct Package {
     pub repo: Option<String>,
     pub tag: Option<String>,
     pub asset: Option<String>,
+    /// Whether its scripts are to use the Wine prefix of the project.
+    pub wine_prefix: bool,
 }
 
 /// What has been decided about how to install a project.
@@ -56,6 +60,9 @@ pub struct Policy {
     pub desktop: Option<bool>,
     /// The recipe to use.
     pub recipe: Option<Choice>,
+    /// Whether to only unpack it, and expose nothing but what the user has
+    /// named.
+    pub stow: bool,
 }
 
 #[derive(Debug, Clone, Row)]
@@ -63,6 +70,15 @@ struct PolicyRow {
     platform: Option<String>,
     desktop: Option<bool>,
     recipe: Option<String>,
+    stow: bool,
+}
+
+#[derive(Debug, Clone, Row)]
+struct EntrypointRow {
+    name: String,
+    path: String,
+    kind: Option<String>,
+    desktop: Option<bool>,
 }
 
 /// Something unpacked from an archive.
@@ -83,21 +99,38 @@ struct LinkRow {
     dest: String,
     source: String,
     kind: String,
-    path: Option<String>,
+}
+
+#[derive(Debug, Clone, Row)]
+struct ExposedRow {
+    area: String,
+    dest: String,
+    source: String,
+    kind: String,
+    path: String,
     checksum: Option<Checksum>,
 }
 
-/// Something which a package exposes, and where it is if it is active.
-#[derive(Debug, Clone)]
+/// Something which is exposed.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Placed {
     pub link: Link,
-    pub path: Option<String>,
+    /// Where it is.
+    pub path: String,
+    /// Set for files that were generated.
     pub checksum: Option<Checksum>,
 }
 
-/// Something that is exposed, where it is, and its checksum if it is a file
-/// that was generated.
-pub type PlacedAt = (Link, String, Option<Checksum>);
+/// What changes about the entrypoints of a project along with what it exposes.
+#[derive(Debug, Default)]
+pub struct Changes {
+    /// The names of explicit entrypoints to forget about.
+    pub forget: Vec<String>,
+    /// An explicit entrypoint to add, or to replace by its name.
+    pub add: Option<Entrypoint>,
+    /// The name of an automatic entrypoint to no longer expose.
+    pub remove: Option<String>,
+}
 
 /// An archive in the cache.
 #[derive(Debug, Clone, PartialEq, Eq, Row)]
@@ -125,24 +158,34 @@ pub struct NewPackage {
     pub policy: Policy,
     /// What the user has been told by the recipe.
     pub advice: String,
+    /// Whether its scripts are to use the Wine prefix of the project.
+    pub wine_prefix: bool,
     pub files: Vec<FileRow>,
+    /// What was planned to be exposed, regardless of what the user has decided.
     pub links: Vec<Link>,
+    pub changes: Changes,
 }
 
 #[derive(Statements)]
 #[sql(read_only)]
 struct Read {
-    #[sql = "SELECT id, name, version, active, activated, url, sha256, repo, tag, asset FROM packages ORDER BY name, id"]
+    #[sql = "SELECT id, name, version, active, activated, url, sha256, repo, tag, asset, wine_prefix FROM packages ORDER BY name, id"]
     packages: TypedStatement<(), Package>,
     #[sql = "SELECT path, size, executable, checksum, target FROM files WHERE package_id = ? ORDER BY path"]
     files: TypedStatement<(i64,), FileRow>,
-    #[sql = "SELECT area, dest, source, kind, path, checksum FROM links WHERE package_id = ? ORDER BY area, dest"]
+    #[sql = "SELECT area, dest, source, kind FROM links WHERE package_id = ? ORDER BY area, dest"]
     links: TypedStatement<(i64,), LinkRow>,
-    #[sql = "SELECT platform, desktop, recipe FROM policies WHERE name = ?"]
+    #[sql = "SELECT area, dest, source, kind, path, checksum FROM exposed WHERE package_id = ? ORDER BY area, dest"]
+    exposed: TypedStatement<(i64,), ExposedRow>,
+    #[sql = "SELECT platform, desktop, recipe, stow FROM policies WHERE name = ?"]
     policy: TypedStatement<(String,), PolicyRow>,
     #[sql = "SELECT advice FROM policies WHERE name = ?"]
     advice: TypedStatement<(String,), (String,)>,
-    #[sql = "SELECT p.name, p.version FROM links AS l JOIN packages AS p ON p.id = l.package_id WHERE l.path = ?"]
+    #[sql = "SELECT name, path, kind, desktop FROM entrypoints WHERE package = ? ORDER BY name"]
+    entrypoints: TypedStatement<(String,), EntrypointRow>,
+    #[sql = "SELECT name FROM removed_entrypoints WHERE package = ?"]
+    removed_entrypoints: TypedStatement<(String,), (String,)>,
+    #[sql = "SELECT p.name, p.version FROM exposed AS e JOIN packages AS p ON p.id = e.package_id WHERE e.path = ?"]
     owner: TypedStatement<(String,), (String, String)>,
     #[sql = "SELECT url, file, name, final_url, size, sha256, etag, last_modified FROM archives WHERE url = ?"]
     archive: TypedStatement<(String,), ArchiveRow>,
@@ -155,7 +198,7 @@ struct Read {
 #[derive(Statements)]
 #[allow(clippy::type_complexity)]
 struct Write {
-    #[sql = "INSERT INTO packages (name, version, strategy, url, sha256, repo, tag, asset, installed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, unixepoch()) RETURNING id"]
+    #[sql = "INSERT INTO packages (name, version, strategy, url, sha256, repo, tag, asset, wine_prefix, installed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, unixepoch()) RETURNING id"]
     insert_package: TypedStatement<
         (
             String,
@@ -166,29 +209,61 @@ struct Write {
             Option<String>,
             Option<String>,
             Option<String>,
+            bool,
         ),
         (i64,),
     >,
     #[sql = "DELETE FROM packages WHERE name = ? AND version = ?"]
     delete_package: TypedStatement<(String, String), ()>,
-    #[sql = "INSERT OR REPLACE INTO policies (name, platform, desktop, recipe, advice) VALUES (?, ?, ?, ?, ?)"]
-    put_policy: TypedStatement<(String, Option<String>, Option<bool>, Option<String>, String), ()>,
+    #[sql = "INSERT OR REPLACE INTO policies (name, platform, desktop, recipe, advice, stow) VALUES (?, ?, ?, ?, ?, ?)"]
+    put_policy: TypedStatement<
+        (
+            String,
+            Option<String>,
+            Option<bool>,
+            Option<String>,
+            String,
+            bool,
+        ),
+        (),
+    >,
     #[sql = "DELETE FROM policies WHERE name NOT IN (SELECT name FROM packages)"]
     delete_policies: TypedStatement<(), ()>,
+    #[sql = "INSERT OR REPLACE INTO entrypoints (package, name, path, kind, desktop) VALUES (?, ?, ?, ?, ?)"]
+    put_entrypoint: TypedStatement<(String, String, String, Option<String>, Option<bool>), ()>,
+    #[sql = "DELETE FROM entrypoints WHERE package = ? AND name = ?"]
+    delete_entrypoint: TypedStatement<(String, String), ()>,
+    #[sql = "INSERT OR IGNORE INTO removed_entrypoints (package, name) VALUES (?, ?)"]
+    insert_removed_entrypoint: TypedStatement<(String, String), ()>,
+    #[sql = "DELETE FROM entrypoints WHERE package NOT IN (SELECT name FROM packages)"]
+    delete_entrypoints: TypedStatement<(), ()>,
+    #[sql = "DELETE FROM removed_entrypoints WHERE package NOT IN (SELECT name FROM packages)"]
+    delete_removed_entrypoints: TypedStatement<(), ()>,
     #[sql = "INSERT INTO files (package_id, path, size, executable, checksum, target) VALUES (?, ?, ?, ?, ?, ?)"]
     insert_file: TypedStatement<(i64, String, i64, bool, Option<Checksum>, Option<String>), ()>,
     #[sql = "INSERT INTO links (package_id, area, dest, source, kind) VALUES (?, ?, ?, ?, ?)"]
     insert_link: TypedStatement<(i64, String, String, String, String), ()>,
     #[sql = "INSERT INTO installations (name, version, url, installed_at) VALUES (?, ?, ?, unixepoch())"]
     insert_installation: TypedStatement<(String, String, String), ()>,
-    #[sql = "UPDATE links SET path = NULL, checksum = NULL WHERE package_id IN (SELECT id FROM packages WHERE name = ?)"]
+    #[sql = "DELETE FROM exposed WHERE package_id IN (SELECT id FROM packages WHERE name = ?)"]
     unplace: TypedStatement<(String,), ()>,
     #[sql = "UPDATE packages SET active = 0 WHERE name = ?"]
     deactivate: TypedStatement<(String,), ()>,
     #[sql = "UPDATE packages SET active = 1, activated = (SELECT MAX(activated) + 1 FROM packages) WHERE id = ?"]
     set_active: TypedStatement<(i64,), ()>,
-    #[sql = "UPDATE links SET path = ?, checksum = ? WHERE package_id = ? AND area = ? AND dest = ?"]
-    place: TypedStatement<(String, Option<Checksum>, i64, String, String), ()>,
+    #[sql = "INSERT INTO exposed (path, package_id, area, dest, source, kind, checksum) VALUES (?, ?, ?, ?, ?, ?, ?)"]
+    place: TypedStatement<
+        (
+            String,
+            i64,
+            String,
+            String,
+            String,
+            String,
+            Option<Checksum>,
+        ),
+        (),
+    >,
     #[sql = "INSERT OR REPLACE INTO archives (url, file, name, final_url, size, sha256, etag, last_modified) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"]
     put_archive: TypedStatement<
         (
@@ -208,14 +283,50 @@ struct Write {
 }
 
 impl Write {
-    fn activate(&mut self, name: &str, id: i64, placed: &[PlacedAt]) -> Result<(), Error> {
+    fn activate(
+        &mut self,
+        name: &str,
+        id: i64,
+        placed: &[Placed],
+        changes: &Changes,
+    ) -> Result<(), Error> {
         self.unplace.execute((name,))?;
         self.deactivate.execute((name,))?;
         self.set_active.execute((id,))?;
 
-        for (link, path, checksum) in placed {
-            self.place
-                .execute((path, checksum, id, link.area.as_str(), link.dest.as_str()))?;
+        for Placed {
+            link,
+            path,
+            checksum,
+        } in placed
+        {
+            self.place.execute((
+                path,
+                id,
+                link.area.as_str(),
+                link.dest.as_str(),
+                link.source.as_str(),
+                link.kind.as_str(),
+                checksum,
+            ))?;
+        }
+
+        for forget in &changes.forget {
+            self.delete_entrypoint.execute((name, forget))?;
+        }
+
+        if let Some(entry) = &changes.add {
+            self.put_entrypoint.execute((
+                name,
+                &entry.name,
+                entry.path.as_str(),
+                entry.kind.map(entry::Kind::as_str),
+                entry.desktop,
+            ))?;
+        }
+
+        if let Some(remove) = &changes.remove {
+            self.insert_removed_entrypoint.execute((name, remove))?;
         }
 
         Ok(())
@@ -319,37 +430,78 @@ impl Db {
         self.read(move |r| r.files.bind((id,))?.collect()).await
     }
 
-    /// What a package exposes.
-    pub(crate) async fn links(&self, id: i64) -> Result<Vec<Placed>> {
+    /// What was planned for a package to expose, which is not necessarily what
+    /// it does.
+    pub(crate) async fn links(&self, id: i64) -> Result<Vec<Link>> {
         let rows = self
             .read(move |r| r.links.bind((id,))?.collect::<Result<Vec<_>, _>>())
             .await?;
 
         rows.into_iter()
+            .map(|row| link(&row.area, row.dest, row.source, &row.kind))
+            .collect()
+    }
+
+    /// What is exposed by a package, which is nothing unless it is active.
+    pub(crate) async fn exposed(&self, id: i64) -> Result<Vec<Placed>> {
+        let rows = self
+            .read(move |r| r.exposed.bind((id,))?.collect::<Result<Vec<_>, _>>())
+            .await?;
+
+        rows.into_iter()
             .map(|row| {
-                let area = Area::from_text(&row.area);
-                let kind = LinkKind::from_text(&row.kind);
-
-                let (Some(area), Some(kind)) = (area, kind) else {
-                    anyhow::bail!(
-                        "the database has a link of an unknown type ({}, {}), was it written by a newer version of stuva?",
-                        row.area,
-                        row.kind
-                    );
-                };
-
                 Ok(Placed {
-                    link: Link {
-                        area,
-                        dest: RelativePathBuf::from(row.dest),
-                        source: RelativePathBuf::from(row.source),
-                        kind,
-                    },
+                    link: link(&row.area, row.dest, row.source, &row.kind)?,
                     path: row.path,
                     checksum: row.checksum,
                 })
             })
             .collect()
+    }
+
+    /// What has been decided about the entrypoints of a project.
+    pub(crate) async fn entrypoints(&self, name: &str) -> Result<Entrypoints> {
+        let key = name.to_owned();
+
+        let (rows, removed) = self
+            .read(move |r| {
+                let rows = r
+                    .entrypoints
+                    .bind((&key,))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                let removed = r
+                    .removed_entrypoints
+                    .bind((&key,))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((rows, removed))
+            })
+            .await?;
+
+        let explicit = rows
+            .into_iter()
+            .map(|row| {
+                let kind = match &row.kind {
+                    Some(text) => Some(entry::Kind::from_text(text).with_context(|| {
+                        format!(
+                            "the database has an entrypoint of an unknown kind ({text}), was it written by a newer version of stuva?"
+                        )
+                    })?),
+                    None => None,
+                };
+
+                Ok(Entrypoint {
+                    name: row.name,
+                    path: RelativePathBuf::from(row.path),
+                    kind,
+                    desktop: row.desktop,
+                })
+            })
+            .collect::<Result<_>>()?;
+
+        Ok(Entrypoints {
+            explicit,
+            removed: removed.into_iter().map(|(name,)| name).collect(),
+        })
     }
 
     /// What has been decided about a project.
@@ -377,6 +529,7 @@ impl Db {
             platform,
             desktop: row.desktop,
             recipe: row.recipe.as_deref().map(Choice::from),
+            stow: row.stow,
         })
     }
 
@@ -399,7 +552,7 @@ impl Db {
 
     /// Add a package which exposes what it does at the given paths, replacing
     /// the same version of it, and make it the active one of its project.
-    pub(crate) async fn install(&self, package: NewPackage, placed: Vec<PlacedAt>) -> Result<i64> {
+    pub(crate) async fn install(&self, package: NewPackage, placed: Vec<Placed>) -> Result<i64> {
         self.write(move |w| {
             let p = &package;
 
@@ -408,7 +561,15 @@ impl Db {
             let (id,) = w
                 .insert_package
                 .bind((
-                    &p.name, &p.version, p.strategy, &p.url, &p.sha256, &p.repo, &p.tag, &p.asset,
+                    &p.name,
+                    &p.version,
+                    p.strategy,
+                    &p.url,
+                    &p.sha256,
+                    &p.repo,
+                    &p.tag,
+                    &p.asset,
+                    p.wine_prefix,
                 ))?
                 .next()
                 .transpose()?
@@ -416,8 +577,14 @@ impl Db {
 
             let platform = p.policy.platform.map(|platform| platform.to_string());
             let recipe = p.policy.recipe.as_ref().map(Choice::as_str);
-            w.put_policy
-                .execute((&p.name, platform, p.policy.desktop, recipe, &p.advice))?;
+            w.put_policy.execute((
+                &p.name,
+                platform,
+                p.policy.desktop,
+                recipe,
+                &p.advice,
+                p.policy.stow,
+            ))?;
 
             for file in &p.files {
                 w.insert_file.execute((
@@ -443,7 +610,7 @@ impl Db {
             w.insert_installation
                 .execute((&p.name, &p.version, &p.url))?;
 
-            w.activate(&p.name, id, &placed)?;
+            w.activate(&p.name, id, &placed, &p.changes)?;
             Ok(id)
         })
         .await
@@ -455,9 +622,11 @@ impl Db {
         &self,
         name: String,
         id: i64,
-        placed: Vec<PlacedAt>,
+        placed: Vec<Placed>,
+        changes: Changes,
     ) -> Result<()> {
-        self.write(move |w| w.activate(&name, id, &placed)).await
+        self.write(move |w| w.activate(&name, id, &placed, &changes))
+            .await
     }
 
     /// Forget about a package, and what was decided about the project if it was
@@ -466,6 +635,8 @@ impl Db {
         self.write(move |w| {
             w.delete_package.execute((name, version))?;
             w.delete_policies.execute(())?;
+            w.delete_entrypoints.execute(())?;
+            w.delete_removed_entrypoints.execute(())?;
             Ok(())
         })
         .await
@@ -528,12 +699,28 @@ impl Db {
     }
 }
 
+fn link(area: &str, dest: String, source: String, kind: &str) -> Result<Link> {
+    let (Some(area), Some(kind)) = (Area::from_text(area), LinkKind::from_text(kind)) else {
+        anyhow::bail!(
+            "the database has a link of an unknown type ({area}, {kind}), was it written by a newer version of stuva?"
+        );
+    };
+
+    Ok(Link {
+        area,
+        dest: RelativePathBuf::from(dest),
+        source: RelativePathBuf::from(source),
+        kind,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use relative_path::RelativePathBuf;
     use sqll::{Connection, Migrations};
 
-    use super::{ArchiveRow, Db, FileRow, MIGRATIONS, NewPackage, Policy};
+    use super::{ArchiveRow, Changes, Db, FileRow, MIGRATIONS, NewPackage, Placed, Policy};
+    use crate::entry::{Entrypoint, Entrypoints, Kind};
     use crate::platform::Platform;
     use crate::recipe::Choice;
     use crate::strategy::{Area, Link, LinkKind};
@@ -550,6 +737,7 @@ mod tests {
             asset: None,
             policy: Policy::default(),
             advice: String::new(),
+            wine_prefix: false,
             files: vec![
                 FileRow {
                     path: String::from("a"),
@@ -567,6 +755,7 @@ mod tests {
                 },
             ],
             links: vec![link()],
+            changes: Changes::default(),
         }
     }
 
@@ -588,13 +777,21 @@ mod tests {
         assert_eq!(db.files(a1).await.unwrap(), package("a", "1").files);
 
         let path = || String::from("/bin/a");
-        let activate = |id| db.activate(String::from("a"), id, vec![(link(), path(), None)]);
+        let placed = || Placed {
+            link: link(),
+            path: path(),
+            checksum: None,
+        };
+        let activate = |id| db.activate(String::from("a"), id, vec![placed()], Changes::default());
 
         activate(a1).await.unwrap();
         assert_eq!(db.owner(path()).await.unwrap().unwrap().1, "1");
 
         activate(a2).await.unwrap();
         assert_eq!(db.owner(path()).await.unwrap().unwrap().1, "2");
+        assert!(db.exposed(a1).await.unwrap().is_empty());
+        assert_eq!(db.exposed(a2).await.unwrap(), [placed()]);
+        assert_eq!(db.links(a1).await.unwrap(), [link()]);
 
         let versions = db.versions("a").await.unwrap();
         assert_eq!(
@@ -624,6 +821,7 @@ mod tests {
             platform: Some(Platform::WINDOWS),
             desktop: Some(false),
             recipe: Some(Choice::Named(String::from("c"))),
+            stow: true,
         };
 
         for version in ["1", "2"] {
@@ -649,6 +847,107 @@ mod tests {
         assert_eq!(db.policy("a").await.unwrap(), Policy::default());
     }
 
+    #[tokio::test]
+    async fn entrypoints() {
+        let db = Db::memory().await.unwrap();
+
+        let entry = |name: &str, kind| Entrypoint {
+            name: name.to_owned(),
+            path: RelativePathBuf::from("x/y"),
+            kind,
+            desktop: kind.map(|_| true),
+        };
+
+        let install = |name, version, changes| {
+            let package = NewPackage {
+                changes,
+                ..package(name, version)
+            };
+            db.install(package, vec![])
+        };
+
+        let add = |entry| Changes {
+            add: Some(entry),
+            ..Changes::default()
+        };
+
+        install("a", "1", add(entry("b", None))).await.unwrap();
+        install("b", "1", add(entry("b", None))).await.unwrap();
+
+        let changes = Changes {
+            remove: Some(String::from("d")),
+            ..add(entry("c", Some(Kind::Wine)))
+        };
+        let a2 = install("a", "2", changes).await.unwrap();
+
+        let mut expected = Entrypoints {
+            explicit: vec![entry("b", None), entry("c", Some(Kind::Wine))],
+            removed: [String::from("d")].into(),
+        };
+        assert_eq!(db.entrypoints("a").await.unwrap(), expected);
+
+        let changes = Changes {
+            forget: vec![String::from("b")],
+            ..Changes::default()
+        };
+        db.activate(String::from("a"), a2, vec![], changes)
+            .await
+            .unwrap();
+        expected.explicit.remove(0);
+
+        // Kept for as long as there is any version left.
+        let delete = |version: &str| db.delete_package(String::from("a"), version.to_owned());
+        delete("2").await.unwrap();
+        assert_eq!(db.entrypoints("a").await.unwrap(), expected);
+        delete("1").await.unwrap();
+        assert_eq!(db.entrypoints("a").await.unwrap(), Entrypoints::default());
+        assert_eq!(db.entrypoints("b").await.unwrap().explicit.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn migrates_what_was_exposed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+
+        let c = Connection::open(&path).unwrap();
+        let earlier = MIGRATIONS.iter().copied().take(3);
+        Migrations::new().run(&c, earlier).unwrap();
+
+        c.execute(
+            "INSERT INTO packages (id, name, version, active, strategy, url, sha256, installed_at)
+             VALUES (1, 'a', '1', 0, 'flat', '', zeroblob(32), 0), (2, 'a', '2', 1, 'flat', '', zeroblob(32), 0);
+             INSERT INTO links (package_id, area, dest, source, kind, path, checksum)
+             VALUES (1, 'bin', 'a', 'a', 'symlink', NULL, NULL), (1, 'bin', 'b', 'b', 'wine-wrapper', NULL, NULL), (2, 'bin', 'a', 'a', 'symlink', '/bin/a', zeroblob(16));
+             INSERT INTO policies (name, desktop) VALUES ('a', 1);",
+        )
+        .unwrap();
+
+        drop(c);
+
+        let db = Db::open(&path).await.unwrap();
+        assert_eq!(db.links(1).await.unwrap().len(), 2);
+        assert_eq!(db.links(2).await.unwrap(), [link()]);
+        let versions = db.versions("a").await.unwrap();
+        assert_eq!(
+            versions.iter().map(|p| p.wine_prefix).collect::<Vec<_>>(),
+            [true, false]
+        );
+        assert!(db.exposed(1).await.unwrap().is_empty());
+
+        let placed = Placed {
+            link: link(),
+            path: String::from("/bin/a"),
+            checksum: Some([0; 16]),
+        };
+        assert_eq!(db.exposed(2).await.unwrap(), [placed]);
+
+        let policy = Policy {
+            desktop: Some(true),
+            ..Policy::default()
+        };
+        assert_eq!(db.policy("a").await.unwrap(), policy);
+    }
+
     /// The versions of `a`, with the one that was used last first.
     async fn recent(db: &Db) -> Vec<String> {
         let mut versions = db.versions("a").await.unwrap();
@@ -665,7 +964,9 @@ mod tests {
         db.install(package("b", "1"), vec![]).await.unwrap();
         assert_eq!(recent(&db).await, ["2", "1"]);
 
-        db.activate(String::from("a"), a1, vec![]).await.unwrap();
+        db.activate(String::from("a"), a1, vec![], Changes::default())
+            .await
+            .unwrap();
         assert_eq!(recent(&db).await, ["1", "2"]);
 
         db.install(package("a", "3"), vec![]).await.unwrap();

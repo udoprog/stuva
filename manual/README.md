@@ -22,12 +22,14 @@ This is all it takes:
 
 3. [Programs for Windows](windows.md): installing what is only published for
    Windows, and running it through Wine or Proton.
+4. [Choosing what to run](entrypoints.md): naming what to run in a package
+   yourself, for when stuva can't tell or you want something else.
 
 ## Getting to know it
 
-4. [How archives are installed](strategies.md): where things end up and why,
+5. [How archives are installed](strategies.md): where things end up and why,
    and what happens when stuva does not know how to install something.
-5. [Recipes](recipes.md): telling stuva about a kind of project that it can't
+6. [Recipes](recipes.md): telling stuva about a kind of project that it can't
    work out on its own.
-6. [Configuration](configuration.md): you don't need any, but here is what you
+7. [Configuration](configuration.md): you don't need any, but here is what you
    can change.

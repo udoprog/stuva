@@ -1,6 +1,7 @@
 //! Runs stuva in memory against a local server which pretends to be GitHub.
 //! Nothing in here touches the actual filesystem.
 
+mod entrypoints;
 mod fixtures;
 mod info;
 mod prefixes;

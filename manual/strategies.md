@@ -98,7 +98,8 @@ strategies which were tried:
 ```
 
 This one is right to be rejected, since it is the source code. If you come
-across one that should work, [write a recipe](recipes.md) for it, or [open an
+across one that should work, use `--stow` and [name what to
+run](entrypoints.md) in it yourself, [write a recipe](recipes.md) for it, or [open an
 issue](https://github.com/udoprog/stuva/issues) with what `stuva inspect` says
 about it.
 

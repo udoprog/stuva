@@ -6,8 +6,9 @@ use anyhow::Result;
 
 use crate::app::App;
 use crate::db::{Package, Placed};
+use crate::entry::Entrypoints;
 use crate::report::how;
-use crate::strategy::LinkKind;
+use crate::strategy::{Area, LinkKind};
 use crate::ui::sanitize;
 
 /// Describe the given versions of what is installed, grouped by their name.
@@ -28,6 +29,8 @@ pub async fn describe(app: &App, packages: &[Package]) -> Result<String> {
             out.push('\n');
         }
 
+        let policy = app.db.policy(name).await?;
+        let entrypoints = app.db.entrypoints(name).await?;
         let mut versions = Vec::new();
 
         // What is in the menu goes by the version in use, even if it is not one
@@ -37,22 +40,26 @@ pub async fn describe(app: &App, packages: &[Package]) -> Result<String> {
         let mut scripts_use_wine = false;
 
         for package in app.db.versions(name).await? {
-            let links = app.db.links(package.id).await?;
+            let exposed = app.db.exposed(package.id).await?;
 
-            in_menu |= links.iter().any(|placed| {
-                placed.path.is_some()
-                    && matches!(placed.link.kind, LinkKind::Desktop | LinkKind::Launcher)
-            });
+            in_menu |= exposed
+                .iter()
+                .any(|l| matches!(l.link.kind, LinkKind::Desktop | LinkKind::Launcher));
 
-            uses_wine |= links.iter().any(|l| l.link.kind == LinkKind::Wine);
-            scripts_use_wine |= links.iter().any(|l| l.link.kind == LinkKind::WineWrapper);
+            let mut kinds = exposed.iter().map(|l| l.link.kind).collect::<Vec<_>>();
+
+            if !policy.stow {
+                let planned = app.db.links(package.id).await?;
+                kinds.extend(planned.iter().map(|link| link.kind));
+            }
+
+            uses_wine |= kinds.contains(&LinkKind::Wine);
+            scripts_use_wine |= kinds.contains(&LinkKind::WineWrapper);
 
             if packages.iter().any(|p| p.id == package.id) {
-                versions.push((package, links));
+                versions.push((package, exposed));
             }
         }
-
-        let policy = app.db.policy(name).await?;
 
         let platform = match policy.platform {
             Some(platform) => format!("{platform}, as chosen"),
@@ -76,6 +83,17 @@ pub async fn describe(app: &App, packages: &[Package]) -> Result<String> {
                 "recipe",
                 &format!("{}, as chosen", recipe.as_str()),
             )?;
+        }
+
+        if policy.stow {
+            let only = "yes, so only explicit entrypoints are exposed";
+            field(&mut out, "  ", "stowed", only)?;
+        }
+
+        if !entrypoints.removed.is_empty() {
+            let removed = entrypoints.removed.iter().map(String::as_str);
+            let removed = removed.collect::<Vec<_>>().join(", ");
+            field(&mut out, "  ", "removed", &removed)?;
         }
 
         let (prefix, [wine, proton, scripts]) = app.prefix(name).await?;
@@ -107,15 +125,21 @@ pub async fn describe(app: &App, packages: &[Package]) -> Result<String> {
             }
         }
 
-        for (package, links) in &versions {
-            version(&mut out, app, package, links)?;
+        for (package, exposed) in &versions {
+            version(&mut out, app, package, exposed, &entrypoints)?;
         }
     }
 
     Ok(out)
 }
 
-fn version(out: &mut String, app: &App, package: &Package, links: &[Placed]) -> Result<()> {
+fn version(
+    out: &mut String,
+    app: &App,
+    package: &Package,
+    exposed: &[Placed],
+    entrypoints: &Entrypoints,
+) -> Result<()> {
     let state = if package.active { " (in use)" } else { "" };
     writeln!(out, "\n  {}{state}", sanitize(&package.version))?;
 
@@ -145,20 +169,27 @@ fn version(out: &mut String, app: &App, package: &Package, links: &[Placed]) -> 
         return Ok(());
     }
 
+    if exposed.is_empty() {
+        put("exposes", "nothing")?;
+        return Ok(());
+    }
+
     writeln!(out, "    exposes")?;
 
-    for placed in links {
-        // Some of what was planned can turn out to not be there to expose.
-        let Some(path) = &placed.path else {
-            continue;
-        };
+    for Placed { link, path, .. } in exposed {
+        let explicit = link.area == Area::Bin
+            && entrypoints
+                .explicit
+                .iter()
+                .any(|entry| link.dest == entry.name.as_str());
 
         writeln!(
             out,
-            "      {} {} {}",
+            "      {} {} {}{}",
             sanitize(path),
-            how(placed.link.kind),
-            sanitize(placed.link.source.as_str())
+            how(link.kind),
+            sanitize(link.source.as_str()),
+            if explicit { " (explicit)" } else { "" }
         )?;
     }
 
