@@ -31,10 +31,13 @@ Most of it is exposed through symbolic links, apart from:
   by. These are exposed through a small script that runs them by their real
   path.
 * **Desktop entries**, which are copied with the programs they run changed to
-  full paths, since `~/.local/bin` is not always in the `PATH` of desktops.
+  full paths, since `~/.local/bin` is not always in the `PATH` of desktops. Those
+  without an icon are [given one](entrypoints.md#icons).
 * **[Programs for Windows](windows.md)**, which are exposed through a script that
-  runs them with Wine or Proton. Their desktop entries and icons are generated,
-  with the icons in `~/.local/share/stuva/icons`.
+  runs them with Wine or Proton. Their desktop entries are generated.
+
+Icons that are generated are in `~/.local/share/stuva/icons`, and those that you
+have chosen in `~/.local/share/stuva/assets`.
 
 Libraries and headers are not exposed. Programs in the package find their own,
 and others should not pick them up by accident.

@@ -18,6 +18,7 @@ use crate::db::Policy;
 use crate::expose::desktop_commands;
 use crate::format::{Format, head_size, is_graphical};
 use crate::fs::{self, Filesystem, optional};
+use crate::icon::Icon;
 use crate::platform::{Host, Os, Platform};
 use crate::strategy::{Area, Link, LinkKind, Plan};
 use crate::tree::Tree;
@@ -81,6 +82,8 @@ pub struct Choices {
     pub desktop: Option<bool>,
     /// What it is called there.
     pub title: Option<String>,
+    /// Its icon there.
+    pub icon: Option<Icon>,
 }
 
 impl Choices {
@@ -89,6 +92,7 @@ impl Choices {
         self.kind = other.kind.or(self.kind);
         self.desktop = other.desktop.or(self.desktop);
         self.title = other.title.or(self.title.take());
+        self.icon = other.icon.or(self.icon.take());
     }
 }
 
@@ -249,6 +253,8 @@ pub struct Names {
     commands: BTreeMap<String, String>,
     /// Titles in the menu, by what is exposed.
     titles: BTreeMap<String, String>,
+    /// Icons in the menu, by what is exposed.
+    icons: BTreeMap<String, Icon>,
 }
 
 impl Names {
@@ -260,6 +266,11 @@ impl Names {
     /// The title that the user has chosen for what is exposed as `name`.
     pub fn title(&self, name: &str) -> Option<&str> {
         self.titles.get(name).map(String::as_str)
+    }
+
+    /// The icon that the user has chosen for what is exposed as `name`.
+    pub fn icon(&self, name: &str) -> Option<&Icon> {
+        self.icons.get(name)
     }
 }
 
@@ -495,7 +506,7 @@ impl Entrypoints {
 
     /// Determine what programs are called in desktop entries, out of those that
     /// are exposed by `links`.
-    pub fn names(&self, planned: &[Link], links: &[Link]) -> Names {
+    fn names(&self, planned: &[Link], links: &[Link]) -> Names {
         let mut names = Names::default();
 
         // Something else can have the same name while this is missing.
@@ -511,8 +522,16 @@ impl Entrypoints {
             .chain(self.modified.iter().map(Modified::name));
 
         for name in decided {
-            if let Some(title) = in_place(name).and_then(|choices| choices.title.clone()) {
-                names.titles.insert(name.to_owned(), title);
+            let Some(Choices { title, icon, .. }) = in_place(name) else {
+                continue;
+            };
+
+            if let Some(title) = title {
+                names.titles.insert(name.to_owned(), title.clone());
+            }
+
+            if let Some(icon) = icon {
+                names.icons.insert(name.to_owned(), icon.clone());
             }
         }
 
@@ -693,6 +712,13 @@ impl Entrypoints {
                 out.links.push(link.clone());
             }
         }
+
+        // These are somewhere else if the user has chosen another one.
+        let Exposure { links, names, .. } = &mut out;
+        links.retain(|link| {
+            link.kind != LinkKind::Icon
+                || link.program().and_then(|name| names.icon(name)).is_none()
+        });
 
         Ok(out)
     }

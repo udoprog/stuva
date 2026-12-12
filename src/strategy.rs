@@ -61,6 +61,9 @@ pub enum Area {
     Bin,
     /// Everything else, which is `~/.local/share`.
     Data,
+    /// What the user has chosen for a project, which is in a directory named
+    /// after it in `~/.local/share/stuva/assets`.
+    Assets,
 }
 
 /// How something is exposed.
@@ -80,7 +83,7 @@ pub enum LinkKind {
     Desktop,
     /// A desktop entry which is generated for a program that has none.
     Launcher,
-    /// The icon which is bundled with a program.
+    /// The icon of a program in the menu.
     Icon,
 }
 
@@ -105,7 +108,7 @@ macro_rules! text {
     };
 }
 
-text!(Area { Bin = "bin", Data = "data" });
+text!(Area { Bin = "bin", Data = "data", Assets = "assets" });
 text!(LinkKind { Symlink = "symlink", Wrapper = "wrapper", WineWrapper = "wine-wrapper", Wine = "wine", Desktop = "desktop", Launcher = "launcher", Icon = "icon" });
 
 /// Something to expose.

@@ -1,11 +1,11 @@
 //! Exposing what is in packages to the rest of the system.
 
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow};
+use relative_path::{RelativePath, RelativePathBuf};
 
 use crate::db::{Checksum, Placed};
 use crate::dirs::{Dirs, Prefix};
@@ -13,6 +13,7 @@ use crate::entry::Names;
 use crate::exe::{self, Bundled};
 use crate::format::{HEAD, is_graphical};
 use crate::fs::{Filesystem, Kind, optional};
+use crate::icon;
 use crate::strategy::{Area, Link, LinkKind};
 use crate::unpack::checksum;
 
@@ -40,9 +41,27 @@ pub struct Ready {
     content: Content,
 }
 
+#[derive(PartialEq, Eq)]
 enum Content {
     Symlink(PathBuf),
     File { data: Vec<u8>, executable: bool },
+}
+
+impl Content {
+    fn read(fs: &dyn Filesystem, path: &Path) -> io::Result<Option<Self>> {
+        let Some(metadata) = optional(fs.metadata(path))? else {
+            return Ok(None);
+        };
+
+        Ok(match metadata.kind {
+            Kind::Symlink => Some(Self::Symlink(fs.read_link(path)?)),
+            Kind::File => Some(Self::File {
+                data: fs.read(path)?,
+                executable: metadata.executable,
+            }),
+            Kind::Dir | Kind::Other => None,
+        })
+    }
 }
 
 impl Ready {
@@ -52,6 +71,11 @@ impl Ready {
             Content::Symlink(..) => None,
             Content::File { data, .. } => Some(checksum(data)),
         }
+    }
+
+    /// Whether this already is what is in place.
+    pub fn is_placed(&self, fs: &dyn Filesystem) -> bool {
+        Content::read(fs, &self.path).is_ok_and(|content| content.as_ref() == Some(&self.content))
     }
 }
 
@@ -65,8 +89,79 @@ pub enum Occupant {
     Other,
 }
 
+/// Determines the icons of what is in the menu.
+struct Icons<'a> {
+    fs: &'a dyn Filesystem,
+    name: &'a str,
+    /// Where the package is at the moment.
+    dir: &'a Path,
+    names: &'a Names,
+    /// What has been read so far, by what it is bundled with.
+    bundled: HashMap<&'a RelativePath, Bundled>,
+}
+
+impl<'a> Icons<'a> {
+    /// What is bundled with a program, which only those for Windows have
+    /// anything in.
+    fn bundled(&mut self, program: &'a Link) -> Result<Bundled> {
+        if program.kind != LinkKind::Wine {
+            return Ok(Bundled::default());
+        }
+
+        if let Some(bundled) = self.bundled.get(&*program.source) {
+            return Ok(bundled.clone());
+        }
+
+        let path = program.source.to_path(self.dir);
+
+        let data = self
+            .fs
+            .read(&path)
+            .with_context(|| format!("reading {}", path.display()))?;
+
+        let bundled = exe::read(&data, &format!("\n{MARKER}{}\n", self.name));
+        self.bundled.insert(&program.source, bundled.clone());
+        Ok(bundled)
+    }
+
+    /// The icon of a program, which is the first one there is out of what the
+    /// user has chosen, what is bundled with it and the default.
+    fn get(&mut self, dirs: &Dirs, program: &'a Link) -> Result<Ready> {
+        let command = program.dest.as_str();
+
+        let (area, dest, data) = if let Some(icon) = self.names.icon(command) {
+            let dest = format!("{}/{command}.{}", self.name, icon.extension());
+            (Area::Assets, dest, icon.data().to_vec())
+        } else if let Some(icon) = self.bundled(program)?.icon {
+            (Area::Data, format!("stuva/icons/{command}.png"), icon)
+        } else {
+            let icon = icon::house(&format!("\n{MARKER}{}\n", self.name));
+            (Area::Data, format!("stuva/icons/{command}.svg"), icon)
+        };
+
+        let link = Link {
+            area,
+            dest: RelativePathBuf::from(dest),
+            source: program.source.clone(),
+            kind: LinkKind::Icon,
+        };
+
+        Ok(Ready {
+            path: link.dest.to_path(dirs.area(area)),
+            link,
+            content: Content::File {
+                data,
+                executable: false,
+            },
+        })
+    }
+}
+
 /// Determine where links go and what they contain. `dir` is where the package
 /// is at the moment, and `package` where it is going to be.
+///
+/// Which icons there are follows from what is in the menu, so those in `links`
+/// are not used.
 pub fn prepare(
     fs: &dyn Filesystem,
     dirs: &Dirs,
@@ -91,9 +186,22 @@ pub fn prepare(
             .map(|(_, path)| path.as_path())
     };
 
+    let run_by = |command: &str| {
+        links
+            .iter()
+            .find(|link| link.area == Area::Bin && link.dest == command)
+    };
+
     let mut out = Vec::new();
-    let mut bundled = HashMap::new();
-    let nothing = Bundled::default();
+    let mut used = Vec::<Ready>::new();
+
+    let mut icons = Icons {
+        fs,
+        name,
+        dir,
+        names,
+        bundled: HashMap::new(),
+    };
 
     for link in links {
         let source = link.source.to_path(package);
@@ -130,11 +238,21 @@ pub fn prepare(
                     .with_context(|| format!("reading {}", path.display()))?;
 
                 let commands = commands(&text);
-                let title = commands
-                    .first()
-                    .and_then(|command| names.title(names.exposed(command)));
+                let command = commands.first().map(|command| names.exposed(command));
+                let title = command.and_then(|command| names.title(command));
 
-                let Some(text) = desktop(name, &text, &program, title) else {
+                // The one that it has is kept unless the user has chosen
+                // another.
+                let icon = match command.and_then(run_by) {
+                    Some(run) if names.icon(run.dest.as_str()).is_some() || !has_icon(&text) => {
+                        Some(icons.get(dirs, run)?)
+                    }
+                    _ => None,
+                };
+
+                let path = icon.as_ref().map(|icon| icon.path.as_path());
+
+                let Some(text) = desktop(name, &text, &program, title, path)? else {
                     tracing::warn!(
                         "leaving out {}, since it does not run any of the programs in {name}",
                         link.source
@@ -142,74 +260,39 @@ pub fn prepare(
                     continue;
                 };
 
+                used.extend(icon);
+
                 Content::File {
                     data: text.into_bytes(),
                     executable: false,
                 }
             }
-            LinkKind::Launcher | LinkKind::Icon => {
-                let sibling = |area, kind: Option<LinkKind>| {
-                    links.iter().find(|l| {
-                        l.area == area
-                            && kind.is_none_or(|kind| l.kind == kind)
-                            && l.program() == link.program()
-                    })
-                };
-
-                let Some(run) = sibling(Area::Bin, None) else {
+            LinkKind::Launcher => {
+                let Some(run) = link.program().and_then(run_by) else {
                     continue;
                 };
 
-                let windows = run.kind == LinkKind::Wine;
+                let command = run.dest.as_str();
+                let bundled = icons.bundled(run)?.title;
+                let title = names.title(command).or(bundled.as_deref());
+                let icon = icons.get(dirs, run)?;
 
-                let found = if windows {
-                    match bundled.entry(&link.source) {
-                        Entry::Occupied(entry) => entry.into_mut(),
-                        Entry::Vacant(entry) => {
-                            let path = link.source.to_path(dir);
-                            let data = fs
-                                .read(&path)
-                                .with_context(|| format!("reading {}", path.display()))?;
-                            entry.insert(exe::read(&data, &format!("\n{MARKER}{name}\n")))
-                        }
-                    }
-                } else {
-                    &nothing
-                };
+                let text = launcher(
+                    name,
+                    title.unwrap_or(command),
+                    &run.dest.to_path(&dirs.bin),
+                    &icon.path,
+                    (run.kind == LinkKind::Wine).then_some(source.as_path()),
+                )?;
 
-                let data = if link.kind == LinkKind::Icon {
-                    let Some(icon) = &found.icon else {
-                        tracing::debug!("{} has no icon", link.source);
-                        continue;
-                    };
-
-                    icon.clone()
-                } else {
-                    let icon = match &found.icon {
-                        Some(..) => sibling(Area::Data, Some(LinkKind::Icon)),
-                        None => None,
-                    };
-
-                    let command = run.dest.as_str();
-
-                    launcher(
-                        name,
-                        names
-                            .title(command)
-                            .or(found.title.as_deref())
-                            .unwrap_or(command),
-                        &run.dest.to_path(&dirs.bin),
-                        icon.map(|l| l.dest.to_path(dirs.area(l.area))).as_deref(),
-                        windows.then_some(source.as_path()),
-                    )?
-                    .into_bytes()
-                };
+                used.push(icon);
 
                 Content::File {
-                    data,
+                    data: text.into_bytes(),
                     executable: false,
                 }
             }
+            LinkKind::Icon => continue,
         };
 
         out.push(Ready {
@@ -219,7 +302,27 @@ pub fn prepare(
         });
     }
 
-    Ok(out)
+    // Several desktop entries can be for the same program. These go first, so
+    // that they are there once something looks for them.
+    used.sort_by(|a, b| a.path.cmp(&b.path));
+    used.dedup_by(|a, b| a.path == b.path);
+    used.extend(out);
+    Ok(used)
+}
+
+/// Read what is in the place of something that is exposed, in order to put it
+/// back later. `None` if there is nothing there that could have been.
+pub fn current(fs: &dyn Filesystem, placed: Placed) -> Result<Option<Ready>> {
+    let path = PathBuf::from(placed.path);
+
+    let content =
+        Content::read(fs, &path).with_context(|| format!("reading {}", path.display()))?;
+
+    Ok(content.map(|content| Ready {
+        link: placed.link,
+        path,
+        content,
+    }))
 }
 
 /// Determine what is at `path`, and if it was put there for the project `name`.
@@ -236,6 +339,8 @@ pub fn occupant(fs: &dyn Filesystem, dirs: &Dirs, name: &str, path: &Path) -> Re
             .read_link(path)
             .with_context(context)?
             .starts_with(dirs.packages.join(name)),
+        // These are copied as they are, so there is nothing in them to tell.
+        Kind::File if path.starts_with(dirs.assets.join(name)) => true,
         Kind::File => {
             let mut head = Vec::new();
 
@@ -289,18 +394,26 @@ pub fn place(fs: &dyn Filesystem, ready: &Ready) -> Result<()> {
 /// Remove something that was exposed, unless it has been replaced since.
 pub fn remove(fs: &dyn Filesystem, dirs: &Dirs, name: &str, path: &Path) -> Result<()> {
     match occupant(fs, dirs, name, path)? {
-        Occupant::Nothing => Ok(()),
+        Occupant::Nothing => {}
         Occupant::Ours => fs
             .remove_file(path)
-            .with_context(|| format!("removing {}", path.display())),
+            .with_context(|| format!("removing {}", path.display()))?,
         Occupant::Directory | Occupant::Other => {
             tracing::warn!(
                 "leaving {} alone, since it is no longer what stuva put there",
                 path.display()
             );
-            Ok(())
         }
     }
+
+    // Only succeeds if there is nothing else in it.
+    if path.starts_with(&dirs.assets)
+        && let Some(parent) = path.parent()
+    {
+        _ = fs.remove_dir(parent);
+    }
+
+    Ok(())
 }
 
 /// Test if something is still exposed the way it was.
@@ -411,6 +524,20 @@ fn key_value(line: &str) -> Option<(&str, &str)> {
     line.split_once('=').map(|(k, v)| (k.trim(), v.trim()))
 }
 
+/// Whether a desktop entry has an icon.
+fn has_icon(text: &str) -> bool {
+    let mut group = None;
+
+    text.lines().any(|line| {
+        if let Some(header) = header(line) {
+            group = Some(header);
+        }
+
+        group == Some(MAIN_GROUP)
+            && key_value(line).is_some_and(|(key, value)| key == "Icon" && !value.is_empty())
+    })
+}
+
 /// The name of the program that is run by the value of `Exec`.
 fn command_name(value: &str) -> &str {
     let (command, _) = split_command(value);
@@ -419,14 +546,28 @@ fn command_name(value: &str) -> &str {
 
 /// Rewrite a desktop entry to run the exposed programs by their full path,
 /// since `~/.local/bin` is not always in the `PATH` of desktops. `None` if what
-/// it runs is not one of them. A `title` replaces the one that it has, in every
-/// language.
+/// it runs is not one of them. A `title` and an `icon` replace those that it
+/// has, in every language.
 fn desktop<'a>(
     name: &str,
     text: &str,
     program: &dyn Fn(&str) -> Option<&'a Path>,
     title: Option<&str>,
-) -> Option<String> {
+    icon: Option<&Path>,
+) -> Result<Option<String>> {
+    let replaced = [
+        ("Name", title.map(escape)),
+        ("Icon", icon.map(escape_path).transpose()?),
+    ];
+
+    let is_replaced = |key: &str| {
+        // Such as `Name[sv]`.
+        let key = key.split_once('[').map_or(key, |(key, _)| key);
+        replaced
+            .iter()
+            .any(|(k, value)| *k == key && value.is_some())
+    };
+
     let mut out = format!("{MARKER}{name}\n");
     let mut group = None;
     let mut runs = false;
@@ -435,10 +576,15 @@ fn desktop<'a>(
         if let Some(header) = header(line) {
             group = Some(header);
 
-            if let Some(title) = title
-                && header == MAIN_GROUP
-            {
-                out.push_str(&format!("{line}\nName={}\n", escape(title)));
+            if header == MAIN_GROUP {
+                out.push_str(&format!("{line}\n"));
+
+                for (key, value) in &replaced {
+                    if let Some(value) = value {
+                        out.push_str(&format!("{key}={value}\n"));
+                    }
+                }
+
                 continue;
             }
         }
@@ -448,7 +594,10 @@ fn desktop<'a>(
         match key_value(line) {
             Some((key @ ("Exec" | "TryExec"), value)) => {
                 let (_, rest) = split_command(value);
-                let path = program(command_name(value))?.to_str()?;
+
+                let Some(path) = program(command_name(value)).and_then(Path::to_str) else {
+                    return Ok(None);
+                };
 
                 // Only `Exec` supports quoting.
                 let path = if key == "Exec" {
@@ -462,8 +611,7 @@ fn desktop<'a>(
             }
             // Needs a service to be installed along with it.
             Some(("DBusActivatable", _)) => {}
-            Some((key, _))
-                if main && title.is_some() && (key == "Name" || key.starts_with("Name[")) => {}
+            Some((key, _)) if main && is_replaced(key) => {}
             _ => {
                 out.push_str(line);
                 out.push('\n');
@@ -471,7 +619,7 @@ fn desktop<'a>(
         }
     }
 
-    runs.then_some(out)
+    Ok(runs.then_some(out))
 }
 
 /// A desktop entry for what is run by `program`, which is for Windows if that is
@@ -480,32 +628,23 @@ fn launcher(
     name: &str,
     title: &str,
     program: &Path,
-    icon: Option<&Path>,
+    icon: &Path,
     windows: Option<&Path>,
 ) -> Result<String> {
-    let text = |path: &Path| {
-        path.to_str()
-            .map(escape)
-            .ok_or_else(|| anyhow!("{} is not valid unicode", path.display()))
-    };
-
     let exec = program
         .to_str()
         .map(quote_exec)
         .ok_or_else(|| anyhow!("{} is not valid unicode", program.display()))?;
 
     let mut out = format!(
-        "{MARKER}{name}\n[Desktop Entry]\nType=Application\nName={}\nExec={exec}\n",
-        escape(title)
+        "{MARKER}{name}\n[Desktop Entry]\nType=Application\nName={}\nExec={exec}\nIcon={}\n",
+        escape(title),
+        escape_path(icon)?
     );
-
-    if let Some(icon) = icon {
-        out.push_str(&format!("Icon={}\n", text(icon)?));
-    }
 
     // Programs for Windows are used to being started where they are.
     if let Some(dir) = windows.and_then(Path::parent) {
-        out.push_str(&format!("Path={}\n", text(dir)?));
+        out.push_str(&format!("Path={}\n", escape_path(dir)?));
     }
 
     // What Wine calls their windows.
@@ -523,6 +662,12 @@ fn escape(text: &str) -> String {
     text.replace('\\', r"\\")
         .replace('\n', r"\n")
         .replace('\r', r"\r")
+}
+
+fn escape_path(path: &Path) -> Result<String> {
+    path.to_str()
+        .map(escape)
+        .ok_or_else(|| anyhow!("{} is not valid unicode", path.display()))
 }
 
 /// Split the command off of the value of `Exec`.
@@ -579,7 +724,7 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::{commands, desktop, launcher, quote_exec, wrapper};
+    use super::{commands, desktop, has_icon, launcher, quote_exec, wrapper};
     use crate::dirs::Prefix;
 
     /// Write a script which tells how it was run.
@@ -883,7 +1028,9 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
         let text = "[Desktop Entry]\nName=Neovim\nTryExec=nvim\nExec=/usr/bin/nvim --x %F\nDBusActivatable=true\n\n[Desktop Action new]\nExec=\"nvim\" new\n";
 
         assert_eq!(
-            desktop("nvim", text, &program, None).as_deref(),
+            desktop("nvim", text, &program, None, None)
+                .unwrap()
+                .as_deref(),
             Some(
                 "# stuva-package: nvim\n[Desktop Entry]\nName=Neovim\nTryExec=/h/bin/nvim\nExec=/h/bin/nvim --x %F\n\n[Desktop Action new]\nExec=/h/bin/nvim new\n"
             )
@@ -894,7 +1041,8 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             "[Desktop Entry]\nName=a\n",
             "[Other]\nExec=nvim\n",
         ] {
-            assert_eq!(desktop("nvim", text, &program, None), None, "{text}");
+            let out = desktop("nvim", text, &program, None, None).unwrap();
+            assert_eq!(out, None, "{text}");
         }
     }
 
@@ -909,19 +1057,44 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             ("a\nExec=b\r\n[c]", r"a\nExec=b\r\n[c]"),
         ] {
             assert_eq!(
-                desktop("p", text, &program, Some(title)).unwrap(),
+                desktop("p", text, &program, Some(title), None)
+                    .unwrap()
+                    .unwrap(),
                 format!(
                     "# stuva-package: p\n[Desktop Entry]\nName={expected}\nGenericName=B\nExec=/h/a\n[Desktop Action x]\nName=X\nExec=/h/a x\n"
                 )
             );
 
-            let text = launcher("p", title, Path::new("/h/a"), None, None).unwrap();
+            let icon = Path::new("/h/i");
+            let text = launcher("p", title, Path::new("/h/a"), icon, None).unwrap();
             assert_eq!(
                 text,
                 format!(
-                    "# stuva-package: p\n[Desktop Entry]\nType=Application\nName={expected}\nExec=/h/a\n"
+                    "# stuva-package: p\n[Desktop Entry]\nType=Application\nName={expected}\nExec=/h/a\nIcon=/h/i\n"
                 )
             );
+        }
+    }
+
+    #[test]
+    fn icons_in_desktop_entries() {
+        let program = |name: &str| (name == "a").then_some(Path::new("/h/a"));
+        let action = "[Desktop Action x]\nIcon=c\nExec=a x\n";
+        let with = |icon: &str| format!("[Desktop Entry]\n{icon}IconX=d\nExec=a\n{action}");
+
+        for (icon, expected) in [
+            ("Icon=a\nIcon[sv]=b\n", true),
+            ("Icon = /x/a.png\n", true),
+            ("Icon=\n", false),
+            ("", false),
+        ] {
+            let text = with(icon);
+            assert_eq!(has_icon(&text), expected, "{text}");
+
+            let path = Some(Path::new("/h/i\nExec=b.png"));
+            let out = desktop("p", &text, &program, None, path).unwrap().unwrap();
+            let expected = with("Icon=/h/i\\nExec=b.png\n").replace("Exec=a", "Exec=/h/a");
+            assert_eq!(out, format!("# stuva-package: p\n{expected}"));
         }
     }
 
@@ -941,7 +1114,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             "a",
             r"A \ B",
             Path::new("/h/my bin/a"),
-            Some(Path::new("/h/a.png")),
+            Path::new("/h/a.png"),
             Some(Path::new("/p/a/1.0/A.exe")),
         );
 
@@ -955,7 +1128,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             "a",
             "A",
             Path::new("/h/a\nExec=b"),
-            Some(Path::new("/h/a\nExec=b.png")),
+            Path::new("/h/a\nExec=b.png"),
             Some(Path::new("/p/a\r\nExec=b/A\nExec=b.exe")),
         )
         .unwrap();

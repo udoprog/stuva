@@ -1,5 +1,6 @@
 //! The command line.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
@@ -11,6 +12,7 @@ use crate::config::Config;
 use crate::db::Package;
 use crate::dirs::Dirs;
 use crate::entry::{Choices, Kind, Wanted};
+use crate::icon::Icon;
 use crate::identify;
 use crate::info;
 use crate::platform::Platform;
@@ -285,15 +287,33 @@ struct ChoiceArgs {
     /// What to call it in the menu of applications.
     #[arg(long, value_name = "TEXT", value_parser = title)]
     title: Option<String>,
+    /// The icon to have in the menu of applications, which is a PNG, SVG or
+    /// .ico file. It is copied, so the file is not needed after that.
+    #[arg(long, value_name = "PATH")]
+    icon: Option<PathBuf>,
 }
 
 impl ChoiceArgs {
-    fn choices(self) -> Choices {
-        Choices {
+    async fn choices(self, system: &System) -> Result<Choices> {
+        let icon = match self.icon {
+            Some(path) => {
+                let path = match &system.env.current_dir {
+                    Some(dir) => dir.join(path),
+                    None => path,
+                };
+
+                let fs = system.fs.clone();
+                Some(run_blocking(move || Icon::read(&*fs, &path)).await?)
+            }
+            None => None,
+        };
+
+        Ok(Choices {
             kind: self.kind,
             desktop: (self.desktop || self.no_desktop).then_some(self.desktop),
             title: self.title,
-        }
+            icon,
+        })
     }
 }
 
@@ -482,7 +502,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             } => {
                 let options = AddOptions {
                     name,
-                    choices: choices.choices(),
+                    choices: choices.choices(system).await?,
                     force,
                 };
 
@@ -505,7 +525,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                     reset,
                     name: new_name,
                     path,
-                    choices: choices.choices(),
+                    choices: choices.choices(system).await?,
                     force,
                 };
 

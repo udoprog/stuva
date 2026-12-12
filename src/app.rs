@@ -124,6 +124,13 @@ struct Place<'a> {
     contents: Contents<'a>,
 }
 
+/// What a project exposed before it was changed.
+struct Before {
+    paths: Vec<PathBuf>,
+    /// The same, without what is no longer there.
+    ready: Arc<[Ready]>,
+}
+
 /// Where the files of a package are.
 enum Contents<'a> {
     Installed(&'a Package),
@@ -606,7 +613,7 @@ impl App {
         // Find out about conflicts before anything is changed.
         self.check(&name, &ready, options.force).await?;
 
-        let previous = self.placed(&name).await?;
+        let exposed_before = self.placed(&name).await?;
 
         // Kept until it is certain that this does not have to be undone.
         let aside = self
@@ -624,7 +631,9 @@ impl App {
         // Nothing is recorded until everything is in place, so if this is
         // interrupted it is as if it was not installed.
         let result = async {
-            let placed = self.expose(&name, &ready, previous).await?;
+            let placed = self
+                .expose(&name, &ready, exposed_before.paths.clone())
+                .await?;
 
             let package = NewPackage {
                 name: name.clone(),
@@ -661,11 +670,11 @@ impl App {
                         })
                         .await?;
 
-                        self.restore(&name, &ready).await
+                        self.restore(&name, &exposed_before, &ready).await
                     } else {
                         // Comes first, since this is what is exposed until
                         // then.
-                        self.restore(&name, &ready).await?;
+                        self.restore(&name, &exposed_before, &ready).await?;
 
                         let fs = self.fs.clone();
                         run_blocking(move || remove_package(&*fs, &package)).await
@@ -1617,16 +1626,28 @@ impl App {
         Ok(())
     }
 
-    /// Everything that is exposed by any version of a project.
-    async fn placed(&self, name: &str) -> Result<Vec<PathBuf>> {
-        let mut out = Vec::new();
+    /// Everything that is exposed by any version of a project, the way it is
+    /// before any of it is changed.
+    async fn placed(&self, name: &str) -> Result<Before> {
+        let mut exposed = Vec::new();
 
         for package in self.db.versions(name).await? {
-            let exposed = self.db.exposed(package.id).await?;
-            out.extend(exposed.into_iter().map(|placed| PathBuf::from(placed.path)));
+            exposed.extend(self.db.exposed(package.id).await?);
         }
 
-        Ok(out)
+        let fs = self.fs.clone();
+
+        run_blocking(move || {
+            let paths = exposed.iter().map(|p| PathBuf::from(&p.path)).collect();
+
+            let ready = exposed
+                .into_iter()
+                .filter_map(|placed| expose::current(&*fs, placed).transpose())
+                .collect::<Result<_>>()?;
+
+            Ok(Before { paths, ready })
+        })
+        .await
     }
 
     /// Put everything that a package exposes in place, instead of what is
@@ -1670,30 +1691,32 @@ impl App {
         Ok(placed)
     }
 
-    /// Expose the version of a project which is recorded as the active one, if
-    /// there is any, after failing to expose `ready` instead of it.
-    async fn restore(&self, name: &str, ready: &[Ready]) -> Result<()> {
-        let versions = self.db.versions(name).await?;
+    /// Put back what was exposed before, after failing to expose `ready`
+    /// instead of it.
+    ///
+    /// This is not generated again, since what an earlier version of stuva came
+    /// up with can be different from what is recorded for it.
+    async fn restore(&self, name: &str, before: &Before, ready: &[Ready]) -> Result<()> {
+        let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
+        let (name, before) = (name.to_owned(), before.ready.clone());
+        let replaced = ready.iter().map(|r| r.path.clone()).collect::<Vec<_>>();
 
-        let active = match versions.iter().find(|p| p.active) {
-            Some(package) => {
-                let dir = self.dirs.package(name, &package.version);
-                let exposed = self.db.exposed(package.id).await?;
-                let links = exposed
-                    .into_iter()
-                    .map(|placed| placed.link)
-                    .collect::<Vec<_>>();
-
-                let planned = self.db.links(package.id).await?;
-                let names = self.db.entrypoints(name).await?.names(&planned, &links);
-                self.prepare(name, &dir, &dir, links, names).await?
+        run_blocking(move || {
+            // What made it fail can still be a problem, so nothing more than
+            // what has to be is written.
+            for ready in before.iter().filter(|ready| !ready.is_placed(&*fs)) {
+                expose::place(&*fs, ready)?;
             }
-            None => Arc::from([]),
-        };
 
-        let replaced = ready.iter().map(|ready| ready.path.clone()).collect();
-        self.expose(name, &active, replaced).await?;
-        Ok(())
+            for path in replaced {
+                if !before.iter().any(|ready| ready.path == path) {
+                    expose::remove(&*fs, &dirs, &name, &path)?;
+                }
+            }
+
+            Ok(())
+        })
+        .await
     }
 
     /// Change what is exposed by a version which is already installed, without
@@ -1710,16 +1733,18 @@ impl App {
             .await?;
         self.check(&name, &ready, false).await?;
 
-        let previous = self.placed(&name).await?;
+        let exposed_before = self.placed(&name).await?;
 
         let result = async {
-            let placed = self.expose(&name, &ready, previous).await?;
+            let placed = self
+                .expose(&name, &ready, exposed_before.paths.clone())
+                .await?;
             self.db.install(package, placed).await
         }
         .await;
 
         if result.is_err()
-            && let Err(e) = self.restore(&name, &ready).await
+            && let Err(e) = self.restore(&name, &exposed_before, &ready).await
         {
             tracing::warn!("could not restore what was exposed before: {e:#}");
         }
@@ -1799,17 +1824,19 @@ impl App {
             .await?;
         self.check(&package.name, &ready, force).await?;
 
-        let previous = self.placed(&package.name).await?;
+        let before = self.placed(&package.name).await?;
 
         let result = async {
-            let placed = self.expose(&package.name, &ready, previous).await?;
+            let placed = self
+                .expose(&package.name, &ready, before.paths.clone())
+                .await?;
             let name = package.name.clone();
             self.db.activate(name, package.id, placed, changes).await
         }
         .await;
 
         if result.is_err()
-            && let Err(e) = self.restore(&package.name, &ready).await
+            && let Err(e) = self.restore(&package.name, &before, &ready).await
         {
             tracing::warn!("could not restore what was exposed before: {e:#}");
         }
@@ -2250,16 +2277,25 @@ impl App {
             );
         }
 
+        let unused = match (&choices.title, &choices.icon) {
+            (Some(..), Some(..)) => Some("its title and icon are"),
+            (Some(..), None) => Some("its title is"),
+            (None, Some(..)) => Some("its icon is"),
+            (None, None) => None,
+        };
+
         let menu = match (exposure.menu.contains(name), &choices.title) {
             (true, Some(title)) => format!(" and is in the menu as {title}"),
             (true, None) => String::from(" and is in the menu"),
-            (false, Some(..)) => {
-                tracing::info!(
-                    "{name} is not in the menu of applications, which is where its title is used; add it with --desktop"
-                );
+            (false, _) => {
+                if let Some(unused) = unused {
+                    tracing::info!(
+                        "{name} is not in the menu of applications, which is where {unused} used; add it with --desktop"
+                    );
+                }
+
                 String::new()
             }
-            (false, None) => String::new(),
         };
 
         Ok(format!(

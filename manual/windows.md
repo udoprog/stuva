@@ -58,10 +58,10 @@ what is for Windows until you ask for something else, such as with
 
 Only programs with a window of their own are added, and not those which install,
 update or clean up after others. Their title and icon are taken from the program
-itself.
+itself. One without an icon gets that of stuva.
 
-To decide about a single program instead, or to call it something else in the
-menu, [edit it](entrypoints.md#changing-how-something-is-run):
+To decide about a single program instead, or to give it another title or
+[icon](entrypoints.md#icons) in the menu, [edit it](entrypoints.md#changing-how-something-is-run):
 
 ```sh
 stuva entry edit vodka vodka-launcher --title Vodka

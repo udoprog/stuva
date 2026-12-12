@@ -11,7 +11,7 @@ mod class;
 
 pub const GITHUB: &str = "https://github.com/udoprog/stuva";
 
-const ICON: &str = include_str!("../art/icon.svg");
+const ICON: &str = include_str!("../../src/icon/house.svg");
 
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;

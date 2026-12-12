@@ -113,6 +113,7 @@ pub mod fs;
 mod github;
 mod hex;
 mod http;
+mod icon;
 mod identify;
 mod info;
 mod logging;

@@ -1,9 +1,7 @@
 //! What is bundled with programs for Windows, which is the only place that they
 //! have an icon and a title.
 
-use std::io::Cursor;
-
-use ico::{IconDir, IconImage};
+use ico::IconImage;
 use object::LittleEndian as LE;
 use object::pe::{self, ImageDosHeader, ImageNtHeaders32, ImageNtHeaders64};
 use object::read::pe::{
@@ -11,9 +9,7 @@ use object::read::pe::{
     optional_header_magic,
 };
 
-/// The widest icon there is any use for. Others claim to be larger in order to
-/// use up memory.
-const MAX_WIDTH: u32 = 1024;
+use crate::icon;
 
 /// The longest title which makes sense in a menu.
 const MAX_TITLE: usize = 64;
@@ -35,7 +31,9 @@ pub fn read(data: &[u8], comment: &str) -> Bundled {
     };
 
     Bundled {
-        icon: resources.icon().and_then(|icon| png(&icon, comment)),
+        icon: resources
+            .icon()
+            .and_then(|icon| icon::png(&icon, Some(comment))),
         title: resources.title(),
     }
 }
@@ -102,38 +100,16 @@ impl<'a> Resources<'a> {
         let group = self.get(pe::RT_GROUP_ICON, None)?;
         let (_, entries) = group.split_at_checked(6)?;
 
-        entries
-            .as_chunks::<14>()
-            .0
-            .iter()
-            .filter_map(|entry| self.image(entry))
-            // The last one of those which are the same is returned, so this
-            // prefers those with more colors.
-            .max_by_key(|(bits, image)| (image.width(), *bits))
-            .map(|(_, image)| image)
+        let entries = entries.as_chunks::<14>().0.iter();
+        icon::largest(entries.filter_map(|entry| self.image(entry)))
     }
 
     /// Decode one of the images in an icon, which are stored as they are in an
     /// `.ico` file other than that the image itself is somewhere else.
     fn image(&self, entry: &[u8; 14]) -> Option<(u16, IconImage)> {
         let [info @ .., _, _, _, _, id0, id1] = entry;
-        let [_, _, _, _, _, _, bits0, bits1] = info;
         let image = self.get(pe::RT_ICON, Some(u16::from_le_bytes([*id0, *id1])))?;
-
-        let mut file = vec![0, 0, 1, 0, 1, 0];
-        file.extend_from_slice(info);
-        file.extend_from_slice(&u32::try_from(image.len()).ok()?.to_le_bytes());
-        file.extend_from_slice(&22u32.to_le_bytes());
-        file.extend_from_slice(image);
-
-        let icon = IconDir::read(Cursor::new(file)).ok()?;
-        let entry = icon.entries().first()?;
-
-        if entry.width() > MAX_WIDTH || entry.height() > MAX_WIDTH {
-            return None;
-        }
-
-        Some((u16::from_le_bytes([*bits0, *bits1]), entry.decode().ok()?))
+        icon::decode(info, image)
     }
 
     /// The description of the program, which is what Windows shows as its name.
@@ -182,22 +158,6 @@ fn headers<T: ImageNtHeaders>(
     let mut offset = u64::from(offset);
     let (headers, directories) = T::parse(data, &mut offset).ok()?;
     Some((headers.sections(data, offset).ok()?, directories))
-}
-
-fn png(image: &IconImage, comment: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-
-    let mut encoder = png::Encoder::new(&mut out, image.width(), image.height());
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder
-        .add_text_chunk(String::from("Comment"), comment.to_owned())
-        .ok()?;
-
-    let mut writer = encoder.write_header().ok()?;
-    writer.write_image_data(image.rgba_data()).ok()?;
-    writer.finish().ok()?;
-    Some(out)
 }
 
 /// Shared with the tests of the command line.

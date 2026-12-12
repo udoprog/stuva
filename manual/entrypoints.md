@@ -68,8 +68,8 @@ How it is run is worked out from what is in the file:
 Something that does not look like it can be run is refused. If you know better,
 use `--kind` to tell how to run it, which is also remembered.
 
-Use `--desktop` to add it to the menu of applications, and `--title` to choose
-what it is called there. Graphical programs for Windows are added if that is what
+Use `--desktop` to add it to the menu of applications, `--title` to choose what
+it is called there, and `--icon` to give it [an icon](#icons). Graphical programs for Windows are added if that is what
 you [decided for the package](windows.md#the-menu-of-applications), and you are
 asked if you have not decided. `--no-desktop` leaves it out.
 
@@ -144,7 +144,40 @@ next version, `vi` runs it from there, unless you have changed the path as well.
   desktop entry for the program, a copy of that one is changed. What you choose
   here goes before `--desktop` and `--no-desktop` for the whole package.
 
-`--reset` goes back to how it was. For something that you have named yourself,
+### Icons
+
+`--icon` takes the path of a PNG, SVG or `.ico` file to show in the menu of
+applications:
+
+```text
+> stuva entry edit nvim nvim --icon ~/Pictures/editor.svg
+✓ Changed nvim in nvim 0.13.0, which links to bin/nvim and is in the menu
+```
+
+What the file is gets determined from what is in it, and not from what it is
+called. It can be at most 2 MiB, and a PNG at most 1024 pixels wide and high. The
+largest image in an `.ico` file is used, and turned into a PNG.
+
+stuva keeps a copy, so you can move or remove the file after that. The copy
+belongs to the package like the rest of what you choose: it is used for every
+version, and is gone once you choose another icon, remove the entrypoint or
+remove the last version of the package. While it is in the menu, the copy is in a
+directory named after the package in `~/.local/share/stuva/assets`, where
+`stuva verify` checks it.
+
+The icon in the menu is the first one there is of these:
+
+1. The one that you have chosen.
+2. The one that the desktop entry in the package has.
+3. The one that is bundled with the program, if it is for Windows.
+4. A little red house, which is that of stuva.
+
+What was added to the menu by a version of stuva from before there was a house
+gets one the next time that the package is changed or updated.
+
+### Going back
+
+`--reset` goes back to how it was, including the icon. For something that you have named yourself,
 that is its name and path with none of the other options. Anything that you
 change at the same time is kept:
 

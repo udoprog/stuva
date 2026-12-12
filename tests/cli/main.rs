@@ -4,6 +4,7 @@
 mod editing;
 mod entrypoints;
 mod fixtures;
+mod icons;
 mod info;
 mod naming;
 mod prefixes;

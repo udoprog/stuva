@@ -13,6 +13,7 @@ use sqll::{
 
 use crate::blocking::run_blocking;
 use crate::entry::{self, Choices, Entrypoint, Entrypoints, Modified};
+use crate::icon::Icon;
 use crate::identify;
 use crate::platform::Platform;
 use crate::recipe::Choice;
@@ -24,6 +25,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0003_policies", include_str!("db/0003_policies.sql")),
     ("0004_entrypoints", include_str!("db/0004_entrypoints.sql")),
     ("0005_modified", include_str!("db/0005_modified.sql")),
+    ("0006_icons", include_str!("db/0006_icons.sql")),
 ];
 
 /// How many reads can happen at the same time.
@@ -81,6 +83,7 @@ struct EntrypointRow {
     kind: Option<String>,
     desktop: Option<bool>,
     title: Option<String>,
+    icon: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Row)]
@@ -91,6 +94,7 @@ struct ModifiedRow {
     kind: Option<String>,
     desktop: Option<bool>,
     title: Option<String>,
+    icon: Option<Vec<u8>>,
 }
 
 /// Something unpacked from an archive.
@@ -198,9 +202,9 @@ struct Read {
     policy: TypedStatement<(String,), PolicyRow>,
     #[sql = "SELECT advice FROM policies WHERE name = ?"]
     advice: TypedStatement<(String,), (String,)>,
-    #[sql = "SELECT name, path, kind, desktop, title FROM entrypoints WHERE package = ? ORDER BY name"]
+    #[sql = "SELECT name, path, kind, desktop, title, icon FROM entrypoints WHERE package = ? ORDER BY name"]
     entrypoints: TypedStatement<(String,), EntrypointRow>,
-    #[sql = "SELECT automatic, name, path, kind, desktop, title FROM modified_entrypoints WHERE package = ? ORDER BY automatic"]
+    #[sql = "SELECT automatic, name, path, kind, desktop, title, icon FROM modified_entrypoints WHERE package = ? ORDER BY automatic"]
     modified_entrypoints: TypedStatement<(String,), ModifiedRow>,
     #[sql = "SELECT name FROM removed_entrypoints WHERE package = ?"]
     removed_entrypoints: TypedStatement<(String,), (String,)>,
@@ -248,7 +252,7 @@ struct Write {
     >,
     #[sql = "DELETE FROM policies WHERE name NOT IN (SELECT name FROM packages)"]
     delete_policies: TypedStatement<(), ()>,
-    #[sql = "INSERT OR REPLACE INTO entrypoints (package, name, path, kind, desktop, title) VALUES (?, ?, ?, ?, ?, ?)"]
+    #[sql = "INSERT OR REPLACE INTO entrypoints (package, name, path, kind, desktop, title, icon) VALUES (?, ?, ?, ?, ?, ?, ?)"]
     put_entrypoint: TypedStatement<
         (
             String,
@@ -257,12 +261,13 @@ struct Write {
             Option<String>,
             Option<bool>,
             Option<String>,
+            Option<Vec<u8>>,
         ),
         (),
     >,
     #[sql = "DELETE FROM entrypoints WHERE package = ? AND name = ?"]
     delete_entrypoint: TypedStatement<(String, String), ()>,
-    #[sql = "INSERT OR REPLACE INTO modified_entrypoints (package, automatic, name, path, kind, desktop, title) VALUES (?, ?, ?, ?, ?, ?, ?)"]
+    #[sql = "INSERT OR REPLACE INTO modified_entrypoints (package, automatic, name, path, kind, desktop, title, icon) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"]
     put_modified_entrypoint: TypedStatement<
         (
             String,
@@ -272,6 +277,7 @@ struct Write {
             Option<String>,
             Option<bool>,
             Option<String>,
+            Option<Vec<u8>>,
         ),
         (),
     >,
@@ -371,6 +377,7 @@ impl Write {
                 entry.choices.kind.map(entry::Kind::as_str),
                 entry.choices.desktop,
                 entry.choices.title.as_deref(),
+                entry.choices.icon.as_ref().map(Icon::data),
             ))?;
         }
 
@@ -388,6 +395,7 @@ impl Write {
                 entry.choices.kind.map(entry::Kind::as_str),
                 entry.choices.desktop,
                 entry.choices.title.as_deref(),
+                entry.choices.icon.as_ref().map(Icon::data),
             ))?;
         }
 
@@ -553,7 +561,7 @@ impl Db {
                 Ok(Entrypoint {
                     name: row.name,
                     path: RelativePathBuf::from(row.path),
-                    choices: choices(row.kind, row.desktop, row.title)?,
+                    choices: choices(row.kind, row.desktop, row.title, row.icon)?,
                 })
             })
             .collect::<Result<_>>()?;
@@ -565,7 +573,7 @@ impl Db {
                     automatic: row.automatic,
                     name: row.name,
                     path: row.path.map(RelativePathBuf::from),
-                    choices: choices(row.kind, row.desktop, row.title)?,
+                    choices: choices(row.kind, row.desktop, row.title, row.icon)?,
                 })
             })
             .collect::<Result<_>>()?;
@@ -773,7 +781,12 @@ impl Db {
     }
 }
 
-fn choices(kind: Option<String>, desktop: Option<bool>, title: Option<String>) -> Result<Choices> {
+fn choices(
+    kind: Option<String>,
+    desktop: Option<bool>,
+    title: Option<String>,
+    icon: Option<Vec<u8>>,
+) -> Result<Choices> {
     let kind = match &kind {
         Some(text) => Some(entry::Kind::from_text(text).with_context(|| {
             format!(
@@ -787,6 +800,7 @@ fn choices(kind: Option<String>, desktop: Option<bool>, title: Option<String>) -
         kind,
         desktop,
         title,
+        icon: icon.map(Icon::stored),
     })
 }
 
@@ -812,6 +826,7 @@ mod tests {
 
     use super::{ArchiveRow, Changes, Db, FileRow, MIGRATIONS, NewPackage, Placed, Policy};
     use crate::entry::{Choices, Entrypoint, Entrypoints, Kind, Modified};
+    use crate::icon::Icon;
     use crate::platform::Platform;
     use crate::recipe::Choice;
     use crate::strategy::{Area, Link, LinkKind};
@@ -949,6 +964,7 @@ mod tests {
                 kind,
                 desktop: kind.map(|_| true),
                 title: kind.map(|_| String::from("C \n%")),
+                icon: kind.map(|_| Icon::stored(vec![0, 255, 1])),
             },
         };
 

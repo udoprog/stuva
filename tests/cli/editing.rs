@@ -359,8 +359,9 @@ async fn menu_for_any_program() {
         assert_eq!(
             env.entry("tool"),
             format!(
-                "# stuva-package: tool\n[Desktop Entry]\nType=Application\nName={expected}\nExec={}\n",
-                env.path("bin/tool").display()
+                "# stuva-package: tool\n[Desktop Entry]\nType=Application\nName={expected}\nExec={}\nIcon={}\n",
+                env.path("bin/tool").display(),
+                env.path("share/stuva/icons/tool.svg").display()
             )
         );
     }

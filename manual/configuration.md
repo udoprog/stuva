@@ -28,7 +28,7 @@ specification](https://specifications.freedesktop.org/basedir-spec/latest/):
 
 | Variable | Default | What stuva keeps there |
 |-|-|-|
-| `XDG_DATA_HOME` | `~/.local/share` | Packages, [Wine prefixes](windows.md#where-they-keep-their-files) and the database in `stuva`, and what is exposed other than programs |
+| `XDG_DATA_HOME` | `~/.local/share` | Packages, [Wine prefixes](windows.md#where-they-keep-their-files), [icons](entrypoints.md#icons) and the database in `stuva`, and what is exposed other than programs |
 | `XDG_CACHE_HOME` | `~/.cache` | Downloaded archives in `stuva` |
 | `XDG_CONFIG_HOME` | `~/.config` | The configuration and [recipes](recipes.md) in `stuva` |
 

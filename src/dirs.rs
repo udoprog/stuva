@@ -6,7 +6,7 @@
 //!
 //! | Variable | Default | Used for |
 //! |-|-|-|
-//! | `XDG_DATA_HOME` | `~/.local/share` | Packages, Wine prefixes, the database and what is exposed other than programs |
+//! | `XDG_DATA_HOME` | `~/.local/share` | Packages, Wine prefixes, icons, the database and what is exposed other than programs |
 //! | `XDG_CACHE_HOME` | `~/.cache` | Archives |
 //! | `XDG_CONFIG_HOME` | `~/.config` | The configuration and recipes |
 //!
@@ -37,6 +37,9 @@ pub struct Dirs {
     /// `~/.local/share/stuva/prefixes`, where programs for Windows keep their
     /// files.
     pub prefixes: PathBuf,
+    /// `~/.local/share/stuva/assets`, where the icons that the user has chosen
+    /// are copied to.
+    pub assets: PathBuf,
     /// `~/.local/share/stuva/stuva.db`.
     pub database: PathBuf,
     /// Locked while anything is being changed.
@@ -137,6 +140,7 @@ impl Dirs {
             bin,
             packages: own.join("packages"),
             prefixes: own.join("prefixes"),
+            assets: own.join("assets"),
             database: own.join("stuva.db"),
             lock: own.join("lock"),
             archives: cache.join("stuva/archives"),
@@ -150,6 +154,7 @@ impl Dirs {
         match area {
             Area::Bin => &self.bin,
             Area::Data => &self.data,
+            Area::Assets => &self.assets,
         }
     }
 
