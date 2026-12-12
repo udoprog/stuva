@@ -487,7 +487,7 @@ async fn damaged_archives_leave_nothing_behind() {
     .take(200_000)
     .collect::<Vec<_>>();
 
-    for &(ext, pack) in TARS.iter().filter(|(ext, _)| *ext != "tar.gz") {
+    for &(ext, pack) in TARS {
         let env = Env::new().await;
 
         let archive = pack(&[
@@ -504,11 +504,15 @@ async fn damaged_archives_leave_nothing_behind() {
             env.fails(&["install", path.to_str().unwrap()], "").await;
         }
 
-        let mut damaged = archive.clone();
-        damaged[archive.len() / 2] ^= 0x10;
-        env.put(&path, damaged);
         let args = ["install", path.to_str().unwrap()];
-        env.fails(&args, &expected).await;
+
+        // The last of these is the checksum at the end of a .tar.gz.
+        for at in [archive.len() / 2, archive.len() - 8] {
+            let mut damaged = archive.clone();
+            damaged[at] ^= 0x10;
+            env.put(&path, damaged);
+            env.fails(&args, &expected).await;
+        }
 
         assert!(env.bin().is_empty());
         assert_eq!(env.fs.list(env.package("")), [] as [PathBuf; 0]);

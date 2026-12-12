@@ -150,6 +150,7 @@ mod tests {
     use std::io::Write;
     use std::path::Path;
 
+    use flate2::{Compression, GzBuilder};
     use lzma_rust2::{XzOptions, XzWriter};
     use ruzstd::encoding::{CompressionLevel, compress_to_vec};
 
@@ -157,6 +158,16 @@ mod tests {
     use crate::fs::{Filesystem, MemoryFs};
 
     const PATH: &str = "/archive";
+
+    fn gz(data: &[u8]) -> Vec<u8> {
+        gz_with(GzBuilder::new(), data)
+    }
+
+    fn gz_with(builder: GzBuilder, data: &[u8]) -> Vec<u8> {
+        let mut writer = builder.write(Vec::new(), Compression::fast());
+        writer.write_all(data).unwrap();
+        writer.finish().unwrap()
+    }
 
     fn xz(data: &[u8]) -> Vec<u8> {
         let mut writer = XzWriter::new(Vec::new(), XzOptions::with_preset(0)).unwrap();
@@ -216,6 +227,9 @@ mod tests {
         let (start, end) = tar.split_at(700);
         let expected = String::from("ab");
 
+        let data = [gz(start), gz(b""), gz(end)].concat();
+        assert_eq!(read(&data), Ok((Archive::TarGz, expected.clone())));
+
         let data = [xz(start), vec![0; 8], xz(end), vec![0; 4]].concat();
         assert_eq!(read(&data), Ok((Archive::TarXz, expected.clone())));
 
@@ -228,7 +242,7 @@ mod tests {
 
     #[test]
     fn damaged_after_the_last_entry() {
-        for data in [xz(&tar()), zst(&tar())] {
+        for data in [gz(&tar()), xz(&tar()), zst(&tar())] {
             assert!(read(&data).is_ok());
 
             for len in (data.len() - 12)..data.len() {
@@ -238,6 +252,67 @@ mod tests {
             let mut data = data;
             *data.last_mut().unwrap() ^= 1;
             assert!(read(&data).is_err());
+        }
+    }
+
+    #[test]
+    fn gz_trailer() {
+        let data = gz(&tar());
+
+        // The checksum, followed by the length.
+        for at in (data.len() - 8)..data.len() {
+            let mut data = data.clone();
+            data[at] ^= 1;
+            let error = read(&data).unwrap_err();
+            assert!(error.contains("failed to read tar.gz archive"), "{error}");
+        }
+    }
+
+    #[test]
+    fn after_the_gz_data() {
+        let tar = tar();
+        let data = gz(&tar);
+        let expected = Ok((Archive::TarGz, String::from("ab")));
+
+        let zeros = [0; 10_000];
+        let zeros_and_member = [&[0; 8], &data[..]].concat();
+
+        for after in [&zeros[..], b"\n", b"signature", &[0x1f], &zeros_and_member] {
+            assert_eq!(read(&[&data, after].concat()), expected, "{after:?}");
+        }
+
+        // Starts like another member, so it has to be one.
+        let mut damaged = data.clone();
+        let at = damaged.len() - 8;
+        damaged[at] ^= 1;
+
+        for after in [&[0x1f, 0x8b][..], &data[..data.len() - 1], &damaged] {
+            assert!(read(&[&data, after].concat()).is_err(), "{after:?}");
+        }
+
+        // Only has the file `a`, and the rest of the archive is not a member.
+        let (start, end) = tar.split_at(1024);
+        let mut end = gz(end);
+        assert_eq!(read(&[gz(start), end.clone()].concat()), expected);
+        end[0] ^= 1;
+        assert!(read(&[gz(start), end].concat()).is_err());
+    }
+
+    #[test]
+    fn gz_members_across_buffers() {
+        let tar = tar();
+        let (start, end) = tar.split_at(700);
+        let len = gz_with(GzBuilder::new().extra([]), start).len();
+
+        // Around the size of the buffer that the file is read through.
+        for at in 8190..=8194 {
+            let builder = GzBuilder::new().extra(vec![0; at - len]);
+            let first = gz_with(builder, start);
+            assert_eq!(first.len(), at);
+
+            let data = [first, gz(end)].concat();
+            let expected = Ok((Archive::TarGz, String::from("ab")));
+            assert_eq!(read(&data), expected, "{at}");
         }
     }
 
