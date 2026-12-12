@@ -39,7 +39,8 @@ of these that is set:
 2. `bin_dir` in the configuration
 3. `bin` next to `XDG_DATA_HOME`, which is `~/.local/bin` by default
 
-Changing any of these does not move what is already installed.
+Changing any of these does not move what is already installed, while stuva looks
+for it in the new place from then on.
 
 ## Paths that work for everyone
 
@@ -73,6 +74,10 @@ ls "$(stuva path stuva://package/ripgrep/current/doc)"
 
 The path does not have to exist. What comes after the start is used as it is, so
 a space is written as a space. `.`, `..` and empty components are not allowed.
+
+The database of stuva has its paths written like this as well, other than those
+to somewhere else like `/opt`. So it does not have to be changed if you move to
+another home directory.
 
 ## The cache
 

@@ -12,6 +12,7 @@ mod fixtures;
 mod icons;
 mod info;
 mod inspect;
+mod moving;
 mod naming;
 mod packages;
 mod paths;
@@ -44,6 +45,8 @@ type Pack = fn(&[Item<'_>]) -> Vec<u8>;
 const TARS: &[(&str, Pack)] = &[("tar.gz", tar_gz), ("tar.xz", tar_xz), ("tar.zst", tar_zst)];
 
 struct Env {
+    /// Where everything is, which is [`ROOT`] unless it has been moved.
+    root: PathBuf,
     fs: MemoryFs,
     db: Db,
     server: Server,
@@ -100,12 +103,13 @@ impl Env {
 
     async fn with(way: Way) -> Self {
         let env = Self {
+            root: PathBuf::from(ROOT),
             fs: MemoryFs::new(),
             db: Db::memory().await.unwrap(),
             server: Server::start(),
             way,
             vars: Vec::new(),
-            home: None,
+            home: Some(PathBuf::from(ROOT)),
         };
 
         env.fs.basic(way.basic);
@@ -121,7 +125,7 @@ impl Env {
     }
 
     fn path(&self, path: &str) -> PathBuf {
-        Path::new(ROOT).join(path)
+        self.root.join(path)
     }
 
     /// Where something is. If that is in the install which is in use, then it
@@ -244,7 +248,7 @@ impl Env {
 
     async fn run_with(&self, args: &[&str], answers: Option<&'static str>) -> Output {
         let mut env = stuva::Env::default();
-        env.current_dir = Some(PathBuf::from(ROOT));
+        env.current_dir = Some(self.root.clone());
         env.set("PATH", self.path("bin"));
         env.set("XDG_DATA_HOME", self.path("share"));
         env.set("XDG_CACHE_HOME", self.path("cache"));
@@ -270,8 +274,7 @@ impl Env {
             args.extend(["--current", how]);
         }
 
-        let args = ["stuva"].iter().chain(&args);
-        let opts = Opts::try_parse_from(args).unwrap();
+        let opts = Opts::try_parse_from(["stuva"].iter().chain(&args)).unwrap();
         let (stdout, stderr) = (Buffer::default(), Buffer::default());
 
         let ui = match answers {
@@ -284,6 +287,8 @@ impl Env {
         let ok = stuva::run(opts, &system, &ui)
             .with_subscriber(subscriber)
             .await;
+
+        self.check_stored(&args);
 
         Output {
             ok,

@@ -5,6 +5,7 @@ use crate::Env;
 #[tokio::test]
 async fn resolves() {
     let mut env = Env::new().await;
+    env.home = None;
 
     for (uri, path) in [
         ("stuva://bin/tool", "/root/bin/tool\n"),
@@ -62,6 +63,7 @@ async fn refuses() {
 #[tokio::test]
 async fn lists() {
     let mut env = Env::new().await;
+    env.home = None;
 
     let rest = "\
 stuva://bin                       /root/bin

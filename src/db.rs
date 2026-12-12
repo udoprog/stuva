@@ -2,6 +2,7 @@
 
 mod config;
 mod id;
+mod paths;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,9 +20,11 @@ use sqll::{
 use self::config::{Config, Setting};
 pub use self::id::InstallId;
 use self::id::{EntrypointId, HistoryId};
+use self::paths::Paths;
 use crate::blocking::run_blocking;
 use crate::classify::chosen::Classified;
-use crate::current::{How, Snapshot};
+use crate::current::{How, Seen, Snapshot};
+use crate::dirs::Dirs;
 use crate::entry::{Choices, Entrypoint, Entrypoints, Modified};
 use crate::kept::Rules;
 use crate::platform::Platform;
@@ -317,6 +320,8 @@ struct Read {
     retained: TypedStatement<(i64,), (String,)>,
     #[sql = "SELECT name, path FROM wines ORDER BY name"]
     wines: TypedStatement<(), (String, String)>,
+    #[sql = "PRAGMA user_version"]
+    unconverted: TypedStatement<(), (i64,)>,
 }
 
 #[derive(Statements)]
@@ -414,6 +419,32 @@ struct Write {
     insert_wine: TypedStatement<(String, String), ()>,
     #[sql = "DELETE FROM wines WHERE name = ?"]
     delete_wine: TypedStatement<(String,), ()>,
+    #[sql = "SELECT EXISTS (SELECT 1 FROM wines WHERE path = ?)"]
+    wine_taken: TypedStatement<(String,), (bool,)>,
+    #[sql = "PRAGMA user_version"]
+    unconverted: TypedStatement<(), (i64,)>,
+    #[sql = "PRAGMA user_version = 0"]
+    converted: TypedStatement<(), ()>,
+    #[sql = "SELECT url FROM installs UNION SELECT url FROM history UNION SELECT url FROM archives UNION SELECT final_url FROM archives"]
+    urls: TypedStatement<(), (String,)>,
+    #[sql = "UPDATE installs SET url = ? WHERE url = ?"]
+    convert_install: TypedStatement<(String, String), ()>,
+    #[sql = "UPDATE history SET url = ? WHERE url = ?"]
+    convert_history: TypedStatement<(String, String), ()>,
+    #[sql = "UPDATE OR IGNORE archives SET url = ? WHERE url = ?"]
+    convert_archive: TypedStatement<(String, String), ()>,
+    #[sql = "UPDATE archives SET final_url = ? WHERE final_url = ?"]
+    convert_final_url: TypedStatement<(String, String), ()>,
+    #[sql = "SELECT path FROM wines"]
+    wine_paths: TypedStatement<(), (String,)>,
+    #[sql = "UPDATE OR IGNORE wines SET path = ? WHERE path = ?"]
+    convert_wine: TypedStatement<(String, String), ()>,
+    #[sql = "SELECT DISTINCT value ->> '$' FROM entrypoint_config WHERE key IN ('wine', 'prefix') AND json_type(value) = 'text'"]
+    chosen_paths: TypedStatement<(), (String,)>,
+    #[sql = "UPDATE entrypoint_config SET value = json_quote(?) WHERE key IN ('wine', 'prefix') AND json_type(value) = 'text' AND value ->> '$' = ?"]
+    convert_chosen: TypedStatement<(String, String), ()>,
+    #[sql = "SELECT install_id, value FROM install_config WHERE key = 'seen'"]
+    all_seen: TypedStatement<(), (InstallId, String)>,
 }
 
 impl Write {
@@ -497,6 +528,69 @@ impl Write {
         Ok(())
     }
 
+    /// Convert what was stored before paths were URIs, other than what a
+    /// migration could. What can't be converted still is read as what it is.
+    fn convert(&mut self, paths: &Paths) -> Result<(), Error> {
+        // Another process might have done so in the meantime.
+        if !is_unconverted(&mut self.unconverted)? {
+            return Ok(());
+        }
+
+        let urls = self.urls.query()?.collect::<Result<Vec<_>, _>>()?;
+
+        for (from,) in &urls {
+            let to = &paths.store_url(from);
+
+            if to != from {
+                self.convert_install.execute((to, from))?;
+                self.convert_history.execute((to, from))?;
+                self.convert_archive.execute((to, from))?;
+                self.convert_final_url.execute((to, from))?;
+            }
+        }
+
+        // Anything else is not a path, such as `proton`.
+        let store = |from: &str| {
+            let is_path = from.starts_with('/');
+            is_path.then(|| paths.store(from).ok()).flatten()
+        };
+
+        let wines = self.wine_paths.query()?.collect::<Result<Vec<_>, _>>()?;
+
+        for (from,) in &wines {
+            if let Some(to) = store(from) {
+                self.convert_wine.execute((&to, from))?;
+            }
+        }
+
+        let chosen = self.chosen_paths.query()?.collect::<Result<Vec<_>, _>>()?;
+
+        for (from,) in &chosen {
+            if let Some(to) = store(from) {
+                self.convert_chosen.execute((&to, from))?;
+            }
+        }
+
+        let seen = self.all_seen.query()?.collect::<Result<Vec<_>, _>>()?;
+
+        for (id, value) in seen {
+            // What can't be read is an error once something needs it.
+            let Ok(mut seen) = serde_json::from_str::<Seen>(&value) else {
+                continue;
+            };
+
+            let before = seen.clone();
+            paths.store_seen(&mut seen);
+
+            if seen != before {
+                self.configure_install(id, [config::SEEN.set(Some(&seen))])?;
+            }
+        }
+
+        self.converted.execute(())?;
+        Ok(())
+    }
+
     /// Add or replace what is known about an entrypoint.
     fn configure_entrypoint(
         &mut self,
@@ -561,6 +655,13 @@ impl Write {
     }
 }
 
+/// Whether there can be paths which are not stored the way they are now, as
+/// opposed to those which are not in any of the directories.
+fn is_unconverted(version: &mut TypedStatement<(), (i64,)>) -> Result<bool, Error> {
+    let version = version.query()?.next().transpose()?;
+    Ok(version.is_some_and(|(version,)| version != 0))
+}
+
 /// What to store for the choices about any entrypoint.
 fn chosen(choices: &Choices) -> [Setting; 6] {
     let Choices {
@@ -596,15 +697,36 @@ fn seen(snapshot: &Snapshot) -> [Setting; 2] {
 #[derive(Clone)]
 pub struct Db {
     pool: Arc<Pool<Read, Write>>,
+    paths: Paths,
+    path: Arc<Path>,
 }
 
 impl Db {
     /// Open the database in a directory which exists, creating or migrating it
-    /// as necessary.
+    /// as necessary. This is to be followed by [`Self::within`].
     pub(crate) async fn open(path: &Path) -> Result<Self> {
         let mut options = OpenOptions::new();
         options.journal_mode(JournalMode::Wal);
         Self::open_with(options, path.to_owned()).await
+    }
+
+    /// Use the given directories for the paths in the database, which have to be
+    /// the ones that it belongs to.
+    pub(crate) async fn within(mut self, dirs: &Dirs) -> Result<Self> {
+        self.paths = Paths::new(dirs);
+
+        if self.read(|r| is_unconverted(&mut r.unconverted)).await? {
+            let paths = self.paths.clone();
+            self.write(move |w| w.convert(&paths)).await?;
+        }
+
+        Ok(self)
+    }
+
+    /// The path to open the database by with SQLite, for use in tests. This is a
+    /// URI if it is in memory.
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     /// Forget what versions of stuva up to 0.0.2 did not know, for use in tests.
@@ -633,6 +755,8 @@ impl Db {
             .foreign_keys(true)
             .busy_timeout(Duration::from_secs(10));
 
+        let opened = Arc::from(path.as_path());
+
         let pool = run_blocking(move || {
             let schema = Schema::load()?;
 
@@ -645,6 +769,8 @@ impl Db {
 
         Ok(Self {
             pool: Arc::new(pool),
+            paths: Paths::default(),
+            path: opened,
         })
     }
 
@@ -692,7 +818,7 @@ impl Db {
                     version: row.version,
                     active: row.active,
                     activated: row.activated,
-                    url: row.url,
+                    url: self.paths.load_url(row.url),
                     sha256: row.sha256,
                     repo: config.get(config::REPO)?,
                     tag: config.get(config::TAG)?,
@@ -721,14 +847,19 @@ impl Db {
 
         let config = Config::parse(&format!("the install {id}"), &config)?;
 
+        let mut seen = config.get(config::SEEN)?.unwrap_or_default();
+        self.paths.load_seen(&mut seen);
+
         Ok(Snapshot {
             at: config.get(config::UNPACKED_AT)?,
-            seen: config.get(config::SEEN)?.unwrap_or_default(),
+            seen,
         })
     }
 
     /// Replace what is known about the files of an install.
-    pub(crate) async fn put_snapshot(&self, id: InstallId, snapshot: Snapshot) -> Result<()> {
+    pub(crate) async fn put_snapshot(&self, id: InstallId, mut snapshot: Snapshot) -> Result<()> {
+        self.paths.store_seen(&mut snapshot.seen);
+
         self.write(move |w| w.configure_install(id, seen(&snapshot)))
             .await
     }
@@ -760,7 +891,7 @@ impl Db {
             .map(|row| {
                 Ok(Placed {
                     link: link(&row.area, row.dest, row.source, &row.kind)?,
-                    path: row.path,
+                    path: self.paths.load(row.path)?,
                     checksum: row.checksum,
                 })
             })
@@ -790,7 +921,7 @@ impl Db {
             let config = Config::parse(&owner, &row.config)?;
             let path = row.path.map(RelativePathBuf::from);
 
-            let choices = Choices {
+            let mut choices = Choices {
                 kind: config.get(config::KIND)?,
                 desktop: config.get(config::DESKTOP)?,
                 title: config.get(config::TITLE)?,
@@ -798,6 +929,10 @@ impl Db {
                 wine: config.get(config::WINE)?,
                 prefix: config.get(config::PREFIX)?,
             };
+
+            self.paths
+                .load_choices(&mut choices)
+                .with_context(|| format!("reading what was chosen for {owner}"))?;
 
             if row.explicit {
                 out.explicit.push(Entrypoint {
@@ -885,17 +1020,32 @@ impl Db {
 
     /// The name and version of the install which exposes something at `path`.
     pub(crate) async fn owner(&self, path: String) -> Result<Option<(String, String)>> {
-        self.read(move |r| r.owner.bind((path,))?.next().transpose())
-            .await
+        let forms = self.paths.forms(&path);
+
+        self.read(move |r| {
+            for form in forms {
+                if let Some(owner) = r.owner.bind((form,))?.next().transpose()? {
+                    return Ok(Some(owner));
+                }
+            }
+
+            Ok(None)
+        })
+        .await
     }
 
     /// Add an install which exposes what it does at the given paths, replacing
     /// that of the same version, and make it the active one of its package.
     pub(crate) async fn install(
         &self,
-        install: NewInstall,
+        mut install: NewInstall,
         placed: Vec<Placed>,
     ) -> Result<InstallId> {
+        install.url = self.paths.store_url(&install.url);
+        install.changes = self.paths.store_changes(install.changes)?;
+        self.paths.store_seen(&mut install.snapshot.seen);
+        let placed = self.paths.store_placed(placed);
+
         self.write(move |w| {
             let i = &install;
 
@@ -977,8 +1127,15 @@ impl Db {
         id: InstallId,
         placed: Vec<Placed>,
         changes: Changes,
-        snapshot: Option<Snapshot>,
+        mut snapshot: Option<Snapshot>,
     ) -> Result<()> {
+        if let Some(snapshot) = &mut snapshot {
+            self.paths.store_seen(&mut snapshot.seen);
+        }
+
+        let placed = self.paths.store_placed(placed);
+        let changes = self.paths.store_changes(changes)?;
+
         self.write(move |w| {
             w.configure_install(id, snapshot.iter().flat_map(seen))?;
             w.activate(&name, id, &placed, &changes)
@@ -999,18 +1156,43 @@ impl Db {
 
     /// Look up an archive in the cache.
     pub(crate) async fn archive(&self, url: String) -> Result<Option<ArchiveRow>> {
-        self.read(move |r| r.archive.bind((url,))?.next().transpose())
-            .await
+        let forms = self.paths.url_forms(&url);
+
+        let row = self
+            .read(move |r| {
+                for form in forms {
+                    if let Some(row) = r.archive.bind((form,))?.next().transpose()? {
+                        return Ok(Some(row));
+                    }
+                }
+
+                Ok(None)
+            })
+            .await?;
+
+        Ok(row.map(|row| self.paths.load_archive(row)))
     }
 
     /// Every archive in the cache.
     pub(crate) async fn archives(&self) -> Result<Vec<ArchiveRow>> {
-        self.read(|r| r.archives.query()?.collect()).await
+        let rows = self
+            .read(|r| r.archives.query()?.collect::<Result<Vec<_>, _>>())
+            .await?;
+
+        let rows = rows.into_iter().map(|row| self.paths.load_archive(row));
+        Ok(rows.collect())
     }
 
     /// Add an archive to the cache, replacing any from the same URL.
     pub(crate) async fn put_archive(&self, archive: ArchiveRow) -> Result<()> {
+        let forms = self.paths.url_forms(&archive.url);
+        let archive = self.paths.store_archive(archive);
+
         self.write(move |w| {
+            for form in forms {
+                w.delete_archive.execute((form,))?;
+            }
+
             let a = &archive;
             w.put_archive.execute((
                 &a.url,
@@ -1029,8 +1211,11 @@ impl Db {
 
     /// Forget about archives.
     pub(crate) async fn delete_archives(&self, urls: Vec<String>) -> Result<()> {
+        let forms = urls.iter().flat_map(|url| self.paths.url_forms(url));
+        let forms = forms.collect::<Vec<_>>();
+
         self.write(move |w| {
-            for url in &urls {
+            for url in &forms {
                 w.delete_archive.execute((url,))?;
             }
 
@@ -1050,19 +1235,41 @@ impl Db {
             })
             .await?;
 
-        Ok(rows.into_iter().map(|(url,)| url).collect())
+        let urls = rows.into_iter().map(|(url,)| self.paths.load_url(url));
+        Ok(urls.collect())
     }
 
     /// The names and paths of every Wine and Proton that the user has added.
     pub(crate) async fn wines(&self) -> Result<Vec<(String, String)>> {
-        self.read(|r| r.wines.query()?.collect()).await
+        let rows = self
+            .read(|r| r.wines.query()?.collect::<Result<Vec<_>, _>>())
+            .await?;
+
+        rows.into_iter()
+            .map(|(name, path)| {
+                let context = || format!("looking for {name}, which has been added");
+                let path = self.paths.load(path).with_context(context)?;
+                Ok((name, path))
+            })
+            .collect()
     }
 
     /// Add a Wine or Proton, where neither the name nor the path is that of
     /// another one.
     pub(crate) async fn add_wine(&self, name: String, path: String) -> Result<()> {
-        self.write(move |w| w.insert_wine.execute((name, path)).map(drop))
-            .await
+        let forms = self.paths.forms(&path);
+        let stored = self.paths.store(&path)?;
+
+        self.write(move |w| {
+            for form in forms {
+                if let Some((true,)) = w.wine_taken.bind((form,))?.next().transpose()? {
+                    return Err(Error::custom(format!("{path} has already been added")));
+                }
+            }
+
+            w.insert_wine.execute((name, stored)).map(drop)
+        })
+        .await
     }
 
     /// Forget about a Wine or Proton.
@@ -1089,7 +1296,7 @@ fn link(area: &str, dest: String, source: String, kind: &str) -> Result<Link> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use relative_path::RelativePathBuf;
     use sqll::{Connection, Migrations};
@@ -1098,11 +1305,13 @@ mod tests {
     use crate::classify::Kind as Class;
     use crate::classify::chosen::{Classification, Classified};
     use crate::current::{How, Snapshot};
+    use crate::dirs::Dirs;
     use crate::entry::{Choices, Entrypoint, Entrypoints, Kind, Modified};
     use crate::icon::Icon;
     use crate::platform::Platform;
     use crate::recipe::Choice;
     use crate::strategy::{Area, Link, LinkKind};
+    use crate::system::Env;
     use crate::wine::Runner;
 
     fn install(name: &str, version: &str) -> NewInstall {
@@ -1478,6 +1687,12 @@ mod tests {
             false => ["packages", "package_config", "package_id"],
         };
 
+        // It is in a directory which is called the same as its area.
+        let placed = match migrated {
+            true => "path",
+            false => "'stuva:/' || path",
+        };
+
         let [history, name, order] = match migrated {
             true => ["history", "package", "sequence"],
             false => ["installations", "name", "id"],
@@ -1505,7 +1720,7 @@ mod tests {
                  UNION ALL
                  SELECT json_array('link', i.{name}, i.version, area, dest, source, kind) FROM links AS t {of}
                  UNION ALL
-                 SELECT json_array('exposed', i.{name}, i.version, path, area, dest, source, kind, hex(checksum)) FROM exposed AS t {of}
+                 SELECT json_array('exposed', i.{name}, i.version, {placed}, area, dest, source, kind, hex(checksum)) FROM exposed AS t {of}
                  UNION ALL
                  SELECT json_array('entrypoint', {package}, explicit, name, path) FROM entrypoints
                  UNION ALL
@@ -1726,9 +1941,11 @@ mod tests {
         .unwrap();
         drop(c);
 
+        let dirs = dirs("/h", &[("XDG_BIN_HOME", "/bin")]);
+
         // Opening it again changes nothing.
         for _ in 0..2 {
-            let db = Db::open(&path).await.unwrap();
+            let db = Db::open(&path).await.unwrap().within(&dirs).await.unwrap();
 
             let installs = db.installs().await.unwrap();
             let text = |text: &str| Some(text.to_owned());
@@ -1834,6 +2051,334 @@ mod tests {
         );
         db.delete_wine(String::from("a")).await.unwrap();
         assert_eq!(db.wines().await.unwrap(), pairs(&[("b", "/b")]));
+    }
+
+    /// The directories of someone with everything in `home`.
+    fn dirs(home: &str, vars: &[(&str, &str)]) -> Dirs {
+        let mut env = Env::default();
+        env.home = Some(PathBuf::from(home));
+
+        for (name, value) in vars {
+            env.set(name, value);
+        }
+
+        Dirs::new(&env, &crate::config::Config::default()).unwrap()
+    }
+
+    /// Everything that is a path, where those that are exposed come with the
+    /// package that they are for.
+    fn paths(c: &Connection) -> Vec<String> {
+        rows(
+            c,
+            "SELECT 'exposed ' || package || ' ' || path FROM exposed JOIN installs ON id = install_id
+             UNION ALL SELECT 'wine ' || path FROM wines
+             UNION ALL SELECT key || ' ' || value FROM entrypoint_config
+             UNION ALL SELECT key || ' ' || value FROM install_config
+             UNION ALL SELECT 'install ' || url FROM installs
+             UNION ALL SELECT 'history ' || url FROM history
+             UNION ALL SELECT 'archive ' || url || ' ' || final_url FROM archives
+             ORDER BY 1",
+        )
+    }
+
+    /// Make a database like 0.0.5 did.
+    fn with_paths(path: &Path) -> Connection {
+        let c = earlier(path, 5);
+
+        c.execute(
+            r#"INSERT INTO packages VALUES ('a'), ('b'), ('c');
+               INSERT INTO installs (id, package, version, active, sequence, url, sha256, installed_at)
+               VALUES (1, 'a', '1', 1, 1, 'file:///h/my%20files/a.zip', zeroblob(32), 0),
+                      (2, 'b', '1', 1, 2, 'https://example.com/h/b.zip', zeroblob(32), 0),
+                      (3, 'c', '1', 1, 3, 'file:///mnt/c.zip', zeroblob(32), 0);
+               INSERT INTO history
+               VALUES (1, 1, 'a', '1', 'file:///h/my%20files/a.zip', 0), (2, 2, 'd', '1', 'file:///h/%FF.zip', 0);
+               INSERT INTO archives (url, file, name, final_url, size, sha256)
+               VALUES ('file:///h/my%20files/a.zip', 'f', 'a.zip', 'file:///h/my%20files/a.zip', 1, zeroblob(32));
+               INSERT INTO install_config
+               VALUES (1, 'seen', '{"changed":[{"path":"x","was":{"link":"/h/x"}},{"path":"y","was":{"link":"../y"}}],"linked":{"a":1}}');
+               INSERT INTO exposed (path, install_id, area, dest, source, kind)
+               VALUES ('/h/.local/bin/a', 1, 'bin', 'a', 'a', 'symlink'),
+                      ('/h/.local/share/man/man1/å_%.1', 1, 'data', 'man/man1/å_%.1', 'a', 'symlink'),
+                      ('/elsewhere/ba', 1, 'bin', 'b/a', 'a', 'symlink'),
+                      ('/old/bin/b', 2, 'bin', 'b', 'b', 'symlink'),
+                      ('/h/.local/bin/b', 3, 'bin', 'b', 'b', 'symlink');
+               INSERT INTO wines
+               VALUES ('a', '/h/wine "11"/bin/wine'), ('b', '/opt/wine'), ('c', '/h/.local/share/Steam/proton');
+               INSERT INTO entrypoints VALUES (1, 'a', 1, 'x', 'a'), (2, 'a', 1, 'y', 'a'), (3, 'a', 1, 'z', 'a');
+               INSERT INTO entrypoint_config
+               VALUES (1, 'wine', '"/h/wine \"11\"/bin/wine"'), (1, 'prefix', '"/h/saves"'), (1, 'title', '"/h/title"'),
+                      (2, 'wine', '"proton"'), (2, 'prefix', '"/mnt/saves"'),
+                      (3, 'prefix', '"/h/.local/share/stuva/prefixes/a/wine"')"#,
+        )
+        .unwrap();
+
+        c
+    }
+
+    #[tokio::test]
+    async fn converts_paths() {
+        const EXPECTED: [&str; 23] = [
+            "archive file:///h/my%20files/a.zip file:///h/my%20files/a.zip",
+            "chosen /h/.local/share/stuva/prefixes/a/wine",
+            "chosen /h/saves",
+            "chosen /h/wine \"11\"/bin/wine",
+            "chosen /mnt/saves",
+            "chosen proton",
+            "exposed a /elsewhere/ba",
+            "exposed a /h/.local/bin/a",
+            "exposed a /h/.local/share/man/man1/å_%.1",
+            "exposed b /old/bin/b",
+            "exposed c /h/.local/bin/b",
+            "install file:///h/my%20files/a.zip",
+            "install file:///mnt/c.zip",
+            "install https://example.com/h/b.zip",
+            "link ../y",
+            "link /h/x",
+            "retained file:///h/%FF.zip",
+            "retained file:///h/my%20files/a.zip",
+            "retained file:///mnt/c.zip",
+            "retained https://example.com/h/b.zip",
+            "wine /h/.local/share/Steam/proton",
+            "wine /h/wine \"11\"/bin/wine",
+            "wine /opt/wine",
+        ];
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        drop(with_paths(&path));
+
+        let home = dirs("/h", &[]);
+
+        // Being stopped after migrating it makes no difference.
+        drop(Db::open(&path).await.unwrap());
+        let db = Db::open(&path).await.unwrap().within(&home).await.unwrap();
+
+        let c = Connection::open(&path).unwrap();
+        let stored = [
+            "archive stuva://home/my files/a.zip stuva://home/my files/a.zip",
+            // These could be in either place.
+            "exposed a /elsewhere/ba",
+            "exposed a stuva://bin/a",
+            "exposed a stuva://data/man/man1/å_%.1",
+            "exposed b /old/bin/b",
+            "exposed c /h/.local/bin/b",
+            "history file:///h/%FF.zip",
+            "history stuva://home/my files/a.zip",
+            "install file:///mnt/c.zip",
+            "install https://example.com/h/b.zip",
+            "install stuva://home/my files/a.zip",
+            r#"prefix "/mnt/saves""#,
+            r#"prefix "stuva://home/saves""#,
+            r#"prefix "stuva://prefix/a/wine""#,
+            r#"seen {"changed":[{"path":"x","was":{"link":"stuva://home/x"}},{"path":"y","was":{"link":"../y"}}],"linked":{"a":1}}"#,
+            r#"title "/h/title""#,
+            r#"wine "proton""#,
+            r#"wine "stuva://home/wine \"11\"/bin/wine""#,
+            "wine /opt/wine",
+            "wine stuva://data/Steam/proton",
+            r#"wine stuva://home/wine "11"/bin/wine"#,
+        ];
+        assert_eq!(paths(&c), stored);
+
+        // It is read as what it was, wherever that is now.
+        assert_eq!(resolved(&db).await, EXPECTED);
+        let moved = Db::open(&path).await.unwrap();
+        let moved = moved.within(&dirs("/k", &[])).await.unwrap();
+        let expected = EXPECTED.map(|text| match text.contains("https://") {
+            true => text.to_owned(),
+            false => text.replace("/h/", "/k/"),
+        });
+        // Other than what could not be converted.
+        let left = ["exposed c /h/.local/bin/b", "retained file:///h/%FF.zip"];
+        let expected = expected.into_iter().map(|text| {
+            let kept = left.iter().find(|left| left.replace("/h/", "/k/") == text);
+            kept.map_or(text.clone(), |left| String::from(*left))
+        });
+        assert_eq!(resolved(&moved).await, expected.collect::<Vec<_>>());
+        assert_eq!(paths(&c), stored);
+
+        // This is only done once, so what is there later is left as it is.
+        c.execute("INSERT INTO wines VALUES ('d', '/h/later')")
+            .unwrap();
+        drop(Db::open(&path).await.unwrap().within(&home).await.unwrap());
+        assert!(paths(&c).contains(&String::from("wine /h/later")));
+    }
+
+    /// Nothing that is in the way is to make a database unusable.
+    #[tokio::test]
+    async fn converts_what_it_can() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+
+        let c = earlier(&path, 5);
+        c.execute(
+            r#"INSERT INTO packages VALUES ('a');
+               INSERT INTO installs (id, package, version, active, sequence, url, sha256, installed_at)
+               VALUES (1, 'a', '1', 1, 1, 'file://', zeroblob(32), 0);
+               INSERT INTO install_config VALUES (1, 'seen', '[1]');
+               INSERT INTO wines VALUES ('a', '/h/wine'), ('b', 'stuva://home/wine'), ('c', 'relative');
+               INSERT INTO entrypoints VALUES (1, 'a', 1, 'x', 'a');
+               INSERT INTO entrypoint_config VALUES (1, 'wine', '1'), (1, 'prefix', '"b"');"#,
+        )
+        .unwrap();
+        let before = paths(&c);
+
+        let db = Db::open(&path).await.unwrap();
+        let db = db.within(&dirs("/h", &[])).await.unwrap();
+        assert_eq!(paths(&c), before);
+        assert_eq!(db.installs().await.unwrap()[0].url, "file://");
+    }
+
+    /// Everything that is a path, the way that the rest of stuva sees it.
+    async fn resolved(db: &Db) -> Vec<String> {
+        let mut out = Vec::new();
+
+        for install in db.installs().await.unwrap() {
+            let name = &install.name;
+            out.push(format!("install {}", install.url));
+
+            for placed in db.exposed(install.id).await.unwrap() {
+                out.push(format!("exposed {name} {}", placed.path));
+                let owner = db.owner(placed.path).await.unwrap();
+                assert_eq!(owner.unwrap().0, *name);
+            }
+
+            for target in db.snapshot(install.id).await.unwrap().seen.targets() {
+                out.push(format!("link {target}"));
+            }
+
+            for entry in db.entrypoints(name).await.unwrap().explicit {
+                let wine = entry.choices.wine.iter().map(Runner::as_str);
+                out.extend(wine.map(|wine| format!("chosen {wine}")));
+                let prefix = entry.choices.prefix.iter();
+                out.extend(prefix.map(|prefix| format!("chosen {prefix}")));
+            }
+        }
+
+        let wines = db.wines().await.unwrap().into_iter();
+        out.extend(wines.map(|(_, path)| format!("wine {path}")));
+
+        for row in db.archives().await.unwrap() {
+            out.push(format!("archive {} {}", row.url, row.final_url));
+            assert_eq!(db.archive(row.url.clone()).await.unwrap(), Some(row));
+        }
+
+        let retained = db.retained(9).await.unwrap().into_iter();
+        out.extend(retained.map(|url| format!("retained {url}")));
+        out.sort();
+        out
+    }
+
+    /// What has been stored is still found after the directories have been
+    /// changed, even if it would be stored as something else now.
+    #[tokio::test]
+    async fn finds_paths_in_any_form() {
+        let stored = Db::memory().await.unwrap();
+        let at = async |vars: &[(&str, &str)]| stored.clone().within(&dirs("/h", vars)).await;
+
+        // Programs are in what is the data directory later on.
+        let before = at(&[("XDG_BIN_HOME", "/h/x/bin")]).await.unwrap();
+        let url = || String::from("file:///h/x/a.zip");
+
+        let archive = |size| ArchiveRow {
+            url: url(),
+            file: String::from("f"),
+            name: String::from("a.zip"),
+            final_url: url(),
+            size,
+            sha256: [0; 32],
+            etag: None,
+            last_modified: None,
+        };
+
+        let placed = |area, dest: &str| Placed {
+            link: Link {
+                area,
+                dest: RelativePathBuf::from(dest),
+                ..link()
+            },
+            path: format!("/h/x/bin/{dest}"),
+            checksum: None,
+        };
+
+        let install = NewInstall {
+            url: url(),
+            ..install("a", "1")
+        };
+        let id = before
+            .install(install, vec![placed(Area::Bin, "a")])
+            .await
+            .unwrap();
+        before.put_archive(archive(1)).await.unwrap();
+        let wine = || String::from("/h/x/wine");
+        before.add_wine(String::from("a"), wine()).await.unwrap();
+
+        let vars = [("XDG_BIN_HOME", "/h/x/bin"), ("XDG_DATA_HOME", "/h/x")];
+        let after = at(&vars).await.unwrap();
+        assert_eq!(after.exposed(id).await.unwrap(), [placed(Area::Bin, "a")]);
+
+        for db in [&before, &after] {
+            let owner = db.owner(String::from("/h/x/bin/a")).await.unwrap();
+            assert_eq!(owner.unwrap().0, "a");
+            assert_eq!(db.owner(String::from("/h/x/bin/b")).await.unwrap(), None);
+            assert_eq!(db.archive(url()).await.unwrap(), Some(archive(1)));
+            let error = db.add_wine(String::from("b"), wine()).await.unwrap_err();
+            let error = format!("{error:#}");
+            assert!(
+                error.contains("/h/x/wine has already been added"),
+                "{error}"
+            );
+        }
+
+        // There still is only one of it.
+        after.put_archive(archive(2)).await.unwrap();
+        assert_eq!(after.archives().await.unwrap(), [archive(2)]);
+        before.put_archive(archive(1)).await.unwrap();
+        after.delete_archives(vec![url()]).await.unwrap();
+        assert!(after.archives().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn refuses_paths_that_can_not_be_resolved() {
+        let stored = Db::memory().await.unwrap();
+        let db = stored.clone().within(&dirs("/h", &[])).await.unwrap();
+
+        let entry = Entrypoint {
+            name: String::from("x"),
+            path: RelativePathBuf::from("a"),
+            choices: Choices {
+                prefix: Some(String::from("/h/saves")),
+                ..Choices::default()
+            },
+        };
+        let install = NewInstall {
+            url: String::from("file:///h/a.zip"),
+            changes: Changes {
+                add: vec![entry],
+                ..Changes::default()
+            },
+            ..install("a", "1")
+        };
+        db.install(install, vec![]).await.unwrap();
+        db.add_wine(String::from("w"), String::from("/h/wine"))
+            .await
+            .unwrap();
+
+        // The same as above without any home directory.
+        let mut homeless = dirs("/h", &[]);
+        homeless.home = None;
+        let db = stored.within(&homeless).await.unwrap();
+
+        let error = format!("{:#}", db.entrypoints("a").await.unwrap_err());
+        assert!(error.contains("the entrypoint x of a"), "{error}");
+        assert!(error.contains("is HOME set?"), "{error}");
+        let error = format!("{:#}", db.wines().await.unwrap_err());
+        assert!(error.contains("looking for w"), "{error}");
+
+        // This only tells where it came from, so it is not in the way.
+        let installs = db.installs().await.unwrap();
+        assert_eq!(installs[0].url, "stuva://home/a.zip");
     }
 
     #[tokio::test]

@@ -19,6 +19,7 @@ use crate::icon::Icon;
 use crate::identify;
 use crate::platform::Platform;
 use crate::recipe::Choice;
+use crate::uri::Uri;
 use crate::wine::Runner;
 
 /// What something is stored by, along with the type that it has.
@@ -178,7 +179,10 @@ text! {
     Choice { |choice| choice.as_str().to_owned(), |text| Some(Self::from(text)) }
     Kind { |kind| kind.as_str().to_owned(), Self::from_text }
     Icon { Self::to_string, Self::from_text }
-    Runner { |runner| runner.as_str().to_owned(), Self::from_text }
+    // A path in here can also be a URI, unlike anywhere else.
+    Runner { |runner| runner.as_str().to_owned(), |text| {
+        Self::from_text(text).or_else(|| Uri::is_uri(text).then(|| Self::Path(text.to_owned())))
+    } }
     How { |how| how.as_str().to_owned(), Self::from_text }
 }
 

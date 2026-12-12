@@ -10,6 +10,11 @@
 -- belongs to, as JSON by a key. Those are in src/db/config.rs, and adding one
 -- takes no migration. What has not been chosen has no row.
 --
+-- Paths are written as the URIs in src/uri.rs, such as stuva://bin/fd, and only
+-- are absolute if they are not in any of the directories of the user. Those of
+-- local archives are in the same columns as the URLs of others. Reading and
+-- writing them goes through src/db/paths.rs.
+--
 -- A package is something that is installed, regardless of the version, and an
 -- install is one version of it.
 --
@@ -91,6 +96,7 @@ CREATE TABLE links (
 -- What is in place for the installs that are in use. This can be something else
 -- than what was planned for them, which is what is in `links`.
 CREATE TABLE exposed (
+    -- By its area, like stuva://<area>/<dest>.
     path TEXT PRIMARY KEY,
     install_id INTEGER NOT NULL REFERENCES installs (id) ON DELETE CASCADE,
     area TEXT NOT NULL,

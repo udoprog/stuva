@@ -375,6 +375,8 @@ impl App {
             None => Db::open(&dirs.database).await?,
         };
 
+        let db = db.within(&dirs).await?;
+
         let archives = dirs.archives.clone();
 
         Ok(Self {

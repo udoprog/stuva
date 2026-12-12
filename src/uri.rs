@@ -12,6 +12,7 @@ use anyhow::{Context, Result, bail};
 
 use crate::current::CURRENT;
 use crate::dirs::Dirs;
+use crate::strategy::Area;
 
 const SCHEME: &str = "stuva://";
 
@@ -25,6 +26,12 @@ pub struct Uri(String);
 impl Uri {
     pub fn new(text: impl Into<String>) -> Self {
         Self(text.into())
+    }
+
+    /// Whether a text is something in a known directory rather than a path. It
+    /// still might not be possible to resolve.
+    pub fn is_uri(text: &str) -> bool {
+        text.starts_with(SCHEME)
     }
 
     /// Whether this is a path rather than something in a known directory.
@@ -197,6 +204,24 @@ impl Dirs {
         Ok(Uri::new(text))
     }
 
+    /// Every URI that gives the same path back, other than the path itself.
+    pub fn uris_of(&self, path: &Path) -> impl Iterator<Item = Uri> {
+        What::ALL
+            .into_iter()
+            .filter_map(|what| self.uri_in(what, path))
+            .map(|(uri, _)| uri)
+    }
+
+    /// The URI of a path by the directory of an area, if it is in there.
+    pub fn uri_in_area(&self, area: Area, path: &Path) -> Option<Uri> {
+        let what = match area {
+            Area::Bin => What::Bin,
+            Area::Data => What::Data,
+        };
+
+        self.uri_in(what, path).map(|(uri, _)| uri)
+    }
+
     /// The URI of a path if it is in something, and how deep in it that is.
     fn uri_in(&self, what: What, path: &Path) -> Option<(Uri, usize)> {
         let dir = match what {
@@ -260,6 +285,7 @@ mod tests {
     use super::Uri;
     use crate::config::Config;
     use crate::dirs::Dirs;
+    use crate::strategy::Area;
     use crate::system::Env;
 
     fn dirs(home: Option<&str>, vars: &[(&str, &str)]) -> Dirs {
@@ -415,6 +441,33 @@ mod tests {
         assert_ne!(uri, Uri::new("stuva://home/a"));
         assert_eq!(shared.resolve(&uri).unwrap(), Path::new("/h/a"));
         same(&shared, "/h/stuva/packages/a/1/b", "stuva://package/a/1/b");
+    }
+
+    #[test]
+    fn every_form() {
+        let vars = [("XDG_DATA_HOME", "/h/x"), ("XDG_BIN_HOME", "/h/x/bin")];
+        let dirs = dirs(Some("/h"), &vars);
+
+        let forms = |path: &str| {
+            let uris = dirs.uris_of(Path::new(path));
+            uris.map(|uri| uri.to_string()).collect::<Vec<_>>()
+        };
+
+        assert_eq!(
+            forms("/h/x/bin/a"),
+            [
+                "stuva://home/x/bin/a",
+                "stuva://bin/a",
+                "stuva://data/bin/a"
+            ]
+        );
+        assert!(forms("/opt/a").is_empty());
+
+        let by = |area, path: &str| dirs.uri_in_area(area, Path::new(path));
+        let path = "/h/x/bin/a";
+        assert_eq!(by(Area::Bin, path), Some(Uri::new("stuva://bin/a")));
+        assert_eq!(by(Area::Data, path), Some(Uri::new("stuva://data/bin/a")));
+        assert_eq!(by(Area::Bin, "/h/x/a"), None);
     }
 
     #[test]

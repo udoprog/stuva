@@ -183,6 +183,16 @@ impl Seen {
     pub fn is_empty(&self) -> bool {
         self.changed.is_empty() && self.linked.is_empty()
     }
+
+    /// Where every link that was not unpacked leads to.
+    pub fn targets(&mut self) -> impl Iterator<Item = &mut String> {
+        self.changed
+            .iter_mut()
+            .filter_map(|known| match &mut known.was {
+                Was::Link(target) => Some(target),
+                Was::Missing | Was::File { .. } => None,
+            })
+    }
 }
 
 /// What an install had in it at some point. A file that has not been touched
