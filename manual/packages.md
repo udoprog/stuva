@@ -252,6 +252,9 @@ fd 10.5.2: changed
 Files that you have decided to [keep or ignore](files.md) are supposed to be
 different, so they are listed without it being an error.
 
+What the files are compared to, such as their checksums, is shown by [`stuva
+files info`](files.md#what-is-stored-about-them).
+
 ## Removing
 
 ```sh

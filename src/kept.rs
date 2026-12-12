@@ -93,6 +93,11 @@ impl Rules {
     }
 }
 
+/// Whether any of `rules`, which are paths or patterns, is about `path`.
+pub fn covers(rules: &[String], path: &str) -> bool {
+    closest(rules, path).is_some()
+}
+
 /// How specific the closest match for a path is: the number of directories deep
 /// that it is, and then whether it is an exact one.
 fn closest(rules: &[String], path: &str) -> Option<(usize, bool)> {

@@ -2090,12 +2090,7 @@ impl App {
         let mut decided = Vec::new();
 
         for text in paths {
-            let path = confine(RelativePath::new(""), text)
-                .map(RelativePathBuf::into_string)
-                .filter(|path| !path.is_empty())
-                .with_context(|| {
-                    format!("{text} has to be a path inside of {name}, relative to it")
-                })?;
+            let path = inside(&name, text)?;
 
             let other = |rule: &String| *rule != path;
             let before = rules.keep.len().saturating_add(rules.ignore.len());
@@ -4339,6 +4334,14 @@ fn path_text(path: &Path) -> Result<String> {
     path.to_str()
         .map(str::to_owned)
         .ok_or_else(|| anyhow!("{} is not valid unicode", path.display()))
+}
+
+/// Normalize a path which is given as one inside of the package `name`.
+pub fn inside(name: &str, text: &str) -> Result<String> {
+    confine(RelativePath::new(""), text)
+        .map(RelativePathBuf::into_string)
+        .filter(|path| !path.is_empty())
+        .with_context(|| format!("{text} has to be a path inside of {name}, relative to it"))
 }
 
 /// Parse `<name>[@<version>]`.

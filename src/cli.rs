@@ -159,6 +159,9 @@ enum Command {
         force: bool,
     },
     /// Check if anything has changed since it was installed.
+    ///
+    /// Use `stuva files info` to see what is stored about the files, which is
+    /// what they are compared to.
     Verify {
         /// What to check, which is everything by default.
         #[arg(value_name = "PACKAGE")]
@@ -230,6 +233,22 @@ enum FilesCommand {
         package: String,
         /// What to forget about, the way it was decided on.
         #[arg(required = true, value_name = "PATH")]
+        paths: Vec<String>,
+    },
+    /// Show what is stored about the files of a package, such as their
+    /// checksums.
+    ///
+    /// This is what was recorded when it was installed, so the files are not
+    /// read and do not have to be there. Use `stuva verify` to compare them to
+    /// it.
+    Info {
+        /// What to look at, as <name> for the install in use or
+        /// <name>@<version>.
+        package: String,
+        /// Only show these files, and what is in these directories, relative to
+        /// the directory of the install. These can also be patterns, like for
+        /// `stuva files keep`.
+        #[arg(value_name = "PATH")]
         paths: Vec<String>,
     },
     /// List every file that has been added, changed or removed.
@@ -668,6 +687,12 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                 FilesCommand::Keep { package, paths } => (package, paths, Some(Decision::Keep)),
                 FilesCommand::Ignore { package, paths } => (package, paths, Some(Decision::Ignore)),
                 FilesCommand::Forget { package, paths } => (package, paths, None),
+                FilesCommand::Info { package, paths } => {
+                    let text = info::files(&app, &package, &paths).await?;
+                    ui.close();
+                    ui.print(&text);
+                    return Ok(true);
+                }
                 FilesCommand::List { packages } => {
                     let installs = select(&app, &packages).await?;
                     let differing = app.differing(installs).await?;

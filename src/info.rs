@@ -2,15 +2,17 @@
 
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
+use std::slice;
 
 use anyhow::{Result, bail};
 
-use crate::app::{App, Listed};
+use crate::app::{self, App, Listed};
 use crate::blocking::run_blocking;
 use crate::current::How;
-use crate::db::{Install, Placed, Policy};
+use crate::db::{FileRow, Install, Placed, Policy};
 use crate::entry::{Choices, Entrypoints, Exposure, Kind, Origin};
 use crate::expose::{argument, title_and_icon};
+use crate::hex;
 use crate::hint::{self, Hints};
 use crate::kept::{self, Group};
 use crate::report::how;
@@ -610,6 +612,120 @@ pub async fn describe_entry(app: &App, spec: Option<&str>, name: &str) -> Result
 
     hints.write(&mut out)?;
     Ok(out)
+}
+
+/// List what is stored about the files of an install, without reading any of
+/// them. All of them are listed unless `paths` tells which ones.
+pub async fn files(app: &App, spec: &str, paths: &[String]) -> Result<String> {
+    let installs = app.find(spec).await?;
+    let (_, version) = app::parse_spec(spec)?;
+
+    let Some(install) = installs.iter().find(|i| version.is_some() || i.active) else {
+        let name = installs.first().map_or(spec, |i| i.name.as_str());
+        let versions = installs.iter().map(|i| i.version.as_str());
+
+        bail!(
+            "no version of {name} is in use, tell which one to look at with {name}@<version>: {}",
+            versions.collect::<Vec<_>>().join(", ")
+        );
+    };
+
+    let Install { name, version, .. } = install;
+
+    let paths = paths
+        .iter()
+        .map(|text| app::inside(name, text))
+        .collect::<Result<Vec<_>>>()?;
+
+    let mut files = app.db.files(install.id).await?;
+
+    let unknown = paths
+        .iter()
+        .filter(|&path| {
+            let path = slice::from_ref(path);
+            !files.iter().any(|file| kept::covers(path, &file.path))
+        })
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+
+    if !unknown.is_empty() {
+        bail!(
+            "nothing is stored about {} in {name} {version}, if it was added later see `stuva files list {name}`",
+            unknown.join(", ")
+        );
+    }
+
+    // What is generated is not in the install, so no path is about it.
+    let mut generated = Vec::new();
+
+    if paths.is_empty() {
+        for placed in app.db.exposed(install.id).await? {
+            if let Some(checksum) = placed.checksum {
+                generated.push((placed.path, checksum));
+            }
+        }
+
+        generated.sort();
+    } else {
+        files.retain(|file| kept::covers(&paths, &file.path));
+    }
+
+    let mut out = format!(
+        "{} {}, with checksums that are XXH3 with 128 bits\n\n",
+        sanitize(name),
+        sanitize(version)
+    );
+
+    stored(&mut out, &files)?;
+
+    if !generated.is_empty() {
+        writeln!(out, "\ngenerated to be exposed")?;
+
+        for (path, checksum) in generated {
+            writeln!(out, "{}  {}", hex::encode(&checksum), sanitize(&path))?;
+        }
+    }
+
+    Ok(out)
+}
+
+/// One line for each file, with the path last since it can be of any length.
+fn stored(out: &mut String, files: &[FileRow]) -> std::fmt::Result {
+    const BYTES: &str = "bytes";
+
+    let width = files
+        .iter()
+        .map(|file| file.size.to_string().len())
+        .fold(BYTES.len(), usize::max);
+
+    writeln!(out, "{:<32}  {BYTES:>width$}  executable  path", "checksum")?;
+
+    for file in files {
+        let path = sanitize(&file.path);
+
+        // A symbolic link has a target instead of contents.
+        if let Some(target) = &file.target {
+            let target = sanitize(target);
+            writeln!(
+                out,
+                "{:<32}  {:>width$}  {:<10}  {path} -> {target}",
+                "-", "-", "-"
+            )?;
+            continue;
+        }
+
+        let checksum = file.checksum.map(|checksum| hex::encode(&checksum));
+        let executable = if file.executable { "yes" } else { "no" };
+
+        writeln!(
+            out,
+            "{:<32}  {:>width$}  {executable:<10}  {path}",
+            checksum.as_deref().unwrap_or("-"),
+            file.size
+        )?;
+    }
+
+    Ok(())
 }
 
 fn version(

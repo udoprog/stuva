@@ -170,3 +170,43 @@ is kept.
 Programs for Windows that save things in places like `AppData` do so in [their
 Wine prefix](windows.md#where-they-keep-their-files) instead, which all installs
 of a package share already.
+
+## What is stored about them
+
+The size and checksum of every file in an install, and whether it is executable,
+is stored when it is installed, as is where each symbolic link leads.
+`stuva files info` shows it for the version in use, or the one that you name:
+
+```text
+> stuva files info game
+game 1.3, with checksums that are XXH3 with 128 bits
+
+checksum                          bytes  executable  path
+158ac3067d29e2b6839df3dc0691afd0     14  no          README.txt
+f6cbf956d0cf22ef0f37ef74abb61a0d     24  yes         bin/game
+5fbd7071d9650c7c37732531a90ca16d   8893  no          data/levels.dat
+-                                     -  -           lib/libgame.so -> libgame.so.1
+dbcc25c732d1bdc30659d2dafc73edad     21  no          lib/libgame.so.1
+1cccdacf159ed404505a2c27a2000280     53  no          share/applications/game.desktop
+
+generated to be exposed
+3fbd8812ed54a22db128b1478dda86a9  /home/you/.local/bin/game
+61f46e0494c68eb334d3ecbcbebf3cfb  /home/you/.local/share/applications/game.desktop
+207107a83c26f262ee64e379da16744d  /home/you/.local/share/stuva/icons/game.svg
+```
+
+The files are not read, so this is how they were, whatever has happened to them
+since. [`stuva verify`](packages.md#verifying) is what compares them to it. To do
+that by hand for a single file, `xxhsum -H2` prints the same kind of checksum.
+
+What stuva generated to expose the install is listed at the end, with where it
+is. Only the version in use has any of that.
+
+Name files or directories to only see those. They are told the same way as
+[what to keep](#telling-what-to-keep), patterns included. What is generated is
+left out then, since it is not in the install:
+
+```sh
+stuva files info game data 'lib/*'
+stuva files info game@1.2 bin/game
+```

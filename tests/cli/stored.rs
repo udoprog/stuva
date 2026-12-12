@@ -1,0 +1,182 @@
+//! What is stored about the files of an install.
+
+use stuva::fs::Filesystem;
+use xxhash_rust::xxh3::xxh3_128;
+
+use crate::Env;
+use crate::fixtures::{Item, tar_gz};
+
+const SCRIPT: &[u8] = b"#!/bin/sh\necho tool\n";
+const DESKTOP: &[u8] = b"[Desktop Entry]\nType=Application\nName=Tool\nExec=tool\nIcon=tool\n";
+
+// As printed by `xxhsum -H2` for the script, `hello\n` and nothing at all.
+const SCRIPT_SUM: &str = "e8b3ba6e3fb08d0aa4249799335d70d6";
+const HELLO_SUM: &str = "6bba86c7e069f56d5a10b435f1c8e49c";
+const EMPTY_SUM: &str = "99aa06d3014798d86001c324468d497f";
+
+async fn install(env: &Env, version: &str) {
+    let path = env.path(&format!("tool-{version}.tar.gz"));
+
+    let items = [
+        Item::File("share/applications/tool.desktop", DESKTOP),
+        Item::File("lib/libtool.so.1", b"hello\n"),
+        Item::Link("lib/libtool.so", "libtool.so.1"),
+        Item::File("database", b"hello\n"),
+        Item::File("data/hello.txt", b"hello\n"),
+        Item::File("data/empty", b""),
+        Item::Script("bin/tool", SCRIPT),
+    ];
+
+    env.put(&path, tar_gz(&items));
+    env.ok(&["install", path.to_str().unwrap()]).await;
+}
+
+/// The lines for files, without what comes before and after them.
+fn listed(stdout: &str) -> Vec<&str> {
+    stdout
+        .lines()
+        .skip(3)
+        .take_while(|line| !line.is_empty())
+        .map(|line| line.split_once("  yes  ").or(line.split_once("  no  ")))
+        .map(|parts| parts.map_or("link", |(_, path)| path.trim_start()))
+        .collect()
+}
+
+#[tokio::test]
+async fn every_file() {
+    let env = Env::new().await;
+    install(&env, "1.0").await;
+
+    // The script is run by a wrapper, and the desktop entry is a copy.
+    let wrapper = env.path("bin/tool");
+    let entry = env.path("share/applications/tool.desktop");
+
+    let expected = format!(
+        "tool 1.0, with checksums that are XXH3 with 128 bits
+
+checksum                          bytes  executable  path
+{SCRIPT_SUM}     20  yes         bin/tool
+{EMPTY_SUM}      0  no          data/empty
+{HELLO_SUM}      6  no          data/hello.txt
+{HELLO_SUM}      6  no          database
+-                                     -  -           lib/libtool.so -> libtool.so.1
+{HELLO_SUM}      6  no          lib/libtool.so.1
+{desktop:032x}  {size:>5}  no          share/applications/tool.desktop
+
+generated to be exposed
+{wrapper_sum:032x}  {wrapper}
+{entry_sum:032x}  {entry}
+",
+        desktop = xxh3_128(DESKTOP),
+        size = DESKTOP.len(),
+        wrapper_sum = xxh3_128(&env.read(&wrapper)),
+        wrapper = wrapper.display(),
+        entry_sum = xxh3_128(&env.read(&entry)),
+        entry = entry.display(),
+    );
+
+    assert_eq!(env.ok(&["files", "info", "tool"]).await.stdout, expected);
+}
+
+#[tokio::test]
+async fn some_of_them() {
+    let env = Env::new().await;
+    install(&env, "1.0").await;
+
+    let output = env.ok(&["files", "info", "tool", "data"]).await;
+    assert_eq!(listed(&output.stdout), ["data/empty", "data/hello.txt"]);
+    assert!(!output.stdout.contains("generated"), "{output:#?}");
+
+    let args = ["files", "info", "tool", "./lib/", "bin/tool", "lib"];
+    let output = env.ok(&args).await;
+    assert_eq!(
+        listed(&output.stdout),
+        ["bin/tool", "link", "lib/libtool.so.1"]
+    );
+    assert!(
+        output.stdout.contains("lib/libtool.so -> libtool.so.1\n"),
+        "{output:#?}"
+    );
+
+    // Patterns are those of what is kept and ignored.
+    let output = env.ok(&["files", "info", "tool", "DATA/*.txt"]).await;
+    assert_eq!(listed(&output.stdout), ["data/hello.txt"]);
+}
+
+#[tokio::test]
+async fn what_nothing_is_stored_about() {
+    let env = Env::new().await;
+    install(&env, "1.0").await;
+    env.put(env.package("tool/1.0/added"), "later");
+
+    let args = ["files", "info", "tool", "data", "added", "dat"];
+    let expected = "nothing is stored about added, dat in tool 1.0, if it was added later see `stuva files list tool`";
+    let output = env.fails(&args, expected).await;
+    assert_eq!(output.stdout, "");
+
+    for path in ["../tool", "/etc/passwd", "."] {
+        let expected = format!("{path} has to be a path inside of tool, relative to it");
+        env.fails(&["files", "info", "tool", path], &expected).await;
+    }
+
+    env.fails(&["files", "info", "other"], "other is not installed")
+        .await;
+}
+
+#[tokio::test]
+async fn of_one_version() {
+    let env = Env::new().await;
+    install(&env, "1.0").await;
+    install(&env, "2.0").await;
+
+    let output = env.ok(&["files", "info", "tool"]).await;
+    assert!(output.stdout.starts_with("tool 2.0, "), "{output:#?}");
+
+    // Nothing is exposed by one which is not in use.
+    let output = env.ok(&["files", "info", "tool@1.0"]).await;
+    assert!(output.stdout.starts_with("tool 1.0, "), "{output:#?}");
+    assert!(!output.stdout.contains("generated"), "{output:#?}");
+    assert_eq!(listed(&output.stdout).len(), 7);
+
+    env.fails(&["files", "info", "tool@3.0"], "tool 3.0 is not installed")
+        .await;
+
+    env.ok(&["remove", "tool@2.0"]).await;
+    let expected =
+        "no version of tool is in use, tell which one to look at with tool@<version>: 1.0";
+    env.fails(&["files", "info", "tool"], expected).await;
+    env.ok(&["files", "info", "tool@1.0"]).await;
+}
+
+#[tokio::test]
+async fn files_are_not_read() {
+    let env = Env::new().await;
+    install(&env, "1.0").await;
+    let before = env.ok(&["files", "info", "tool"]).await.stdout;
+
+    env.put(env.package("tool/1.0/database"), "changed");
+    env.remove(env.package("tool/1.0/data/hello.txt"));
+    let fs: &dyn Filesystem = &env.fs;
+    fs.remove_dir_all(&env.unpacked("tool")).unwrap();
+
+    assert_eq!(env.ok(&["files", "info", "tool"]).await.stdout, before);
+}
+
+#[tokio::test]
+async fn names_are_made_safe() {
+    let env = Env::new().await;
+    let path = env.path("tool-1.0.tar.gz");
+
+    let items = [
+        Item::Script("tool", SCRIPT),
+        Item::File("a\u{1b}[2J\nb", b"hello\n"),
+    ];
+
+    env.put(&path, tar_gz(&items));
+    env.ok(&["install", path.to_str().unwrap()]).await;
+
+    let output = env.ok(&["files", "info", "tool"]).await;
+    let line = format!("{HELLO_SUM}      6  no          a\u{fffd}[2J b\n");
+    assert!(output.stdout.contains(&line), "{output:#?}");
+    assert!(!output.stdout.contains('\u{1b}'), "{output:#?}");
+}

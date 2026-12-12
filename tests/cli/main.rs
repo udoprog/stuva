@@ -12,6 +12,7 @@ mod naming;
 mod prefixes;
 mod recipes;
 mod server;
+mod stored;
 mod windows;
 
 use std::io::{self, Write};

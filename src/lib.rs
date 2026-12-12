@@ -80,7 +80,7 @@
 //!   can add it to your menu of applications, and remembers what you decided.
 //! * **It notices changes.** The size and checksum of every file is stored when it
 //!   is installed, so `stuva verify` can tell if anything is no longer what was in
-//!   the archive.
+//!   the archive, and `stuva files info` shows what was stored.
 //! * **It cleans up after itself.** Old versions are removed once an update is in
 //!   place, and downloads are only kept for what is installed and the last few
 //!   installations.
