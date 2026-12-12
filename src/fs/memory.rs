@@ -10,7 +10,7 @@ use super::{DirEntry, Filesystem, Kind, Lock, Metadata, ReadFile, WriteFile};
 
 /// How many symbolic links are followed before assuming that they go around in
 /// circles, which is the same as on Linux.
-const MAX_FOLLOW: usize = 40;
+pub(super) const MAX_FOLLOW: usize = 40;
 
 /// A filesystem which only exists in memory, for use in tests.
 ///
@@ -85,7 +85,7 @@ fn next_id() -> u64 {
 }
 
 /// The time in nanoseconds since the Unix epoch.
-fn now() -> i64 {
+pub(super) fn now() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
@@ -93,15 +93,23 @@ fn now() -> i64 {
         .unwrap_or_default()
 }
 
-fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn error<T>(kind: ErrorKind) -> io::Result<T> {
+pub(super) fn error<T>(kind: ErrorKind) -> io::Result<T> {
     Err(kind.into())
 }
 
 impl Node {
+    fn is_same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::File(a), Self::File(b)) => Arc::ptr_eq(a, b),
+            (Self::Dir(a), Self::Dir(b)) | (Self::Symlink(a, _), Self::Symlink(b, _)) => a == b,
+            _ => false,
+        }
+    }
+
     /// Has to come after a file has got or lost a name, since how many it has
     /// also is something about it.
     fn renamed(&self) {
@@ -203,7 +211,7 @@ impl State {
 }
 
 /// The components of a path in reverse.
-fn parts(path: &Path) -> Vec<OsString> {
+pub(super) fn parts(path: &Path) -> Vec<OsString> {
     path.components()
         .rev()
         .filter_map(|part| match part {
@@ -427,10 +435,17 @@ impl Filesystem for MemoryFs {
 
         for part in path.components() {
             at.push(part);
-            let real = state.resolve(&at, true)?;
+
+            // Nothing is created where a link leads.
+            let real = match state.resolve(&at, true) {
+                Ok(real) if state.get(&real).is_some() => real,
+                Err(e) if e.kind() != ErrorKind::NotFound && at != path => return Err(e),
+                _ => state.resolve(&at, false)?,
+            };
 
             match state.get(&real) {
                 Some(Node::Dir(..)) => {}
+                Some(Node::Symlink(..)) => return error(ErrorKind::AlreadyExists),
                 Some(..) if at == path => return error(ErrorKind::AlreadyExists),
                 Some(..) => return error(ErrorKind::NotADirectory),
                 None => {
@@ -542,6 +557,10 @@ impl Filesystem for MemoryFs {
 
         match (dir, state.get(&to)) {
             (_, None) => {}
+            // Both are names of the same file, which then keeps them.
+            (false, Some(there)) if state.get(&from).is_some_and(|n| n.is_same(there)) => {
+                return Ok(());
+            }
             (false, Some(Node::Dir(..))) => return error(ErrorKind::IsADirectory),
             (true, Some(Node::Dir(..))) if !state.is_empty(&to) => {
                 return error(ErrorKind::DirectoryNotEmpty);

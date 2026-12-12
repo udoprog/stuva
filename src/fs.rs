@@ -2,10 +2,12 @@
 //!
 //! What is used outside of tests is [`RealFs`]. [`MemoryFs`] behaves the same
 //! without touching anything, which is verified by running the same tests
-//! against both of them.
+//! against both of them. [`StagedFs`] goes on top of either, and holds on to
+//! changes until they are applied.
 
 mod memory;
 mod real;
+mod staged;
 #[cfg(test)]
 mod tests;
 
@@ -15,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 pub use self::memory::MemoryFs;
 pub use self::real::RealFs;
+pub use self::staged::{ApplyError, Change, ChangeKind, Contents, Operation, Reason, StagedFs};
 
 /// A file which is open for reading.
 pub trait ReadFile: Read + Seek + Send {}

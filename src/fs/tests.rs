@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use super::{Filesystem, Kind, MemoryFs, RealFs};
 
+mod staged;
+
 struct Env {
     fs: Arc<dyn Filesystem>,
     root: PathBuf,
@@ -70,29 +72,42 @@ impl Env {
 
 macro_rules! tests {
     ($($name:ident),* $(,)?) => {
-        mod real {
-            $(
-                #[test]
-                fn $name() {
-                    let dir = tempfile::tempdir().unwrap();
-                    let root = dir.path().canonicalize().unwrap();
-                    super::$name(super::Env { fs: std::sync::Arc::new(super::RealFs), root });
-                }
-            )*
-        }
+        tests!(@ real, real, plain, $($name),*);
+        tests!(@ memory, memory, plain, $($name),*);
+        tests!(@ staged_real, real, staged::staged, $($name),*);
+        tests!(@ staged_memory, memory, staged::staged, $($name),*);
+        tests!(@ stepwise_real, real, staged::stepwise, $($name),*);
+        tests!(@ stepwise_memory, memory, staged::stepwise, $($name),*);
+    };
+    (@ $module:ident, $base:ident, $run:path, $($name:ident),*) => {
+        mod $module {
+            use super::*;
 
-        mod memory {
             $(
                 #[test]
                 fn $name() {
-                    let fs = super::MemoryFs::new();
-                    let root = std::path::PathBuf::from("/some/root");
-                    super::Filesystem::create_dir_all(&fs, &root).unwrap();
-                    super::$name(super::Env { fs: std::sync::Arc::new(fs), root });
+                    $base(|fs, root| $run(fs, root, super::$name));
                 }
             )*
         }
     };
+}
+
+fn real(f: impl FnOnce(Arc<dyn Filesystem>, PathBuf)) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    f(Arc::new(RealFs), root);
+}
+
+fn memory(f: impl FnOnce(Arc<dyn Filesystem>, PathBuf)) {
+    let fs = MemoryFs::new();
+    let root = PathBuf::from("/some/root");
+    fs.create_dir_all(&root).unwrap();
+    f(Arc::new(fs), root);
+}
+
+fn plain(fs: Arc<dyn Filesystem>, root: PathBuf, test: fn(&Env)) {
+    test(&Env { fs, root });
 }
 
 tests!(
@@ -109,7 +124,7 @@ tests!(
     locking
 );
 
-fn files(env: Env) {
+fn files(env: &Env) {
     assert_eq!(env.read("a"), Err(NotFound));
     env.write("a", "hello");
     assert_eq!(env.read("a").as_deref(), Ok("hello"));
@@ -141,7 +156,7 @@ fn files(env: Env) {
     assert_eq!(text, "two");
 }
 
-fn changes(env: Env) {
+fn changes(env: &Env) {
     let changed = |path: &str| env.fs.metadata(&env.path(path)).unwrap().changed;
     let wait = || std::thread::sleep(std::time::Duration::from_millis(50));
 
@@ -183,7 +198,7 @@ fn changes(env: Env) {
 }
 
 /// What tells if a file only got or lost a name, or if somebody wrote to it.
-fn identity(env: Env) {
+fn identity(env: &Env) {
     let look = |path: &str| env.fs.metadata(&env.path(path)).unwrap();
     let wait = || std::thread::sleep(std::time::Duration::from_millis(50));
 
@@ -246,7 +261,7 @@ fn identity(env: Env) {
     assert!(after.changed > before.changed);
 }
 
-fn copying(env: Env) {
+fn copying(env: &Env) {
     let copy = |from: &str, to: &str| {
         let result = env.fs.copy(&env.path(from), &env.path(to));
         result.map_err(|e| e.kind())
@@ -282,7 +297,7 @@ fn copying(env: Env) {
     assert_eq!(env.kind("new"), Err(NotFound));
 }
 
-fn directories(env: Env) {
+fn directories(env: &Env) {
     env.mkdir("a/b/c").unwrap();
     env.mkdir("a/b/c").unwrap();
     env.write("a/file", "");
@@ -297,9 +312,19 @@ fn directories(env: Env) {
 
     assert_eq!(env.mkdir("a/file"), Err(AlreadyExists));
     assert_eq!(env.mkdir("a/file/b"), Err(NotADirectory));
+
+    // Neither creates what a link leads to.
+    env.symlink("missing", "dangling");
+    env.symlink("a", "link");
+    assert_eq!(env.mkdir("dangling"), Err(AlreadyExists));
+    assert_eq!(env.mkdir("dangling/b"), Err(AlreadyExists));
+    assert_eq!(env.kind("missing"), Err(NotFound));
+    env.mkdir("link").unwrap();
+    env.mkdir("link/new").unwrap();
+    assert_eq!(env.kind("a/new"), Ok(Kind::Dir));
 }
 
-fn links(env: Env) {
+fn links(env: &Env) {
     env.mkdir("dir/sub").unwrap();
     env.write("dir/file", "hello");
     env.symlink("dir/file", "link");
@@ -345,7 +370,7 @@ fn links(env: Env) {
     assert_eq!(env.kind("hard"), Ok(Kind::File));
 }
 
-fn renaming(env: Env) {
+fn renaming(env: &Env) {
     env.mkdir("a/b").unwrap();
     env.write("a/b/c", "c");
     env.write("a.txt", "txt");
@@ -373,9 +398,17 @@ fn renaming(env: Env) {
 
     env.rename("x", "y/z").unwrap();
     assert_eq!(env.read("y/z/b/c").as_deref(), Ok("c"));
+
+    // Nothing happens if both are names of the same file.
+    env.fs
+        .hard_link(&env.path("a.txt"), &env.path("b.txt"))
+        .unwrap();
+    env.rename("a.txt", "b.txt").unwrap();
+    assert_eq!(env.read("a.txt").as_deref(), Ok("new"));
+    assert_eq!(env.read("b.txt").as_deref(), Ok("new"));
 }
 
-fn exchanging(env: Env) {
+fn exchanging(env: &Env) {
     let id = |path: &str| env.fs.metadata(&env.path(path)).unwrap().id;
     let exchange = |a: &str, b: &str| {
         let result = env.fs.exchange(&env.path(a), &env.path(b));
@@ -408,7 +441,7 @@ fn exchanging(env: Env) {
     assert_eq!(env.read("a/d").as_deref(), Ok("d"));
 }
 
-fn removing(env: Env) {
+fn removing(env: &Env) {
     env.mkdir("a/b").unwrap();
     env.write("a/b/c", "c");
     env.write("a.txt", "");
@@ -436,7 +469,7 @@ fn removing(env: Env) {
 }
 
 /// Like those that Wine has in its prefixes, which lead to the entire system.
-fn removing_links(env: Env) {
+fn removing_links(env: &Env) {
     let root = env.root.to_str().unwrap().to_owned();
 
     env.mkdir("outside/dir").unwrap();
@@ -471,7 +504,7 @@ fn removing_links(env: Env) {
     assert_eq!(env.read("outside/dir/file").as_deref(), Ok("kept"));
 }
 
-fn locking(env: Env) {
+fn locking(env: &Env) {
     let path = env.path("lock");
     let lock = env.fs.try_lock(&path).unwrap();
     assert!(lock.is_some());
