@@ -12,6 +12,9 @@ use crate::fs::Filesystem;
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
+    /// How many versions of each package to keep when old ones are removed,
+    /// including the active one.
+    pub keep_versions: NonZeroUsize,
     /// How many of the last installations to keep the archives of, on top of
     /// those of everything which is installed.
     pub keep_archives: u32,
@@ -27,6 +30,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            keep_versions: const { NonZeroUsize::new(2).unwrap() },
             keep_archives: 5,
             parallel: const { NonZeroUsize::new(4).unwrap() },
             bin_dir: None,
@@ -60,7 +64,12 @@ mod tests {
         assert_eq!(config.keep_archives, 0);
         assert_eq!(config.parallel.get(), 2);
 
-        for invalid in ["parallel = 0", "keep = 1", "keep_archives = -1"] {
+        for invalid in [
+            "parallel = 0",
+            "keep = 1",
+            "keep_archives = -1",
+            "keep_versions = 0",
+        ] {
             assert!(toml::from_str::<Config>(invalid).is_err(), "{invalid}");
         }
     }

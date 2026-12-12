@@ -106,6 +106,41 @@ The previous version is kept when something is updated:
 · using ripgrep 14.1.0
 ```
 
+## Old versions
+
+Once an update is in place, versions of the same package from before the
+previous one are removed:
+
+```text
+> stuva update
+✓ Downloaded ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz (2.1 MiB in 65ms)
+✓ Installed ripgrep 16.0.0, up from 14.1.1 (rg)
+✓ Removed ripgrep 14.1.1
+· freed 6.6 MiB
+```
+
+The ones that are kept are those which were used most recently, and not
+necessarily the newest. Here 14.1.0 was in use before the update, so that is the
+one which is still there.
+
+`stuva install` does not remove anything. Use `stuva prune` to do so without
+updating, either for every package or for those that you name:
+
+```text
+> stuva prune
+✓ Removed ripgrep 13.0.0
+· freed 5.3 MiB
+```
+
+This also removes archives from [the cache](configuration.md#the-cache) which
+are no longer needed, and what is freed includes those.
+
+There are two versions left of each package, unless you set
+[`keep_versions`](configuration.md) to something else. The one in use is never
+removed. Neither is one where anything has been modified or added since it was
+installed: `stuva prune` lists what has changed and exits with an error once it
+is done with the rest, unless you use `--force`. An update only warns about it.
+
 ## Verifying
 
 `stuva verify` compares what is installed to what was in the archives, and

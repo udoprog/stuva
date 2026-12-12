@@ -4,6 +4,10 @@ Everything has a default, so there does not have to be a configuration. If
 there is one it is in `~/.config/stuva/config.toml`:
 
 ```toml
+# How many versions of each package to keep when old ones are removed, including
+# the one in use. This is at least 1.
+keep_versions = 2
+
 # How many of the last installations to keep the archives of.
 keep_archives = 5
 
@@ -40,8 +44,9 @@ Changing any of these does not move what is already installed.
 ## The cache
 
 Archives are kept in the cache by their URL, and are only downloaded again if
-they have changed. Once something has been installed, those that are no longer
-needed are removed. The ones that are kept belong to:
+they have changed. Those that are no longer needed are removed once something
+has been installed or updated, and by `stuva prune`. The ones that are kept
+belong to:
 
 * Every version that is installed.
 * The last `keep_archives` installations, even if those have been removed

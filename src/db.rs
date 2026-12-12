@@ -14,7 +14,10 @@ use sqll::{
 use crate::blocking::run_blocking;
 use crate::strategy::{Area, Link, LinkKind};
 
-const MIGRATIONS: &[(&str, &str)] = &[("0001_init", include_str!("db/0001_init.sql"))];
+const MIGRATIONS: &[(&str, &str)] = &[
+    ("0001_init", include_str!("db/0001_init.sql")),
+    ("0002_activated", include_str!("db/0002_activated.sql")),
+];
 
 /// How many reads can happen at the same time.
 const READERS: usize = 4;
@@ -31,6 +34,8 @@ pub struct Package {
     pub name: String,
     pub version: String,
     pub active: bool,
+    /// Higher for versions which were made the active one later.
+    pub activated: i64,
     pub url: String,
     pub sha256: Sha256,
     pub repo: Option<String>,
@@ -102,7 +107,7 @@ pub struct NewPackage {
 #[derive(Statements)]
 #[sql(read_only)]
 struct Read {
-    #[sql = "SELECT id, name, version, active, url, sha256, repo, tag, asset FROM packages ORDER BY name, id"]
+    #[sql = "SELECT id, name, version, active, activated, url, sha256, repo, tag, asset FROM packages ORDER BY name, id"]
     packages: TypedStatement<(), Package>,
     #[sql = "SELECT path, size, executable, checksum, target FROM files WHERE package_id = ? ORDER BY path"]
     files: TypedStatement<(i64,), FileRow>,
@@ -147,7 +152,7 @@ struct Write {
     unplace: TypedStatement<(String,), ()>,
     #[sql = "UPDATE packages SET active = 0 WHERE name = ?"]
     deactivate: TypedStatement<(String,), ()>,
-    #[sql = "UPDATE packages SET active = 1 WHERE id = ?"]
+    #[sql = "UPDATE packages SET active = 1, activated = (SELECT MAX(activated) + 1 FROM packages) WHERE id = ?"]
     set_active: TypedStatement<(i64,), ()>,
     #[sql = "UPDATE links SET path = ?, checksum = ? WHERE package_id = ? AND area = ? AND dest = ?"]
     place: TypedStatement<(String, Option<Checksum>, i64, String, String), ()>,
@@ -444,8 +449,9 @@ impl Db {
 #[cfg(test)]
 mod tests {
     use relative_path::RelativePathBuf;
+    use sqll::{Connection, Migrations};
 
-    use super::{ArchiveRow, Db, FileRow, NewPackage};
+    use super::{ArchiveRow, Db, FileRow, MIGRATIONS, NewPackage};
     use crate::strategy::{Area, Link, LinkKind};
 
     fn package(name: &str, version: &str) -> NewPackage {
@@ -521,6 +527,60 @@ mod tests {
             .unwrap();
         assert!(db.files(again).await.unwrap().is_empty());
         assert!(db.links(again).await.unwrap().is_empty());
+    }
+
+    /// The versions of `a`, with the one that was used last first.
+    async fn recent(db: &Db) -> Vec<String> {
+        let mut versions = db.versions("a").await.unwrap();
+        versions.sort_by_key(|p| std::cmp::Reverse(p.activated));
+        versions.into_iter().map(|p| p.version).collect()
+    }
+
+    #[tokio::test]
+    async fn remembers_what_was_used() {
+        let db = Db::memory().await.unwrap();
+
+        let a1 = db.install(package("a", "1"), vec![]).await.unwrap();
+        db.install(package("a", "2"), vec![]).await.unwrap();
+        db.install(package("b", "1"), vec![]).await.unwrap();
+        assert_eq!(recent(&db).await, ["2", "1"]);
+
+        db.activate(String::from("a"), a1, vec![]).await.unwrap();
+        assert_eq!(recent(&db).await, ["1", "2"]);
+
+        db.install(package("a", "3"), vec![]).await.unwrap();
+        assert_eq!(recent(&db).await, ["3", "1", "2"]);
+
+        // Installing a version again is also to use it.
+        db.install(package("a", "2"), vec![]).await.unwrap();
+        assert_eq!(recent(&db).await, ["2", "3", "1"]);
+    }
+
+    #[tokio::test]
+    async fn migrates_what_was_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+
+        let c = Connection::open(&path).unwrap();
+        let first = MIGRATIONS.iter().copied().take(1);
+        Migrations::new().run(&c, first).unwrap();
+
+        // The first version is active, despite being installed before others.
+        for (name, version, active) in [("a", 1, 1), ("a", 2, 0), ("a", 3, 0), ("b", 1, 1)] {
+            c.execute(format!(
+                "INSERT INTO packages (name, version, active, strategy, url, sha256, installed_at)
+                 VALUES ('{name}', '{version}', {active}, 'flat', '', zeroblob(32), 0)"
+            ))
+            .unwrap();
+        }
+
+        drop(c);
+
+        let db = Db::open(&path).await.unwrap();
+        assert_eq!(recent(&db).await, ["1", "3", "2"]);
+
+        db.install(package("a", "4"), vec![]).await.unwrap();
+        assert_eq!(recent(&db).await, ["4", "1", "3", "2"]);
     }
 
     #[tokio::test]

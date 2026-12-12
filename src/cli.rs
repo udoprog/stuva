@@ -78,6 +78,21 @@ enum Command {
         #[arg(short, long)]
         force: bool,
     },
+    /// Remove old versions of what is installed.
+    ///
+    /// This keeps the version in use and those that were used most recently,
+    /// up to `keep_versions` in the configuration, which is 2 by default. It
+    /// also removes the archives in the cache that are no longer needed.
+    Prune {
+        /// The names of what to remove old versions of, which is everything by
+        /// default.
+        #[arg(value_name = "PACKAGE")]
+        packages: Vec<String>,
+        /// Remove versions even if they have changed since they were
+        /// installed.
+        #[arg(short, long)]
+        force: bool,
+    },
     /// Check if anything has changed since it was installed.
     Verify {
         /// What to check, which is everything by default.
@@ -95,8 +110,9 @@ enum Command {
     },
     /// Install newer releases of what is installed.
     ///
-    /// The previous version is kept, so that it is possible to switch back to
-    /// it.
+    /// The version that was used before is kept, so that it is possible to
+    /// switch back to it, while older ones are removed. How many to keep is
+    /// `keep_versions` in the configuration.
     #[command(visible_alias = "upgrade")]
     Update {
         /// What to update, which is everything by default.
@@ -246,7 +262,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             let mut results = Vec::new();
 
             for package in &packages {
-                results.push(app.remove(package, force).await);
+                results.push(app.remove(package, force).await.map(drop));
 
                 let left = app.db.versions(&package.name).await?;
 
@@ -265,6 +281,27 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             }
 
             Ok(finish(ui, results))
+        }
+        Command::Prune { packages, force } => {
+            for spec in &packages {
+                if let (name, Some(version)) = app::parse_spec(spec)? {
+                    bail!(
+                        "prune only takes names, use `stuva remove {name}@{version}` to remove a specific version"
+                    );
+                }
+            }
+
+            let _lock = app.lock().await?;
+            let packages = select(&app, &packages).await?;
+            let pruned = app.prune(packages, force).await;
+
+            if pruned.versions > 0 || pruned.cached > 0 {
+                tracing::info!("{}", pruned.freed());
+            } else if pruned.errors.is_empty() {
+                tracing::info!("there is nothing to remove");
+            }
+
+            Ok(finish(ui, pruned.errors.into_iter().map(Err).collect()))
         }
         Command::Verify { packages } => {
             let packages = select(&app, &packages).await?;

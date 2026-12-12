@@ -1,6 +1,8 @@
 //! What stuva does, behind its command line.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -84,6 +86,31 @@ pub struct Verified {
     pub changes: Vec<(String, Change)>,
     /// What is no longer exposed the way it was.
     pub links: Vec<String>,
+}
+
+/// What came out of removing old versions.
+#[derive(Default)]
+pub struct Pruned {
+    /// The number of versions that were removed.
+    pub versions: usize,
+    /// How large those were.
+    pub unpacked: u64,
+    /// How large the archives that were removed from the cache were.
+    pub cached: u64,
+    /// Why anything else could not be removed.
+    pub errors: Vec<anyhow::Error>,
+}
+
+impl Pruned {
+    /// Describe how much space was freed.
+    pub fn freed(&self) -> String {
+        let total = ui::bytes(self.unpacked.saturating_add(self.cached));
+
+        match self.cached {
+            0 => format!("freed {total}"),
+            cached => format!("freed {total}, {} of it in the cache", ui::bytes(cached)),
+        }
+    }
 }
 
 pub struct App {
@@ -230,7 +257,7 @@ impl App {
             })
             .await?;
 
-        self.prune().await?;
+        self.prune_cache().await?;
         Ok(results)
     }
 
@@ -454,7 +481,7 @@ impl App {
         let resolved = self.resolve(source, options, &task).await?;
         let inspected = self.inspect_resolved(resolved, options, &task).await?;
 
-        self.prune().await?;
+        self.prune_cache().await?;
 
         Ok(inspected.inspection.describe(&self.dirs, &self.host))
     }
@@ -806,8 +833,8 @@ impl App {
         Ok(package.clone())
     }
 
-    /// Remove something that is installed.
-    pub async fn remove(&self, package: &Package, force: bool) -> Result<()> {
+    /// Remove something that is installed. Returns how large it was.
+    pub async fn remove(&self, package: &Package, force: bool) -> Result<u64> {
         let Package { name, version, .. } = package;
         let task = self.ui.task("Checking", format!("{name} {version}"));
         let _guard = self.commit.lock().await;
@@ -841,14 +868,16 @@ impl App {
 
         let links = self.db.links(package.id).await?;
         let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
-        let owned = name.clone();
+        let (owned, path) = (name.clone(), dir.clone());
 
-        run_blocking(move || {
+        let size = run_blocking(move || {
+            let size = dir_size(&*fs, &path)?;
+
             for path in links.into_iter().filter_map(|l| l.path) {
                 expose::remove(&*fs, &dirs, &owned, Path::new(&path))?;
             }
 
-            Ok(())
+            Ok(size)
         })
         .await?;
 
@@ -863,7 +892,54 @@ impl App {
         run_blocking(move || remove_package(&*fs, &dir)).await?;
 
         task.done(format!("Removed {name} {version}"));
-        Ok(())
+        Ok(size)
+    }
+
+    /// Remove all but the last few versions of packages, followed by the
+    /// archives which there is no longer any reason to keep.
+    pub async fn prune(&self, packages: Vec<Package>, force: bool) -> Pruned {
+        let mut pruned = Pruned::default();
+
+        for package in superseded(packages, self.config.keep_versions) {
+            match self.remove(&package, force).await {
+                Ok(size) => {
+                    pruned.versions += 1;
+                    pruned.unpacked = pruned.unpacked.saturating_add(size);
+                }
+                Err(e) => pruned.errors.push(e),
+            }
+        }
+
+        match self.prune_cache().await {
+            Ok(size) => pruned.cached = size,
+            Err(e) => pruned.errors.push(e),
+        }
+
+        pruned
+    }
+
+    /// Remove old versions of what was just updated. The updates are in place,
+    /// so nothing that goes wrong here makes them fail.
+    async fn prune_updated(&self, names: BTreeSet<String>) {
+        let mut errors = Vec::new();
+
+        match self.db.packages().await {
+            Ok(mut packages) => {
+                packages.retain(|p| names.contains(&p.name));
+                let pruned = self.prune(packages, false).await;
+
+                if pruned.versions > 0 {
+                    tracing::info!("{}", pruned.freed());
+                }
+
+                errors.extend(pruned.errors);
+            }
+            Err(e) => errors.push(e),
+        }
+
+        for e in errors {
+            tracing::warn!("could not clean up old versions, see `stuva prune`: {e:#}");
+        }
     }
 
     async fn compare(&self, package: &Package, task: &Task) -> Result<Vec<(String, Change)>> {
@@ -986,6 +1062,11 @@ impl App {
 
     /// Install updates.
     pub async fn update(self: &Arc<Self>, updates: Vec<Update>) -> Result<Vec<Result<()>>> {
+        let names = updates
+            .iter()
+            .map(|update| update.package.name.clone())
+            .collect::<Vec<_>>();
+
         let results = self
             .parallel(updates, |app, update| async move {
                 let name = update.package.name.clone();
@@ -1012,11 +1093,19 @@ impl App {
             })
             .await?;
 
-        self.prune().await?;
+        let updated = names
+            .into_iter()
+            .zip(&results)
+            .filter(|(_, result)| result.is_ok())
+            .map(|(name, _)| name)
+            .collect();
+
+        self.prune_updated(updated).await;
         Ok(results)
     }
 
-    async fn prune(&self) -> Result<()> {
+    /// Returns how large what was removed from the cache was.
+    async fn prune_cache(&self) -> Result<u64> {
         let used = self.used.lock().await;
         let (count, size) = self.cache.prune(self.config.keep_archives, &used).await?;
 
@@ -1024,7 +1113,7 @@ impl App {
             tracing::debug!("removed {count} files ({}) from the cache", ui::bytes(size));
         }
 
-        Ok(())
+        Ok(size)
     }
 
     /// Remove every archive from the cache.
@@ -1073,6 +1162,48 @@ fn swap(fs: &dyn Filesystem, new: &Path, to: &Path, aside: &Path) -> Result<bool
 fn remove_dir(fs: &dyn Filesystem, path: &Path) -> Result<()> {
     optional(fs.remove_dir_all(path)).with_context(|| format!("removing {}", path.display()))?;
     Ok(())
+}
+
+/// The size of every file in a directory, which might not be there.
+fn dir_size(fs: &dyn Filesystem, path: &Path) -> Result<u64> {
+    let mut size = 0u64;
+    let mut queue = vec![path.to_owned()];
+
+    while let Some(next) = queue.pop() {
+        let context = || format!("reading {}", next.display());
+
+        for entry in optional(fs.read_dir(&next))
+            .with_context(context)?
+            .unwrap_or_default()
+        {
+            match entry.kind {
+                Kind::Dir => queue.push(entry.path),
+                Kind::File => {
+                    let metadata = fs.metadata(&entry.path).with_context(context)?;
+                    size = size.saturating_add(metadata.size);
+                }
+                Kind::Symlink | Kind::Other => {}
+            }
+        }
+    }
+
+    Ok(size)
+}
+
+/// Find the versions which are not among the last `keep` of their package to
+/// have been used. The active one always is.
+fn superseded(mut packages: Vec<Package>, keep: NonZeroUsize) -> Vec<Package> {
+    let mut seen = HashMap::<String, usize>::new();
+    packages.sort_by_key(|p| Reverse((p.active, p.activated)));
+
+    packages.retain(|p| {
+        let seen = seen.entry(p.name.clone()).or_default();
+        *seen += 1;
+        *seen > keep.get()
+    });
+
+    packages.sort_by(|a, b| (&a.name, a.activated).cmp(&(&b.name, b.activated)));
+    packages
 }
 
 /// Remove the directory of a package.

@@ -919,3 +919,249 @@ async fn removing_can_be_retried() {
     })
     .await;
 }
+
+impl Env {
+    /// Install versions of a project one after the other, keeping all of them.
+    async fn install_versions(&self, name: &str, versions: &[&str]) {
+        self.configure("keep_versions = 100\n");
+
+        for version in versions {
+            self.release(name, version);
+            self.ok(&["install", &format!("owner/{name}@v{version}")])
+                .await;
+        }
+
+        self.configure("");
+    }
+
+    /// The versions of a project which are there, both recorded and on disk.
+    async fn versions(&self, name: &str) -> Vec<String> {
+        let output = self.ok(&["list"]).await.stdout;
+
+        let listed = output
+            .lines()
+            .map(|line| line.trim_start_matches('*').split_whitespace())
+            .filter_map(|mut columns| (columns.next()? == name).then(|| columns.next())?)
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+
+        for version in &listed {
+            assert!(self.exists(self.package(name).join(version)), "{version}");
+        }
+
+        let mut on_disk = self
+            .fs
+            .list(self.package(name))
+            .into_iter()
+            .filter_map(|path| {
+                let path = path.strip_prefix(self.package(name)).ok()?.to_owned();
+                Some(path.iter().next()?.to_str()?.to_owned())
+            })
+            .collect::<Vec<_>>();
+
+        on_disk.sort();
+        on_disk.dedup();
+        let mut sorted = listed.clone();
+        sorted.sort();
+        assert_eq!(on_disk, sorted);
+        listed
+    }
+}
+
+#[tokio::test]
+async fn prunes_old_versions() {
+    let env = Env::new().await;
+    env.install_versions("tool", &["1.0", "2.0", "3.0", "4.0"])
+        .await;
+    env.install_versions("other", &["1.0", "2.0", "3.0"]).await;
+    env.configure("keep_archives = 100\n");
+
+    // Installing never removes anything, whatever the configuration is.
+    env.release("tool", "5.0");
+    env.ok(&["install", "owner/tool"]).await;
+    assert_eq!(env.versions("tool").await.len(), 5);
+
+    env.fails(
+        &["prune", "other", "tool@1.0"],
+        "use `stuva remove tool@1.0`",
+    )
+    .await;
+    env.fails(&["prune", "other", "missing"], "missing is not installed")
+        .await;
+    assert_eq!(env.versions("other").await.len(), 3);
+
+    // Each version is a program of 67 bytes, along with files of 6 and 8.
+    let output = env.ok(&["prune", "tool"]).await;
+    assert_eq!(
+        output.stderr,
+        "✓ Removed tool 1.0\n✓ Removed tool 2.0\n✓ Removed tool 3.0\n· freed 243 B\n"
+    );
+    assert_eq!(env.versions("tool").await, ["4.0", "5.0"]);
+    assert_eq!(env.versions("other").await.len(), 3);
+    assert_eq!(env.bin().len(), 2);
+
+    let output = env.ok(&["prune"]).await;
+    assert!(output.stderr.contains("Removed other 1.0"), "{output:#?}");
+    assert_eq!(env.versions("other").await, ["2.0", "3.0"]);
+
+    let output = env.ok(&["prune"]).await;
+    assert_eq!(output.stderr, "· there is nothing to remove\n");
+    env.ok(&["verify"]).await;
+}
+
+#[tokio::test]
+async fn pruning_keeps_the_active_version() {
+    let env = Env::new().await;
+    env.install_versions("tool", &["1.0", "2.0", "3.0"]).await;
+    env.ok(&["use", "tool@1.0"]).await;
+
+    // The other one is what was used before switching.
+    env.ok(&["prune"]).await;
+    assert_eq!(env.versions("tool").await, ["1.0", "3.0"]);
+    assert_eq!(env.bin(), pairs(&[("tool", "tool/1.0/tool")]));
+
+    env.configure("keep_versions = 1\n");
+    env.ok(&["prune"]).await;
+    assert_eq!(env.versions("tool").await, ["1.0"]);
+    assert_eq!(env.bin(), pairs(&[("tool", "tool/1.0/tool")]));
+}
+
+#[tokio::test]
+async fn pruning_takes_archives_along() {
+    let env = Env::new().await;
+    env.install_versions("tool", &["1.0", "2.0", "3.0"]).await;
+    let name = |version: &str| format!("tool-{version}-{}.tar.gz", target());
+
+    // Still among the last installations.
+    env.ok(&["prune"]).await;
+    assert_eq!(env.cached(), [name("1.0"), name("2.0"), name("3.0")]);
+
+    env.configure("keep_archives = 0\n");
+    let output = env.ok(&["prune"]).await;
+    assert!(output.stderr.starts_with("· freed "), "{output:#?}");
+    assert!(output.stderr.contains(" of it in the cache"), "{output:#?}");
+    assert_eq!(env.cached(), [name("2.0"), name("3.0")]);
+
+    // The same goes for what is removed by an update.
+    env.release("tool", "4.0");
+    let output = env.ok(&["update"]).await;
+    assert!(output.stderr.contains("Removed tool 2.0"), "{output:#?}");
+    assert!(output.stderr.contains(" of it in the cache"), "{output:#?}");
+    assert_eq!(env.cached(), [name("3.0"), name("4.0")]);
+}
+
+#[tokio::test]
+async fn pruning_leaves_changed_versions_alone() {
+    let env = Env::new().await;
+    env.install_versions("tool", &["1.0", "2.0", "3.0", "4.0"])
+        .await;
+    env.put(env.package("tool/1.0/README.md"), b"changed");
+    env.put(env.package("tool/1.0/new"), [0; 1000]);
+
+    let output = env
+        .fails(&["prune"], "tool 1.0 has changed since it was installed")
+        .await;
+    assert!(output.stderr.contains("README.md (modified)"));
+    assert!(output.stderr.contains("Removed tool 2.0"), "{output:#?}");
+    assert!(output.stderr.contains("freed 81 B"), "{output:#?}");
+    assert_eq!(env.versions("tool").await, ["1.0", "3.0", "4.0"]);
+
+    // Nothing that an update fails over.
+    env.release("tool", "5.0");
+    let output = env.ok(&["update"]).await;
+    assert!(output.stderr.contains("tool 1.0 has changed"));
+    assert!(output.stderr.contains("Removed tool 3.0"), "{output:#?}");
+    assert!(!output.stderr.contains("error"), "{output:#?}");
+    assert_eq!(env.versions("tool").await, ["1.0", "4.0", "5.0"]);
+
+    // Counts what is there, rather than what was installed.
+    let output = env.ok(&["prune", "--force"]).await;
+    assert!(output.stderr.contains("freed 1.1 KiB"), "{output:#?}");
+    assert_eq!(env.versions("tool").await, ["4.0", "5.0"]);
+}
+
+#[tokio::test]
+async fn updating_removes_old_versions() {
+    let env = Env::new().await;
+    env.install_versions("tool", &["1.0", "2.0", "3.0"]).await;
+    env.install_versions("other", &["1.0", "2.0", "3.0"]).await;
+    env.configure("keep_archives = 100\n");
+    env.ok(&["use", "tool@1.0"]).await;
+
+    env.ok(&["update"]).await;
+    assert_eq!(env.versions("tool").await.len(), 3);
+
+    // What was in use until now is kept, despite being the oldest. Nothing
+    // else is touched.
+    env.release("tool", "4.0");
+    let output = env.ok(&["update"]).await;
+    assert!(output.stderr.ends_with(
+        "✓ Installed tool 4.0, up from 3.0 (tool)\n✓ Removed tool 2.0\n✓ Removed tool 3.0\n· freed 162 B\n"
+    ), "{output:#?}");
+    assert_eq!(env.versions("tool").await, ["1.0", "4.0"]);
+    assert_eq!(env.versions("other").await.len(), 3);
+
+    env.ok(&["use", "tool@1.0"]).await;
+    env.ok(&["use", "tool@4.0"]).await;
+
+    env.configure("keep_versions = 1\n");
+    env.release("tool", "5.0");
+    env.ok(&["update"]).await;
+    assert_eq!(env.versions("tool").await, ["5.0"]);
+    assert_eq!(env.read(env.path("bin/tool")), program("5.0"));
+    assert!(env.exists(env.path("share/man/man1/tool.1")));
+}
+
+#[tokio::test]
+async fn failed_updates_remove_nothing() {
+    let env = Env::new().await;
+    env.install_versions("tool", &["1.0", "2.0", "3.0"]).await;
+
+    let name = format!("tool-4.0-{}.tar.gz", target());
+    let asset = Asset::new(&name, b"not an archive".to_vec());
+    env.server.release("owner/tool", "v4.0", vec![asset]);
+
+    env.fails(&["update"], "could not update tool").await;
+    assert_eq!(env.versions("tool").await, ["1.0", "2.0", "3.0"]);
+}
+
+#[tokio::test]
+async fn failing_to_remove_old_versions_does_not_fail_updates() {
+    // More than the number of changes there are to fail.
+    const CHANGES: usize = 80;
+
+    let mut warned = 0;
+
+    for after in 0..=CHANGES {
+        let env = Env::new().await;
+        env.configure("keep_versions = 1\nkeep_archives = 0\n");
+        env.release("tool", "1.0");
+        env.ok(&["install", "owner/tool"]).await;
+        env.release("tool", "2.0");
+
+        env.fs.fail(after, 1);
+        let output = env.run(&["update"]).await;
+        env.fs.fail(0, 0);
+
+        // Otherwise it was the update itself that failed.
+        if output.stderr.contains("Installed tool 2.0") {
+            assert!(output.ok, "{after}: {output:#?}");
+            assert_eq!(env.bin(), pairs(&[("tool", "tool/2.0/tool")]), "{after}");
+            assert!(env.exists(env.path("share/man/man1/tool.1")), "{after}");
+            env.ok(&["verify", "tool@2.0"]).await;
+
+            if output.stderr.contains("could not clean up old versions") {
+                warned += 1;
+            }
+        }
+
+        if after == CHANGES {
+            assert!(!output.stderr.contains("could not"), "{output:#?}");
+            assert_eq!(env.versions("tool").await, ["2.0"]);
+            assert_eq!(env.cached().len(), 1);
+        }
+    }
+
+    // Both the version and its archive.
+    assert!(warned >= 2, "{warned}");
+}
