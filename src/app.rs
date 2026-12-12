@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use relative_path::RelativePath;
+use relative_path::{RelativePath, RelativePathBuf};
 use reqwest::Url;
 use tokio::sync::{Mutex, OnceCell, Semaphore};
 use tokio::task::JoinSet;
@@ -20,7 +20,9 @@ use crate::cache::{Cache, Cached};
 use crate::config::Config;
 use crate::db::{Changes, Db, NewPackage, Package, Placed, Policy, Sha256};
 use crate::dirs::{Dirs, Prefix};
-use crate::entry::{self, Entrypoint, Entrypoints, Exposure, File, Missing};
+use crate::entry::{
+    self, Choices, Entrypoint, Entrypoints, Exposure, File, Missing, Modified, Names, Origin,
+};
 use crate::expose::{self, Occupant, Ready};
 use crate::fs::{Filesystem, Kind, Lock, optional};
 use crate::github::{self, Github, Pick};
@@ -29,7 +31,7 @@ use crate::platform::{Host, Platform};
 use crate::recipe::{Choice, Fit, Recipe, Recipes, Subject};
 use crate::report::{self, Inspection};
 use crate::source::{self, Source};
-use crate::strategy::{self, Area, Link, LinkKind, Outcome, Plan};
+use crate::strategy::{self, Area, Link, Outcome, Plan};
 use crate::system::System;
 use crate::tree::{Tree, confine};
 use crate::ui::{self, Task, Ui};
@@ -57,7 +59,7 @@ pub struct Options {
     pub recipe: Option<Choice>,
     /// Whether to only unpack it, without exposing anything on its own.
     pub stow: Option<bool>,
-    /// The names of explicit entrypoints which are allowed to disappear.
+    /// The names of what the user has decided on which is allowed to disappear.
     pub allow_missing: Vec<String>,
     /// Replace what is in the way.
     pub force: bool,
@@ -116,10 +118,21 @@ struct Inspected {
 pub struct AddOptions {
     /// What to run it by, rather than the name of the file.
     pub name: Option<String>,
-    /// How to run it, rather than working that out from what it is.
-    pub kind: Option<entry::Kind>,
-    /// Whether to add it to the menu of applications.
-    pub desktop: Option<bool>,
+    pub choices: Choices,
+    /// Replace what is in the way.
+    pub force: bool,
+}
+
+/// How to change an entrypoint.
+#[derive(Debug, Default, Clone)]
+pub struct EditOptions {
+    /// Go back to how it was, before making any other changes.
+    pub reset: bool,
+    /// What to run it by.
+    pub name: Option<String>,
+    /// The file to run.
+    pub path: Option<String>,
+    pub choices: Choices,
     /// Replace what is in the way.
     pub force: bool,
 }
@@ -128,11 +141,11 @@ pub struct AddOptions {
 pub struct Listed {
     pub package: String,
     pub name: String,
-    pub path: String,
-    /// Not known for what is explicit while no version is in use, unless it has
-    /// been chosen.
+    /// Neither this nor the kind is always known for what is not exposed at the
+    /// moment.
+    pub path: Option<String>,
     pub kind: Option<entry::Kind>,
-    pub explicit: bool,
+    pub origin: Origin,
 }
 
 /// A newer version of something that is installed.
@@ -380,7 +393,7 @@ impl App {
                 },
             outcome,
             recipes,
-            exposure: Exposure { links, missing },
+            exposure,
             ..
         } = inspection
         else {
@@ -440,7 +453,7 @@ impl App {
             }
 
             if policy != before {
-                let forget = agreed(&name, &version, &missing, &options.allow_missing)?;
+                let changes = agreed(&name, &version, &exposure.missing, &options.allow_missing)?;
 
                 let package = NewPackage {
                     name: name.clone(),
@@ -456,15 +469,12 @@ impl App {
                     wine_prefix,
                     files: self.db.files(same.id).await?,
                     links: plan.links,
-                    changes: Changes {
-                        forget,
-                        ..Changes::default()
-                    },
+                    changes,
                 };
 
                 let _guard = self.commit.lock().await;
-                self.expose_again(package, links).await?;
-                forgotten(&name, &missing);
+                self.expose_again(package, &exposure).await?;
+                forgotten(&name, &exposure.missing);
                 advise();
                 task.done(format!(
                     "Changed how {name} {version} is exposed, which was already installed"
@@ -485,7 +495,7 @@ impl App {
             return Ok(());
         }
 
-        let forget = agreed(&name, &version, &missing, &options.allow_missing)?;
+        let changes = agreed(&name, &version, &exposure.missing, &options.allow_missing)?;
 
         let n = self.staged.fetch_add(1, Ordering::Relaxed);
         let staging = self.dirs.packages.join(STAGING).join(n.to_string());
@@ -506,7 +516,16 @@ impl App {
         let _guard = self.commit.lock().await;
         task.phase("Installing");
 
-        let ready = self.prepare(&name, &staging, &package, links).await?;
+        let Exposure {
+            links,
+            names,
+            missing,
+            ..
+        } = exposure;
+
+        let ready = self
+            .prepare(&name, &staging, &package, links, names)
+            .await?;
 
         // Find out about conflicts before anything is changed.
         self.check(&name, &ready, options.force).await?;
@@ -545,10 +564,7 @@ impl App {
                 wine_prefix,
                 files,
                 links: plan.links,
-                changes: Changes {
-                    forget,
-                    ..Changes::default()
-                },
+                changes,
             };
 
             self.db.install(package, placed).await
@@ -1293,14 +1309,15 @@ impl App {
         let mut desktop = options.desktop.or(before.desktop);
 
         if let Outcome::Planned(_, plan) = &mut outcome {
-            let mut graphical = context(target).graphical(plan);
-            graphical.retain(|link| !entrypoints.overrides(link));
+            let graphical = context(target).graphical(plan);
 
-            if !graphical.is_empty() {
-                let names = graphical
-                    .iter()
-                    .map(|link| link.dest.to_string())
-                    .collect::<Vec<_>>();
+            let names = graphical
+                .iter()
+                .filter(|link| entrypoints.follows_project(link))
+                .map(|link| link.dest.to_string())
+                .collect::<Vec<_>>();
+
+            if !names.is_empty() {
                 let names = summarize(&names);
 
                 if asks && desktop.is_none() {
@@ -1308,13 +1325,17 @@ impl App {
                     desktop = self.ask(question, task).await?;
                 }
 
-                match desktop {
-                    Some(true) => graphical.iter().for_each(|link| plan.launch(link)),
-                    Some(false) => {}
-                    None => plan.notes.push(format!(
+                if desktop.is_none() {
+                    plan.notes.push(format!(
                         "use --desktop to add {names} to the menu of applications"
-                    )),
+                    ));
                 }
+            }
+
+            // This is what there would be if nothing was decided about any of
+            // them, which it is possible to go back to.
+            if desktop == Some(true) {
+                graphical.iter().for_each(|link| plan.launch(link));
             }
         }
 
@@ -1369,12 +1390,13 @@ impl App {
         dir: &Path,
         package: &Path,
         links: Vec<Link>,
+        names: Names,
     ) -> Result<Arc<[Ready]>> {
         let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
         let name = name.to_owned();
         let (dir, package) = (dir.to_owned(), package.to_owned());
         run_blocking(move || {
-            let ready = expose::prepare(&*fs, &dirs, &name, &dir, &package, &links)?;
+            let ready = expose::prepare(&*fs, &dirs, &name, &dir, &package, &links, &names)?;
             Ok(Arc::from(ready))
         })
         .await
@@ -1487,8 +1509,14 @@ impl App {
             Some(package) => {
                 let dir = self.dirs.package(name, &package.version);
                 let exposed = self.db.exposed(package.id).await?;
-                let links = exposed.into_iter().map(|placed| placed.link).collect();
-                self.prepare(name, &dir, &dir, links).await?
+                let links = exposed
+                    .into_iter()
+                    .map(|placed| placed.link)
+                    .collect::<Vec<_>>();
+
+                let planned = self.db.links(package.id).await?;
+                let names = self.db.entrypoints(name).await?.names(&planned, &links);
+                self.prepare(name, &dir, &dir, links, names).await?
             }
             None => Arc::from([]),
         };
@@ -1500,12 +1528,16 @@ impl App {
 
     /// Change what is exposed by a version which is already installed, without
     /// touching what was unpacked.
-    async fn expose_again(&self, package: NewPackage, links: Vec<Link>) -> Result<()> {
+    async fn expose_again(&self, package: NewPackage, exposure: &Exposure) -> Result<()> {
         let name = package.name.clone();
         let dir = self.dirs.package(&name, &package.version);
         self.check_there(&name, &package.version).await?;
 
-        let ready = self.prepare(&name, &dir, &dir, links).await?;
+        let Exposure { links, names, .. } = exposure;
+
+        let ready = self
+            .prepare(&name, &dir, &dir, links.clone(), names.clone())
+            .await?;
         self.check(&name, &ready, false).await?;
 
         let previous = self.placed(&name).await?;
@@ -1550,15 +1582,11 @@ impl App {
         self.check_there(name, version).await?;
 
         let entrypoints = self.db.entrypoints(name).await?;
-        let Exposure { links, missing } = self.exposure(package, entrypoints).await?;
+        let exposure = self.exposure(package, entrypoints).await?;
+        let changes = agreed(name, version, &exposure.missing, allow_missing)?;
 
-        let changes = Changes {
-            forget: agreed(name, version, &missing, allow_missing)?,
-            ..Changes::default()
-        };
-
-        self.change(package, links, changes, force).await?;
-        forgotten(name, &missing);
+        self.change(package, &exposure, changes, force).await?;
+        forgotten(name, &exposure.missing);
         Ok(())
     }
 
@@ -1583,18 +1611,22 @@ impl App {
         .await
     }
 
-    /// Expose `links` from a version which is already installed and make it the
+    /// Expose something from a version which is already installed and make it the
     /// active one, unless it already is.
     async fn change(
         &self,
         package: &Package,
-        links: Vec<Link>,
+        exposure: &Exposure,
         changes: Changes,
         force: bool,
     ) -> Result<()> {
         let dir = self.dirs.package(&package.name, &package.version);
 
-        let ready = self.prepare(&package.name, &dir, &dir, links).await?;
+        let Exposure { links, names, .. } = exposure;
+
+        let ready = self
+            .prepare(&package.name, &dir, &dir, links.clone(), names.clone())
+            .await?;
         self.check(&package.name, &ready, force).await?;
 
         let previous = self.placed(&package.name).await?;
@@ -1643,26 +1675,54 @@ impl App {
     }
 
     /// Change what is exposed by the version in use, because of a change to its
-    /// entrypoints. Returns what is exposed.
+    /// entrypoints.
     ///
     /// This is not the time to give up on any other entrypoint, so what is
     /// missing is only left out for now.
     async fn change_entrypoints(
         &self,
         package: &Package,
-        entrypoints: Entrypoints,
+        exposure: &Exposure,
         changes: Changes,
         force: bool,
-    ) -> Result<Vec<Link>> {
-        let Exposure { links, missing } = self.exposure(package, entrypoints).await?;
+    ) -> Result<()> {
+        self.change(package, exposure, changes, force).await?;
 
-        self.change(package, links.clone(), changes, force).await?;
-
-        for Missing { name, reason } in &missing {
+        for Missing { name, reason, .. } in &exposure.missing {
             tracing::warn!("{name} is not exposed for now, since {reason}");
         }
 
-        Ok(links)
+        Ok(())
+    }
+
+    /// Find a file to run in a package by what the user calls it.
+    async fn runnable(
+        &self,
+        package: &Package,
+        policy: &Policy,
+        text: &str,
+    ) -> Result<(RelativePathBuf, File)> {
+        let what = format!("{} {}", package.name, package.version);
+
+        let path = confine(RelativePath::new(""), text)
+            .filter(|path| !path.as_str().is_empty())
+            .with_context(|| {
+                format!("{text} has to be the path of a file inside of {what}, relative to it")
+            })?;
+
+        match self.file(package, &path).await? {
+            Some(file) => Ok((path, file)),
+            None => {
+                let programs = self.programs(package, policy).await?;
+                bail!("there is no file at {path} in {what}{programs}");
+            }
+        }
+    }
+
+    async fn file(&self, package: &Package, path: &RelativePath) -> Result<Option<File>> {
+        let dir = self.dirs.package(&package.name, &package.version);
+        let (fs, path) = (self.fs.clone(), path.to_owned());
+        run_blocking(move || File::on_disk(&*fs, &dir, &path)).await
     }
 
     /// Name something to run in a package.
@@ -1686,22 +1746,7 @@ impl App {
             bail!("tell which file in {what} to run{programs}");
         };
 
-        let path = confine(RelativePath::new(""), text)
-            .filter(|path| !path.as_str().is_empty())
-            .with_context(|| {
-                format!("{text} has to be the path of a file inside of {what}, relative to it")
-            })?;
-
-        let file = {
-            let dir = self.dirs.package(&package.name, &package.version);
-            let (fs, path) = (self.fs.clone(), path.clone());
-            run_blocking(move || File::on_disk(&*fs, &dir, &path)).await?
-        };
-
-        let Some(file) = file else {
-            let programs = self.programs(&package, &policy).await?;
-            bail!("there is no file at {path} in {what}{programs}");
-        };
+        let (path, file) = self.runnable(&package, &policy, text).await?;
 
         let name = match options.name {
             Some(name) => name,
@@ -1711,114 +1756,300 @@ impl App {
                 .with_context(|| format!("use --as to tell what to run {path} by"))?,
         };
 
-        if identify::clean(&name).as_ref() != Some(&name) {
-            bail!("{name} can't be the name of a program, use --as with another one");
-        }
+        check_name(&name)?;
 
-        let before = entrypoints
-            .explicit
-            .iter()
-            .position(|entry| entry.name == name)
-            .map(|i| entrypoints.explicit.remove(i));
+        let project = &package.name;
+        let planned = self.db.links(package.id).await?;
+        let mut choices = options.choices;
 
-        if let Some(entry) = &before
-            && entry.path != path
-        {
+        if let Some((existing, before)) = entrypoints.get(&name, &planned) {
+            let mut after = before.clone();
+            after.apply(choices);
+
+            if existing == Some(&path) && after == *before {
+                task.done(format!("{name} already is an entrypoint of {project}"));
+                return Ok(());
+            }
+
+            let runs = existing
+                .map(|path| format!(" which runs {path}"))
+                .unwrap_or_default();
+
             bail!(
-                "{name} already is an entrypoint of {project} which runs {}, use `stuva entry remove {project} {name}` to remove it first",
-                entry.path,
-                project = package.name
+                "{name} already is an entrypoint of {project}{runs}, use `stuva entry edit {project} {name}` to change it"
             );
         }
 
-        // Adding it again is how to change the rest of it.
-        let chosen = options
-            .kind
-            .or(before.as_ref().and_then(|entry| entry.kind));
-
-        let kind = match chosen {
+        let kind = match choices.kind {
             Some(kind) => kind,
             None => file.kind(&self.host, policy.platform).map_err(|reason| {
                 anyhow!("{path} {reason}, use --kind to tell how to run it anyway")
             })?,
         };
 
-        let mut desktop = options
-            .desktop
-            .or(before.as_ref().and_then(|entry| entry.desktop));
-        let in_menu = kind == entry::Kind::Wine && file.graphical;
-
-        if in_menu && desktop.or(policy.desktop).is_none() {
+        if kind == entry::Kind::Wine
+            && file.graphical
+            && choices.desktop.or(policy.desktop).is_none()
+        {
             let question = format!("Add {name} to the menu of applications?");
-            desktop = self.ask(question, &task).await?;
+            choices.desktop = self.ask(question, &task).await?;
 
-            if desktop.is_none() {
+            if choices.desktop.is_none() {
                 tracing::info!("use --desktop to add {name} to the menu of applications");
             }
-        } else if !in_menu && options.desktop == Some(true) {
-            tracing::warn!(
-                "{name} is not in the menu of applications, since only graphical programs for Windows can be added to it"
-            );
         }
 
         task.phase("Adding");
 
-        if kind == entry::Kind::Script && !file.executable {
-            tracing::warn!(
-                "{path} is not marked as something that can be run, so it fails until it is"
-            );
-        }
-
         let entry = Entrypoint {
             name: name.clone(),
-            path: path.clone(),
-            kind: chosen,
-            desktop,
+            path,
+            choices,
         };
 
-        if before.as_ref() == Some(&entry) {
-            task.done(format!(
-                "{name} already is an entrypoint of {}",
-                package.name
-            ));
-            return Ok(());
-        }
-
-        let instead =
-            before.is_none()
-                && self.db.exposed(package.id).await?.iter().any(|placed| {
-                    placed.link.area == Area::Bin && placed.link.dest == name.as_str()
-                });
+        let instead = self
+            .db
+            .exposed(package.id)
+            .await?
+            .iter()
+            .any(|placed| placed.link.area == Area::Bin && placed.link.dest == name.as_str());
 
         entrypoints.explicit.push(entry.clone());
 
         let changes = Changes {
-            add: Some(entry),
+            add: Some(entry.clone()),
             ..Changes::default()
         };
 
-        let links = self
-            .change_entrypoints(&package, entrypoints, changes, options.force)
+        let exposure = self.exposure(&package, entrypoints).await?;
+        self.change_entrypoints(&package, &exposure, changes, options.force)
             .await?;
 
-        let menu = links
-            .iter()
-            .any(|link| link.kind == LinkKind::Launcher && link.program() == Some(name.as_str()));
+        let state = self
+            .state(&package, &policy, &exposure, &name, &entry.choices)
+            .await?;
 
-        task.done(format!(
-            "{} {name} {} {what}, which {} {path}{}{}",
-            if before.is_some() { "Changed" } else { "Added" },
-            if before.is_some() { "in" } else { "to" },
-            report::how(kind.link(package.wine_prefix)),
-            if menu { " and is in the menu" } else { "" },
-            if instead {
-                ", instead of the automatic one"
-            } else {
-                ""
-            }
-        ));
+        let instead = if instead {
+            ", instead of the automatic one"
+        } else {
+            ""
+        };
 
+        task.done(format!("Added {name} to {what}, {state}{instead}"));
         Ok(())
+    }
+
+    /// Change something that a package is run by.
+    pub async fn edit_entrypoint(
+        &self,
+        spec: &str,
+        name: &str,
+        options: EditOptions,
+    ) -> Result<()> {
+        let _guard = self.commit.lock().await;
+
+        let package = self.in_use(spec).await?;
+        let project = &package.name;
+        let what = format!("{project} {}", package.version);
+        let task = self.ui.task("Changing", format!("{name} in {project}"));
+
+        let policy = self.db.policy(project).await?;
+        let planned = self.db.links(package.id).await?;
+        let before = self.db.entrypoints(project).await?;
+        let mut after = before.clone();
+
+        let path = match &options.path {
+            Some(text) => Some(self.runnable(&package, &policy, text).await?.0),
+            None => None,
+        };
+
+        let mut changes = Changes::default();
+
+        let (target, choices) =
+            if let Some(i) = before.explicit.iter().position(|entry| entry.name == name) {
+                let mut entry = after.explicit.remove(i);
+
+                if options.reset {
+                    entry.choices = Choices::default();
+                }
+
+                entry.name = options.name.unwrap_or(entry.name);
+                entry.path = path.unwrap_or(entry.path);
+                entry.choices.apply(options.choices);
+
+                changes.forget.push(name.to_owned());
+                changes.add = Some(entry.clone());
+                after.explicit.insert(i, entry.clone());
+                (entry.name, entry.choices)
+            } else {
+                let mut entry = match before.modified.iter().find(|entry| entry.name() == name) {
+                    Some(entry) => entry.clone(),
+                    None if is_automatic(&before, &policy, &planned, name)
+                        || (options.reset && before.removed.contains(name)) =>
+                    {
+                        Modified::new(name)
+                    }
+                    None => return Err(self.not_an_entrypoint(&package, name).await?),
+                };
+
+                if options.reset {
+                    entry = Modified::new(&entry.automatic);
+                }
+
+                let link = planned
+                    .iter()
+                    .find(|link| link.area == Area::Bin && link.dest == entry.automatic.as_str());
+
+                // What is the same as it would be on its own is not a change.
+                if let Some(name) = options.name {
+                    entry.name = (name != entry.automatic).then_some(name);
+                }
+
+                if let Some(path) = path {
+                    entry.path = link.is_none_or(|link| link.source != path).then_some(path);
+                }
+
+                entry.choices.apply(options.choices);
+
+                after.modified.retain(|e| e.automatic != entry.automatic);
+                after.removed.remove(&entry.automatic);
+                changes.reset.push(entry.automatic.clone());
+
+                if !entry.is_unchanged() {
+                    after.modified.push(entry.clone());
+                    after.modified.sort_by(|a, b| a.automatic.cmp(&b.automatic));
+                    changes.modify = Some(entry.clone());
+                }
+
+                (entry.name().to_owned(), entry.choices)
+            };
+
+        if after == before {
+            task.done(format!("{name} in {what} already is like that"));
+            return Ok(());
+        }
+
+        if target != name {
+            check_name(&target)?;
+
+            if before.get(&target, &planned).is_some()
+                || is_automatic(&before, &policy, &planned, &target)
+            {
+                bail!(
+                    "{target} already is an entrypoint of {project}, use --as with another name or change that one first"
+                );
+            }
+        }
+
+        let exposure = self.exposure(&package, after).await?;
+
+        if let Some(missing) = exposure.missing.iter().find(|m| m.name == target) {
+            let hint = match choices.kind {
+                Some(..) => "use --path to tell what to run instead",
+                None => "use --path to tell what to run instead, or --kind how to run it anyway",
+            };
+
+            bail!("{target} can't be run, since {}; {hint}", missing.reason);
+        }
+
+        self.change_entrypoints(&package, &exposure, changes, options.force)
+            .await?;
+
+        let state = self
+            .state(&package, &policy, &exposure, &target, &choices)
+            .await?;
+
+        let renamed = if target == name {
+            String::new()
+        } else {
+            format!(" to {target}")
+        };
+
+        // What an explicit one was used instead of.
+        let again = exposure
+            .program(name)
+            .filter(|_| target != name)
+            .map(|link| {
+                format!(
+                    ", so the automatic {name} which {} {} is used again",
+                    report::how(link.kind),
+                    link.source
+                )
+            })
+            .unwrap_or_default();
+
+        let verb = if options.reset { "Reset" } else { "Changed" };
+        task.done(format!("{verb} {name}{renamed} in {what}, {state}{again}"));
+        Ok(())
+    }
+
+    /// Describe how something is run after changing it, and warn about what
+    /// might not be as expected.
+    async fn state(
+        &self,
+        package: &Package,
+        policy: &Policy,
+        exposure: &Exposure,
+        name: &str,
+        choices: &Choices,
+    ) -> Result<String> {
+        let Some(link) = exposure.program(name) else {
+            return Ok(String::from(if policy.stow {
+                "which is not exposed while it is only stowed"
+            } else {
+                "which this version does not have"
+            }));
+        };
+
+        if entry::Kind::of(link.kind) == Some(entry::Kind::Script)
+            && let Ok(Some(file)) = self.file(package, &link.source).await
+            && !file.executable
+        {
+            tracing::warn!(
+                "{} is not marked as something that can be run, so it fails until it is",
+                link.source
+            );
+        }
+
+        let menu = match (exposure.menu.contains(name), &choices.title) {
+            (true, Some(title)) => format!(" and is in the menu as {title}"),
+            (true, None) => String::from(" and is in the menu"),
+            (false, Some(..)) => {
+                tracing::info!(
+                    "{name} is not in the menu of applications, which is where its title is used; add it with --desktop"
+                );
+                String::new()
+            }
+            (false, None) => String::new(),
+        };
+
+        Ok(format!(
+            "which {} {}{menu}",
+            report::how(link.kind),
+            link.source
+        ))
+    }
+
+    /// Explain that there is nothing by a name to change.
+    async fn not_an_entrypoint(&self, package: &Package, name: &str) -> Result<anyhow::Error> {
+        let exposed = self
+            .db
+            .exposed(package.id)
+            .await?
+            .into_iter()
+            .filter(|placed| placed.link.area == Area::Bin)
+            .map(|placed| placed.link.dest.into_string())
+            .collect::<Vec<_>>();
+
+        let available = match exposed.as_slice() {
+            [] => String::from("does not have any"),
+            exposed => format!("only has {}", exposed.join(", ")),
+        };
+
+        Ok(anyhow!(
+            "{name} is not an entrypoint of {}, which {available}",
+            package.name
+        ))
     }
 
     /// List what looks like programs in a package, to choose from.
@@ -1867,47 +2098,36 @@ impl App {
         let project = &package.name;
         let task = self.ui.task("Removing", format!("{name} from {project}"));
 
+        let policy = self.db.policy(project).await?;
+        let planned = self.db.links(package.id).await?;
         let mut entrypoints = self.db.entrypoints(project).await?;
-        let before = entrypoints.explicit.len();
-        entrypoints.explicit.retain(|entry| entry.name != name);
-
         let mut changes = Changes::default();
 
-        if entrypoints.explicit.len() != before {
+        if entrypoints.origin(name) == Origin::Explicit {
+            entrypoints.explicit.retain(|entry| entry.name != name);
             changes.forget.push(name.to_owned());
         } else {
-            let exposed = self
-                .db
-                .exposed(package.id)
-                .await?
-                .into_iter()
-                .filter(|placed| placed.link.area == Area::Bin)
-                .map(|placed| placed.link.dest.into_string())
-                .collect::<Vec<_>>();
+            let modified = entrypoints.modified.iter().find(|e| e.name() == name);
 
-            if !exposed.iter().any(|exposed| exposed == name) {
-                let available = match exposed.as_slice() {
-                    [] => String::from("does not have any"),
-                    exposed => format!("only has {}", exposed.join(", ")),
-                };
+            let automatic = match modified {
+                Some(entry) => entry.automatic.clone(),
+                None if is_automatic(&entrypoints, &policy, &planned, name) => name.to_owned(),
+                None => return Err(self.not_an_entrypoint(&package, name).await?),
+            };
 
-                bail!("{name} is not an entrypoint of {project}, which {available}");
-            }
-
-            entrypoints.removed.insert(name.to_owned());
-            changes.remove = Some(name.to_owned());
+            entrypoints.modified.retain(|e| e.automatic != automatic);
+            entrypoints.removed.insert(automatic.clone());
+            changes.reset.push(automatic.clone());
+            changes.remove = Some(automatic);
         }
 
-        let links = self
-            .change_entrypoints(&package, entrypoints, changes, false)
+        let exposure = self.exposure(&package, entrypoints).await?;
+        self.change_entrypoints(&package, &exposure, changes, false)
             .await?;
 
         // What it was used instead of.
-        let automatic = links
-            .iter()
-            .find(|link| link.area == Area::Bin && link.dest == name);
-
-        let instead = automatic
+        let instead = exposure
+            .program(name)
             .map(|link| {
                 format!(
                     ", so the automatic one which {} {} is used again",
@@ -1936,38 +2156,50 @@ impl App {
         let mut out = Vec::new();
 
         for project in names {
-            let mut explicit = self.db.entrypoints(project).await?.explicit;
-            let mut listed = Vec::new();
+            let entrypoints = self.db.entrypoints(project).await?;
+            let mut planned = Vec::new();
+            let mut listed = Vec::<Listed>::new();
 
             if let Some(package) = packages.iter().find(|p| p.name == project && p.active) {
+                planned = self.db.links(package.id).await?;
+
                 for Placed { link, .. } in self.db.exposed(package.id).await? {
                     if link.area != Area::Bin {
                         continue;
                     }
 
-                    let named = explicit
-                        .iter()
-                        .position(|entry| link.dest == entry.name.as_str())
-                        .map(|i| explicit.remove(i));
-
                     listed.push(Listed {
                         package: project.to_owned(),
+                        origin: entrypoints.origin(link.dest.as_str()),
                         name: link.dest.into_string(),
-                        path: link.source.into_string(),
+                        path: Some(link.source.into_string()),
                         kind: entry::Kind::of(link.kind),
-                        explicit: named.is_some(),
                     });
                 }
             }
 
+            let decided = entrypoints
+                .explicit
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .chain(entrypoints.modified.iter().map(Modified::name));
+
             // Those which are not exposed at the moment.
-            listed.extend(explicit.into_iter().map(|entry| Listed {
-                package: project.to_owned(),
-                name: entry.name,
-                path: entry.path.into_string(),
-                kind: entry.kind,
-                explicit: true,
-            }));
+            for name in decided {
+                if listed.iter().any(|listed| listed.name == name) {
+                    continue;
+                }
+
+                if let Some((path, choices)) = entrypoints.get(name, &planned) {
+                    listed.push(Listed {
+                        package: project.to_owned(),
+                        name: name.to_owned(),
+                        path: path.map(|path| path.to_string()),
+                        kind: choices.kind,
+                        origin: entrypoints.origin(name),
+                    });
+                }
+            }
 
             listed.sort_by(|a, b| a.name.cmp(&b.name));
             out.extend(listed);
@@ -2309,8 +2541,8 @@ impl App {
         }
     }
 
-    /// Install updates. Explicit entrypoints are only allowed to disappear if
-    /// they are in `allow_missing`.
+    /// Install updates. What the user has decided on is only allowed to disappear
+    /// if it is in `allow_missing`.
     pub async fn update(
         self: &Arc<Self>,
         updates: Vec<Update>,
@@ -2418,18 +2650,34 @@ fn mismatch(recipe: &Recipe, what: &str, fit: &Fit) -> anyhow::Error {
     )
 }
 
-/// Make sure that the user has agreed to every explicit entrypoint that would
-/// disappear. Returns the names of those.
-fn agreed(
-    name: &str,
-    version: &str,
-    missing: &[Missing],
-    allowed: &[String],
-) -> Result<Vec<String>> {
+/// Make sure that something can be run by a name.
+fn check_name(name: &str) -> Result<()> {
+    if identify::clean(name).as_deref() != Some(name) {
+        bail!("{name} can't be the name of a program, use --as with another one");
+    }
+
+    Ok(())
+}
+
+/// Whether a name is that of something which a version exposes on its own, and
+/// that the user has not decided anything about.
+fn is_automatic(entrypoints: &Entrypoints, policy: &Policy, planned: &[Link], name: &str) -> bool {
+    !policy.stow
+        && entrypoints.origin(name) == Origin::Automatic
+        && !entrypoints.removed.contains(name)
+        && !entrypoints.modified.iter().any(|e| e.automatic == name)
+        && planned
+            .iter()
+            .any(|link| link.area == Area::Bin && link.dest == name)
+}
+
+/// Make sure that the user has agreed to losing everything they have decided
+/// on that is missing. Returns what to forget about because of it.
+fn agreed(name: &str, version: &str, missing: &[Missing], allowed: &[String]) -> Result<Changes> {
     if !missing.iter().all(|m| allowed.contains(&m.name)) {
         let list = missing
             .iter()
-            .map(|Missing { name, reason }| format!("\n  {name}: {reason}"))
+            .map(|Missing { name, reason, .. }| format!("\n  {name}: {reason}"))
             .collect::<String>();
 
         let options = missing
@@ -2442,13 +2690,35 @@ fn agreed(
         );
     }
 
-    Ok(missing.iter().map(|missing| missing.name.clone()).collect())
+    let mut changes = Changes::default();
+
+    for Missing {
+        name, automatic, ..
+    } in missing
+    {
+        match automatic {
+            Some(automatic) => changes.reset.push(automatic.clone()),
+            None => changes.forget.push(name.clone()),
+        }
+    }
+
+    Ok(changes)
 }
 
-/// Tell about explicit entrypoints that are gone.
+/// Tell about what was decided on that is gone.
 fn forgotten(project: &str, missing: &[Missing]) {
-    for Missing { name, reason } in missing {
-        tracing::info!("{project}: the entrypoint {name} is gone, since {reason}");
+    for Missing {
+        name,
+        automatic,
+        reason,
+    } in missing
+    {
+        match automatic {
+            Some(..) => {
+                tracing::info!("{project}: the changes to {name} are gone, since {reason}");
+            }
+            None => tracing::info!("{project}: the entrypoint {name} is gone, since {reason}"),
+        }
     }
 }
 

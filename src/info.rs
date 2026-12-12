@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use crate::app::App;
 use crate::db::{Package, Placed};
-use crate::entry::Entrypoints;
+use crate::entry::{Entrypoints, Origin};
 use crate::report::how;
 use crate::strategy::{Area, LinkKind};
 use crate::ui::sanitize;
@@ -177,19 +177,17 @@ fn version(
     writeln!(out, "    exposes")?;
 
     for Placed { link, path, .. } in exposed {
-        let explicit = link.area == Area::Bin
-            && entrypoints
-                .explicit
-                .iter()
-                .any(|entry| link.dest == entry.name.as_str());
+        let origin = match entrypoints.origin(link.dest.as_str()) {
+            origin if link.area != Area::Bin || origin == Origin::Automatic => String::new(),
+            origin => format!(" ({})", origin.as_str()),
+        };
 
         writeln!(
             out,
-            "      {} {} {}{}",
+            "      {} {} {}{origin}",
             sanitize(path),
             how(link.kind),
-            sanitize(link.source.as_str()),
-            if explicit { " (explicit)" } else { "" }
+            sanitize(link.source.as_str())
         )?;
     }
 

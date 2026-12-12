@@ -11,7 +11,7 @@ const KIT: &[&str] = &["tools/run", "tools/go.sh", "extra/app.exe"];
 impl Env {
     /// Release a version of something which has the given files, out of those
     /// that it can have.
-    fn kit(&self, version: &str, files: &[&str]) {
+    pub(crate) fn kit(&self, version: &str, files: &[&str]) {
         let (_, image) = icon(1);
         let app = windows_program(true, Some("App"), &[(32, &image)]);
 
@@ -46,11 +46,11 @@ impl Env {
         }
     }
 
-    async fn entries(&self) -> String {
+    pub(crate) async fn entries(&self) -> String {
         self.ok(&["entry", "list"]).await.stdout
     }
 
-    async fn verifies(&self) {
+    pub(crate) async fn verifies(&self) {
         let output = self.ok(&["verify"]).await;
         assert!(!output.stdout.contains("changed"), "{output:#?}");
     }
@@ -186,14 +186,18 @@ async fn kinds_are_worked_out() {
     assert!(!env.run(&["verify"]).await.ok);
     env.put(&desktop, before);
 
-    // Adding it again changes the rest of it.
-    let output = env
-        .ok(&["entry", "add", "kit", "extra/app.exe", "--no-desktop"])
+    // Adding it again does nothing, and is not how to change it.
+    for args in [&["--desktop"][..], &[]] {
+        let output = env
+            .ok(&[&["entry", "add", "kit", "extra/app.exe"], args].concat())
+            .await;
+        assert!(output.stderr.contains("already is"), "{output:#?}");
+    }
+
+    let args = ["entry", "add", "kit", "extra/app.exe", "--no-desktop"];
+    env.fails(&args, "use `stuva entry edit kit app` to change it")
         .await;
-    assert!(output.stderr.contains("Changed app in"), "{output:#?}");
-    assert!(!env.exists(&desktop));
-    let output = env.ok(&["entry", "add", "kit", "extra/app.exe"]).await;
-    assert!(output.stderr.contains("already is"), "{output:#?}");
+    assert!(env.exists(&desktop));
 
     env.ok(&["entry", "remove", "kit", "app"]).await;
     assert_eq!(env.commands(), ["go", "run"]);
@@ -486,7 +490,7 @@ async fn what_changes_into_something_else() {
     release("3.0", Item::File("x/run", b"text"));
     env.fails(&["update"], "run: x/run is not a program").await;
 
-    env.ok(&["entry", "add", "kit", "x/run", "--kind", "link"])
+    env.ok(&["entry", "edit", "kit", "run", "--kind", "link"])
         .await;
     env.ok(&["update"]).await;
     assert_eq!(env.read(env.path("bin/run")), b"text");

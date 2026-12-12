@@ -64,17 +64,65 @@ How it is run is worked out from what is in the file:
 Something that does not look like it can be run is refused. If you know better,
 use `--kind` to tell how to run it, which is also remembered.
 
-Graphical programs for Windows can be added to [the menu of
-applications](windows.md#the-menu-of-applications). `--desktop` and
-`--no-desktop` decide that up front. Otherwise it is up to what you decided for
-the package, and you are asked if you have not.
+Use `--desktop` to add it to the menu of applications, and `--title` to choose
+what it is called there. Graphical programs for Windows are added if that is what
+you [decided for the package](windows.md#the-menu-of-applications), and you are
+asked if you have not decided. `--no-desktop` leaves it out.
 
-To change any of these options, add the same thing again with other ones.
+Adding something again does nothing. To change it,
+[edit it](#changing-how-something-is-run).
 
 This works for every package, and not only for those that are just stowed. An
 entrypoint that you name goes before an automatic one with the same name. One
 that belongs to another package is never replaced, and other files that are in
 the way only are with `--force`.
+
+## Changing how something is run
+
+`stuva entry edit` takes the same options as `stuva entry add`, along with
+`--path` for what to run. Only what you name is changed:
+
+```text
+> stuva entry edit workbench viewer --title "Workbench Viewer"
+✓ Changed viewer in workbench 1.0, which uses Wine to run windows/viewer.exe and is in the menu as Workbench Viewer
+
+> stuva entry edit workbench workbench-export --as wb-export
+✓ Changed workbench-export to wb-export in workbench 1.0, which runs scripts/export.sh
+```
+
+Scripts, desktop entries and icons are made again right away, while what was
+unpacked is left as it is.
+
+This also works for what stuva came up with on its own:
+
+```text
+> stuva entry edit nvim nvim --as vi --title "Text editor"
+✓ Changed nvim to vi in nvim 0.13.0, which links to bin/nvim and is in the menu as Text editor
+
+> stuva entry list nvim
+nvim  vi  link  modified  bin/nvim
+```
+
+It is then listed as modified. Only what you changed is remembered, and the rest
+still is what each version comes with. If the program is somewhere else in the
+next version, `vi` runs it from there, unless you have changed the path as well.
+
+* **Names** have to be free. One that is used by something else in the package,
+  or by another package, is refused. The name that it had before can be used for
+  something else. Manual pages and completions keep the names that they have.
+* **The menu** can have any program in it with `--desktop`, as long as it has a
+  window of its own, since it is not started in a terminal. If the package has a
+  desktop entry for the program, a copy of that one is changed. What you choose
+  here goes before `--desktop` and `--no-desktop` for the whole package.
+
+`--reset` goes back to how it was. For something that you have named yourself,
+that is its name and path with none of the other options. Anything that you
+change at the same time is kept:
+
+```text
+> stuva entry edit nvim vi --reset
+✓ Reset vi to nvim in nvim 0.13.0, which links to bin/nvim
+```
 
 ## Listing and removing
 
@@ -92,7 +140,8 @@ workbench  workbench-export  script  explicit  scripts/export.sh
 ```
 
 Automatic ones can be removed too, and stay that way when the package is
-updated. To get one back, add it. If you remove one that you named, and there is
+updated. To get one back, use `stuva entry edit --reset` with the name it had on
+its own. If you remove one that you named, and there is
 an automatic one with the same name, that one is used again.
 
 All of it is forgotten once you remove the last version of the package.
@@ -129,7 +178,20 @@ then forgotten, so if what they ran has moved you have to add them again:
 `stuva use` and `stuva install` do the same when they switch to a version that
 lacks something, including when that is an older one.
 
-Automatic entrypoints come and go with what is in each version.
+Automatic entrypoints come and go with what is in each version. Those that you
+have modified are treated like your own, since your changes would be lost:
+
+```text
+> stuva use photo@1.1
+error: these entrypoints would disappear with photo 1.1:
+  photo-batch: there is no automatic photo-batch in this version
+use --allow-missing photo-batch to go on without them, and add them again if they are somewhere else
+```
+
+If it is what you changed the path to that is gone, `--allow-missing` goes back
+to what stuva comes up with. While a package is [just
+stowed](#just-stowing-it), changes to automatic ones are kept for when they are
+exposed again.
 
 ## Next
 

@@ -3,9 +3,10 @@
 //!
 //! Entrypoints that a recipe or a strategy comes up with are automatic, and
 //! those that the user has named are explicit. Both belong to a project rather
-//! than to a version of it.
+//! than to a version of it. What the user changes about an automatic one is kept
+//! apart from it, so that the rest of it still is what each version comes with.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 
@@ -14,7 +15,8 @@ use clap::ValueEnum;
 use relative_path::{RelativePath, RelativePathBuf};
 
 use crate::db::Policy;
-use crate::format::{Format, HEAD, is_graphical};
+use crate::expose::desktop_commands;
+use crate::format::{Format, head_size, is_graphical};
 use crate::fs::{self, Filesystem, optional};
 use crate::platform::{Host, Os, Platform};
 use crate::strategy::{Area, Link, LinkKind, Plan};
@@ -69,31 +71,103 @@ impl Kind {
     }
 }
 
+/// What the user has chosen about something that is run. The rest of it is
+/// worked out.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Choices {
+    /// How to run it.
+    pub kind: Option<Kind>,
+    /// Whether it is in the menu of applications.
+    pub desktop: Option<bool>,
+    /// What it is called there.
+    pub title: Option<String>,
+}
+
+impl Choices {
+    /// Replace those which are chosen in `other`.
+    pub fn apply(&mut self, other: Self) {
+        self.kind = other.kind.or(self.kind);
+        self.desktop = other.desktop.or(self.desktop);
+        self.title = other.title.or(self.title.take());
+    }
+}
+
 /// Something that the user has named.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entrypoint {
     pub name: String,
     /// What it runs, relative to the root of the package.
     pub path: RelativePathBuf,
-    /// How to run it, unless that is worked out from what it is.
-    pub kind: Option<Kind>,
-    /// Whether to add it to the menu of applications, unless that is up to
-    /// what has been decided about the project.
-    pub desktop: Option<bool>,
+    pub choices: Choices,
 }
 
-/// What the user has decided about the entrypoints of a project.
+/// What the user has changed about an automatic entrypoint.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Modified {
+    /// What it is called by the recipe or strategy that comes up with it.
+    pub automatic: String,
+    /// What to call it instead.
+    pub name: Option<String>,
+    /// What it runs instead.
+    pub path: Option<RelativePathBuf>,
+    pub choices: Choices,
+}
+
+impl Modified {
+    pub fn new(automatic: &str) -> Self {
+        Self {
+            automatic: automatic.to_owned(),
+            ..Self::default()
+        }
+    }
+
+    /// What it is run by.
+    pub fn name(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.automatic)
+    }
+
+    /// Whether nothing about it is different from the automatic one.
+    pub fn is_unchanged(&self) -> bool {
+        *self == Self::new(&self.automatic)
+    }
+}
+
+/// Who came up with an entrypoint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Explicit,
+    Automatic,
+    /// It is automatic, but the user has changed something about it.
+    Modified,
+}
+
+impl Origin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Explicit => "explicit",
+            Self::Automatic => "automatic",
+            Self::Modified => "modified",
+        }
+    }
+}
+
+/// What the user has decided about the entrypoints of a project. No two of them
+/// are run by the same name.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Entrypoints {
     pub explicit: Vec<Entrypoint>,
+    pub modified: Vec<Modified>,
     /// The names of automatic ones which are not to be exposed.
     pub removed: BTreeSet<String>,
 }
 
-/// An explicit entrypoint which can't be exposed, and why.
+/// Something that the user has decided on which can't be exposed, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Missing {
     pub name: String,
+    /// What it is called on its own, if it is an automatic one which was
+    /// modified.
+    pub automatic: Option<String>,
     pub reason: String,
 }
 
@@ -112,7 +186,63 @@ pub struct Target<'a> {
 #[derive(Debug, Default)]
 pub struct Exposure {
     pub links: Vec<Link>,
+    pub names: Names,
     pub missing: Vec<Missing>,
+    /// Those of what the user has decided on which are in the menu of
+    /// applications.
+    pub menu: BTreeSet<String>,
+}
+
+impl Exposure {
+    /// Whether something already is in the place of `link`.
+    fn has(&self, link: &Link) -> bool {
+        self.links
+            .iter()
+            .any(|l| l.area == link.area && l.dest == link.dest)
+    }
+
+    /// The program which is run by `name`.
+    pub fn program(&self, name: &str) -> Option<&Link> {
+        program(&self.links, name)
+    }
+}
+
+fn program<'a>(links: &'a [Link], name: &str) -> Option<&'a Link> {
+    links
+        .iter()
+        .find(|link| link.area == Area::Bin && link.dest == name)
+}
+
+/// What programs are called because of the user, which is needed to generate
+/// desktop entries for them.
+#[derive(Debug, Default, Clone)]
+pub struct Names {
+    /// What is exposed instead of the commands in the desktop entries of an
+    /// archive.
+    commands: BTreeMap<String, String>,
+    /// Titles in the menu, by what is exposed.
+    titles: BTreeMap<String, String>,
+}
+
+impl Names {
+    /// What the program that a desktop entry in the archive runs is exposed as.
+    pub fn exposed<'a>(&'a self, command: &'a str) -> &'a str {
+        self.commands.get(command).map_or(command, String::as_str)
+    }
+
+    /// The title that the user has chosen for what is exposed as `name`.
+    pub fn title(&self, name: &str) -> Option<&str> {
+        self.titles.get(name).map(String::as_str)
+    }
+}
+
+/// A program that the user has decided something about.
+struct Program {
+    link: Link,
+    /// Whether it is in the menu, if that has been chosen.
+    desktop: Option<bool>,
+    /// Whether it gets a generated desktop entry otherwise.
+    launch: bool,
 }
 
 /// A file in a package, as far as it matters for running it.
@@ -122,6 +252,8 @@ pub struct File {
     pub executable: bool,
     /// Whether it is a program for Windows which has a window.
     pub graphical: bool,
+    /// What it runs if it is a desktop entry, starting with what it is for.
+    pub runs: Vec<String>,
 }
 
 /// Looks up files by their path in a package, following links.
@@ -136,6 +268,7 @@ impl File {
             format: format.clone(),
             executable: node.executable,
             graphical: node.graphical,
+            runs: node.runs.clone(),
         })
     }
 
@@ -164,18 +297,18 @@ impl File {
             return Ok(None);
         }
 
+        let name = real.file_name().unwrap_or_default().to_string_lossy();
         let mut head = Vec::new();
 
         fs.open(&real)
-            .and_then(|file| file.take(HEAD as u64).read_to_end(&mut head))
+            .and_then(|file| file.take(head_size(&name)).read_to_end(&mut head))
             .with_context(context)?;
-
-        let name = real.file_name().unwrap_or_default().to_string_lossy();
 
         Ok(Some(Self {
             format: Format::detect(&name, &head),
             executable: metadata.executable,
             graphical: is_graphical(&head),
+            runs: desktop_commands(&name, &head),
         }))
     }
 
@@ -205,83 +338,331 @@ impl File {
     }
 }
 
-impl Entrypoint {
-    /// What is exposed for it, or else why nothing can be.
-    fn links(&self, file: Option<File>, target: &Target<'_>) -> Result<Vec<Link>, String> {
-        let path = &self.path;
+impl Target<'_> {
+    /// Determine how to run what is at `path` by `name`, or else why that can't
+    /// be done.
+    fn program(
+        &self,
+        name: &str,
+        path: &RelativePath,
+        choices: &Choices,
+        file: Option<File>,
+    ) -> Result<Program, String> {
         let file = file.ok_or_else(|| format!("there is no file at {path}"))?;
 
-        let kind = match self.kind {
+        let kind = match choices.kind {
             Some(kind) => kind,
             None => file
-                .kind(target.host, target.policy.platform)
+                .kind(self.host, self.policy.platform)
                 .map_err(|reason| format!("{path} {reason}"))?,
         };
 
-        let program = Link {
-            area: Area::Bin,
-            dest: RelativePathBuf::from(self.name.as_str()),
-            source: path.clone(),
-            kind: kind.link(target.wine_prefix),
+        Ok(Program {
+            link: Link {
+                area: Area::Bin,
+                dest: RelativePathBuf::from(name),
+                source: path.to_owned(),
+                kind: kind.link(self.wine_prefix),
+            },
+            desktop: choices.desktop,
+            launch: kind == Kind::Wine && file.graphical && self.policy.desktop == Some(true),
+        })
+    }
+
+    /// The same for an automatic entrypoint, of which everything that has not
+    /// been changed is what was planned.
+    fn modified(&self, modified: &Modified, look: Look<'_>) -> Result<Result<Program, String>> {
+        let Modified {
+            automatic, choices, ..
+        } = modified;
+
+        let Some(planned) = program(self.planned, automatic) else {
+            return Ok(Err(format!(
+                "there is no automatic {automatic} in this version"
+            )));
         };
 
-        let mut plan = Plan::default();
-        plan.links.push(program.clone());
-
-        if kind == Kind::Wine
-            && file.graphical
-            && self.desktop.or(target.policy.desktop) == Some(true)
-        {
-            plan.launch(&program);
+        if let Some(path) = &modified.path {
+            return Ok(self.program(modified.name(), path, choices, look(path)?));
         }
 
-        Ok(plan.links)
+        let kind = match choices.kind {
+            Some(kind) => kind.link(self.wine_prefix),
+            None => planned.kind,
+        };
+
+        let launch = kind == LinkKind::Wine
+            && self.planned.iter().any(|link| {
+                link.kind == LinkKind::Launcher && link.program() == Some(automatic.as_str())
+            });
+
+        Ok(Ok(Program {
+            link: Link {
+                dest: RelativePathBuf::from(modified.name()),
+                kind,
+                ..planned.clone()
+            },
+            desktop: choices.desktop,
+            launch,
+        }))
     }
 }
 
 impl Entrypoints {
-    /// Whether something that was planned is not exposed because of what the
-    /// user has decided about the program that it is, or is for.
-    pub fn overrides(&self, link: &Link) -> bool {
+    /// Who came up with what is run by `name`.
+    pub fn origin(&self, name: &str) -> Origin {
+        if self.explicit.iter().any(|entry| entry.name == name) {
+            Origin::Explicit
+        } else if self.modified.iter().any(|entry| entry.name() == name) {
+            Origin::Modified
+        } else {
+            Origin::Automatic
+        }
+    }
+
+    /// Whether something that was planned is not exposed the way it was because
+    /// of what the user has decided about the program that it is, or is for.
+    fn overrides(&self, link: &Link) -> bool {
         link.program().is_some_and(|name| {
-            self.removed.contains(name) || self.explicit.iter().any(|entry| entry.name == name)
+            self.removed.contains(name)
+                || self.origin(name) != Origin::Automatic
+                || self.modified.iter().any(|entry| entry.automatic == name)
         })
     }
 
+    /// Whether what was decided about the project tells if an automatic
+    /// entrypoint is in the menu, rather than anything about the entrypoint.
+    pub fn follows_project(&self, link: &Link) -> bool {
+        let only_named = link.program().is_some_and(|name| {
+            self.modified.iter().any(|entry| {
+                entry.automatic == name
+                    && entry.path.is_none()
+                    && entry.choices.kind.is_none()
+                    && entry.choices.desktop.is_none()
+            })
+        });
+
+        only_named || !self.overrides(link)
+    }
+
+    /// What has been decided about what is run by `name`, with the path that it
+    /// runs unless that is up to a version which does not have it.
+    pub fn get<'a>(
+        &'a self,
+        name: &str,
+        planned: &'a [Link],
+    ) -> Option<(Option<&'a RelativePath>, &'a Choices)> {
+        if let Some(entry) = self.explicit.iter().find(|entry| entry.name == name) {
+            return Some((Some(&entry.path), &entry.choices));
+        }
+
+        let entry = self.modified.iter().find(|entry| entry.name() == name)?;
+
+        let path = match &entry.path {
+            Some(path) => Some(path.as_relative_path()),
+            None => program(planned, &entry.automatic).map(|link| link.source.as_relative_path()),
+        };
+
+        Some((path, &entry.choices))
+    }
+
+    /// Determine what programs are called in desktop entries, out of those that
+    /// are exposed by `links`.
+    pub fn names(&self, planned: &[Link], links: &[Link]) -> Names {
+        let mut names = Names::default();
+
+        // Something else can have the same name while this is missing.
+        let in_place = |name: &str| {
+            let (path, choices) = self.get(name, planned)?;
+            (program(links, name)?.source == path?).then_some(choices)
+        };
+
+        let decided = self
+            .explicit
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .chain(self.modified.iter().map(Modified::name));
+
+        for name in decided {
+            if let Some(title) = in_place(name).and_then(|choices| choices.title.clone()) {
+                names.titles.insert(name.to_owned(), title);
+            }
+        }
+
+        for link in planned.iter().filter(|link| link.area == Area::Bin) {
+            let command = link.dest.as_str();
+
+            let renamed = self
+                .modified
+                .iter()
+                .find(|entry| entry.automatic == command)
+                .map(Modified::name)
+                .filter(|name| in_place(name).is_some());
+
+            // The same program by another name, which is of use if it is the
+            // only one that is to be in the menu.
+            let same = || {
+                self.explicit
+                    .iter()
+                    .filter(|_| program(links, command).is_none())
+                    .filter(|entry| {
+                        entry.path == link.source && entry.choices.desktop == Some(true)
+                    })
+                    .map(|entry| entry.name.as_str())
+                    .find(|name| in_place(name).is_some())
+            };
+
+            if let Some(name) = renamed.or_else(same) {
+                names.commands.insert(command.to_owned(), name.to_owned());
+            }
+        }
+
+        names
+    }
+
     /// Decide what a version exposes. What the user has named goes first,
-    /// then what they have removed or that it is only stowed, and then what
-    /// was planned by a recipe or else a strategy.
+    /// then what they have changed or removed or that it is only stowed, and
+    /// then what was planned by a recipe or else a strategy.
     pub fn expose(&self, target: &Target<'_>, look: Look<'_>) -> Result<Exposure> {
         let mut out = Exposure::default();
+        let mut programs = Vec::new();
         let mut decided = Self {
-            explicit: Vec::new(),
             removed: self.removed.clone(),
+            ..Self::default()
         };
 
         for entry in &self.explicit {
-            match entry.links(look(&entry.path)?, target) {
-                Ok(links) => {
-                    out.links.extend(links);
+            let Entrypoint {
+                name,
+                path,
+                choices,
+            } = entry;
+
+            match target.program(name, path, choices, look(path)?) {
+                Ok(program) => {
+                    programs.push(program);
                     decided.explicit.push(entry.clone());
                 }
                 Err(reason) => out.missing.push(Missing {
-                    name: entry.name.clone(),
+                    name: name.clone(),
+                    automatic: None,
                     reason,
                 }),
             }
         }
 
-        if target.policy.stow {
-            return Ok(out);
+        // What has been changed about the others is left for when they are
+        // exposed again.
+        let stow = target.policy.stow;
+
+        for entry in self.modified.iter().filter(|_| !stow) {
+            match target.modified(entry, look)? {
+                Ok(program) => {
+                    programs.push(program);
+                    decided.modified.push(entry.clone());
+                }
+                Err(reason) => out.missing.push(Missing {
+                    name: entry.name().to_owned(),
+                    automatic: Some(entry.automatic.clone()),
+                    reason,
+                }),
+            }
         }
 
-        for link in target.planned {
-            let taken = out
-                .links
-                .iter()
-                .any(|l| l.area == link.area && l.dest == link.dest);
+        out.links
+            .extend(programs.iter().map(|program| program.link.clone()));
 
-            if !taken && !decided.overrides(link) {
+        let (bin, rest) = target
+            .planned
+            .iter()
+            .filter(|link| !decided.overrides(link))
+            .partition::<Vec<_>, _>(|link| link.area == Area::Bin);
+
+        if !stow {
+            out.links.extend(bin.into_iter().cloned());
+        }
+
+        out.names = self.names(target.planned, &out.links);
+
+        let mut bundled = Vec::new();
+        let mut unusable = Vec::new();
+        let mut others = Vec::new();
+
+        for link in rest {
+            if link.kind != LinkKind::Desktop || programs.is_empty() {
+                others.push(link);
+                continue;
+            }
+
+            let runs = look(&link.source)?
+                .map(|file| file.runs)
+                .unwrap_or_default();
+            let mut names = runs.iter().map(|command| out.names.exposed(command));
+
+            match names.clone().next() {
+                Some(name) if names.all(|name| out.program(name).is_some()) => {
+                    if programs.iter().any(|program| program.link.dest == name) {
+                        bundled.push((name.to_owned(), link));
+                    } else {
+                        others.push(link);
+                    }
+                }
+                _ => unusable.push(link),
+            }
+        }
+
+        let mut launchers = Vec::new();
+
+        for Program {
+            link,
+            desktop,
+            launch,
+        } in &programs
+        {
+            let name = link.dest.as_str();
+            let mut own = bundled
+                .iter()
+                .filter(|(program, _)| program == name)
+                .map(|(_, link)| *link)
+                .peekable();
+
+            let has_own = own.peek().is_some();
+
+            if !desktop.unwrap_or(*launch || (has_own && !stow)) {
+                continue;
+            }
+
+            if has_own {
+                out.links.extend(own.cloned());
+                out.menu.insert(name.to_owned());
+            } else {
+                launchers.push(link);
+            }
+        }
+
+        if !stow {
+            out.links.extend(others.into_iter().cloned());
+        }
+
+        for link in launchers {
+            let mut plan = Plan::default();
+            plan.launch(link);
+
+            if let Some(taken) = plan.links.iter().find(|link| out.has(link)) {
+                tracing::warn!(
+                    "{} is not in the menu of applications, since something else in the package uses {}",
+                    link.dest,
+                    taken.dest
+                );
+                continue;
+            }
+
+            out.links.extend(plan.links);
+            out.menu.insert(link.dest.to_string());
+        }
+
+        for link in unusable.into_iter().filter(|_| !stow) {
+            if !out.has(link) {
                 out.links.push(link.clone());
             }
         }
@@ -314,6 +695,7 @@ mod tests {
                 format,
                 executable,
                 graphical: false,
+                runs: vec![],
             };
 
             file.kind(&HOST, platform)

@@ -5,12 +5,12 @@ use std::sync::Arc;
 use anyhow::{Result, bail};
 use clap::{ArgAction, Args, Parser, Subcommand};
 
-use crate::app::{self, AddOptions, App, Options};
+use crate::app::{self, AddOptions, App, EditOptions, Options};
 use crate::blocking::run_blocking;
 use crate::config::Config;
 use crate::db::Package;
 use crate::dirs::Dirs;
-use crate::entry::Kind;
+use crate::entry::{Choices, Kind};
 use crate::identify;
 use crate::info;
 use crate::platform::Platform;
@@ -184,11 +184,36 @@ enum EntryCommand {
         /// What to run it by, instead of the name of the file.
         #[arg(long = "as", value_name = "NAME")]
         name: Option<String>,
-        /// How to run it, instead of what is determined from the file.
-        #[arg(long, value_enum)]
-        kind: Option<Kind>,
         #[command(flatten)]
-        menu: MenuArgs,
+        choices: ChoiceArgs,
+        /// Replace files which are in the way.
+        #[arg(short, long)]
+        force: bool,
+    },
+    /// Change something that a package is run by.
+    ///
+    /// For something which stuva came up with on its own, only what you change
+    /// is remembered. The rest of it still is what each version comes with.
+    Edit {
+        /// The name of the package.
+        package: String,
+        /// What it is run by.
+        name: String,
+        /// What to run it by from now on.
+        #[arg(long = "as", value_name = "NAME")]
+        new_name: Option<String>,
+        /// The file to run, relative to the directory of the package.
+        #[arg(long)]
+        path: Option<String>,
+        #[command(flatten)]
+        choices: ChoiceArgs,
+        /// Go back to how it was before any changes, apart from those which are
+        /// made at the same time.
+        ///
+        /// This also brings back something that stuva came up with on its own
+        /// after it has been removed.
+        #[arg(long)]
+        reset: bool,
         /// Replace files which are in the way.
         #[arg(short, long)]
         force: bool,
@@ -214,8 +239,8 @@ enum EntryCommand {
 
 #[derive(Args)]
 struct MissingArgs {
-    /// Go on without an entrypoint that you have added, if what it runs is no
-    /// longer there. It is forgotten. Can be repeated.
+    /// Go on without an entrypoint that you have added or changed, if what it
+    /// runs is no longer there. It is forgotten. Can be repeated.
     #[arg(long = "allow-missing", value_name = "NAME")]
     allow_missing: Vec<String>,
 }
@@ -234,6 +259,40 @@ struct MenuArgs {
 impl MenuArgs {
     fn desktop(&self) -> Option<bool> {
         (self.desktop || self.no_desktop).then_some(self.desktop)
+    }
+}
+
+/// What can be chosen about a single entrypoint.
+#[derive(Args)]
+struct ChoiceArgs {
+    /// How to run it, instead of what is determined from the file.
+    #[arg(long, value_enum)]
+    kind: Option<Kind>,
+    /// Add it to the menu of applications, whatever kind of program it is.
+    #[arg(long, conflicts_with = "no_desktop")]
+    desktop: bool,
+    /// Do not add it to the menu of applications.
+    #[arg(long)]
+    no_desktop: bool,
+    /// What to call it in the menu of applications.
+    #[arg(long, value_name = "TEXT", value_parser = title)]
+    title: Option<String>,
+}
+
+impl ChoiceArgs {
+    fn choices(self) -> Choices {
+        Choices {
+            kind: self.kind,
+            desktop: (self.desktop || self.no_desktop).then_some(self.desktop),
+            title: self.title,
+        }
+    }
+}
+
+fn title(text: &str) -> Result<String, &'static str> {
+    match text.trim() {
+        "" => Err("expected something to call it"),
+        text => Ok(text.to_owned()),
     }
 }
 
@@ -402,14 +461,12 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                 package,
                 path,
                 name,
-                kind,
-                menu,
+                choices,
                 force,
             } => {
                 let options = AddOptions {
                     name,
-                    kind,
-                    desktop: menu.desktop(),
+                    choices: choices.choices(),
                     force,
                 };
 
@@ -419,23 +476,49 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                 check_path(&app, system);
                 Ok(true)
             }
+            EntryCommand::Edit {
+                package,
+                name,
+                new_name,
+                path,
+                choices,
+                reset,
+                force,
+            } => {
+                let options = EditOptions {
+                    reset,
+                    name: new_name,
+                    path,
+                    choices: choices.choices(),
+                    force,
+                };
+
+                let nothing = !options.reset
+                    && options.name.is_none()
+                    && options.path.is_none()
+                    && options.choices == Choices::default();
+
+                if nothing {
+                    bail!(
+                        "tell what to change about {name}, see `stuva entry edit --help` for what there is"
+                    );
+                }
+
+                let _lock = app.lock().await?;
+                app.edit_entrypoint(&package, &name, options).await?;
+                Ok(true)
+            }
             EntryCommand::List { package } => {
                 let listed = app.list_entrypoints(package.as_deref()).await?;
                 ui.close();
 
                 let rows = listed.into_iter().map(|entry| {
-                    let origin = if entry.explicit {
-                        "explicit"
-                    } else {
-                        "automatic"
-                    };
-
                     [
                         entry.package,
                         entry.name,
                         entry.kind.map_or("-", Kind::as_str).to_owned(),
-                        origin.to_owned(),
-                        entry.path,
+                        entry.origin.as_str().to_owned(),
+                        entry.path.unwrap_or_else(|| String::from("-")),
                     ]
                 });
 

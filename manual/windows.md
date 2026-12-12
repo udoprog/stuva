@@ -60,6 +60,13 @@ Only programs with a window of their own are added, and not those which install,
 update or clean up after others. Their title and icon are taken from the program
 itself.
 
+To decide about a single program instead, or to call it something else in the
+menu, [edit it](entrypoints.md#changing-how-something-is-run):
+
+```sh
+stuva entry edit vodka vodka-launcher --title Vodka
+```
+
 The desktop entry, the icon and the script that runs the program are generated
 by stuva. They are still checked by `stuva verify` and removed by
 `stuva remove`, just like everything else.

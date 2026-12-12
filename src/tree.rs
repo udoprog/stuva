@@ -8,7 +8,8 @@ use anyhow::{Context, Result};
 use relative_path::{RelativePath, RelativePathBuf};
 
 use crate::archive::{Archive, EntryKind};
-use crate::format::{Format, HEAD, is_graphical};
+use crate::expose::desktop_commands;
+use crate::format::{Format, head_size, is_graphical};
 use crate::fs::Filesystem;
 
 /// Directories which mean something to a strategy, so an archive with nothing
@@ -40,6 +41,8 @@ pub struct Node {
     pub executable: bool,
     /// Whether it is a program for Windows which has a window.
     pub graphical: bool,
+    /// What it runs if it is a desktop entry, starting with what it is for.
+    pub runs: Vec<String>,
 }
 
 /// The structure of an archive, without the directories that everything in it
@@ -88,20 +91,23 @@ impl Tree {
 
             let size = entry.size();
             let mut graphical = false;
+            let mut runs = Vec::new();
 
             let kind = match entry.kind() {
                 EntryKind::Dir => NodeKind::Dir,
                 EntryKind::File => {
+                    let file_name = path.file_name().unwrap_or_default();
                     head.clear();
 
                     entry
                         .reader()
-                        .take(HEAD as u64)
+                        .take(head_size(file_name))
                         .read_to_end(&mut head)
                         .with_context(|| format!("reading {name}"))?;
 
                     graphical = is_graphical(&head);
-                    NodeKind::File(Format::detect(path.file_name().unwrap_or_default(), &head))
+                    runs = desktop_commands(file_name, &head);
+                    NodeKind::File(Format::detect(file_name, &head))
                 }
                 EntryKind::Symlink(target) => {
                     let parent = path.parent().unwrap_or(RelativePath::new(""));
@@ -138,6 +144,7 @@ impl Tree {
                 kind,
                 executable: entry.mode().is_some_and(|mode| mode & 0o111 != 0),
                 graphical,
+                runs,
             };
 
             progress(size);

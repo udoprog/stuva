@@ -12,7 +12,7 @@ use sqll::{
 };
 
 use crate::blocking::run_blocking;
-use crate::entry::{self, Entrypoint, Entrypoints};
+use crate::entry::{self, Choices, Entrypoint, Entrypoints, Modified};
 use crate::identify;
 use crate::platform::Platform;
 use crate::recipe::Choice;
@@ -23,6 +23,7 @@ const MIGRATIONS: &[(&str, &str)] = &[
     ("0002_activated", include_str!("db/0002_activated.sql")),
     ("0003_policies", include_str!("db/0003_policies.sql")),
     ("0004_entrypoints", include_str!("db/0004_entrypoints.sql")),
+    ("0005_modified", include_str!("db/0005_modified.sql")),
 ];
 
 /// How many reads can happen at the same time.
@@ -79,6 +80,17 @@ struct EntrypointRow {
     path: String,
     kind: Option<String>,
     desktop: Option<bool>,
+    title: Option<String>,
+}
+
+#[derive(Debug, Clone, Row)]
+struct ModifiedRow {
+    automatic: String,
+    name: Option<String>,
+    path: Option<String>,
+    kind: Option<String>,
+    desktop: Option<bool>,
+    title: Option<String>,
 }
 
 /// Something unpacked from an archive.
@@ -128,6 +140,11 @@ pub struct Changes {
     pub forget: Vec<String>,
     /// An explicit entrypoint to add, or to replace by its name.
     pub add: Option<Entrypoint>,
+    /// The names of automatic entrypoints to forget what was decided about,
+    /// which comes before anything else that is decided about them.
+    pub reset: Vec<String>,
+    /// What is different about an automatic entrypoint.
+    pub modify: Option<Modified>,
     /// The name of an automatic entrypoint to no longer expose.
     pub remove: Option<String>,
 }
@@ -181,8 +198,10 @@ struct Read {
     policy: TypedStatement<(String,), PolicyRow>,
     #[sql = "SELECT advice FROM policies WHERE name = ?"]
     advice: TypedStatement<(String,), (String,)>,
-    #[sql = "SELECT name, path, kind, desktop FROM entrypoints WHERE package = ? ORDER BY name"]
+    #[sql = "SELECT name, path, kind, desktop, title FROM entrypoints WHERE package = ? ORDER BY name"]
     entrypoints: TypedStatement<(String,), EntrypointRow>,
+    #[sql = "SELECT automatic, name, path, kind, desktop, title FROM modified_entrypoints WHERE package = ? ORDER BY automatic"]
+    modified_entrypoints: TypedStatement<(String,), ModifiedRow>,
     #[sql = "SELECT name FROM removed_entrypoints WHERE package = ?"]
     removed_entrypoints: TypedStatement<(String,), (String,)>,
     #[sql = "SELECT p.name, p.version FROM exposed AS e JOIN packages AS p ON p.id = e.package_id WHERE e.path = ?"]
@@ -229,14 +248,43 @@ struct Write {
     >,
     #[sql = "DELETE FROM policies WHERE name NOT IN (SELECT name FROM packages)"]
     delete_policies: TypedStatement<(), ()>,
-    #[sql = "INSERT OR REPLACE INTO entrypoints (package, name, path, kind, desktop) VALUES (?, ?, ?, ?, ?)"]
-    put_entrypoint: TypedStatement<(String, String, String, Option<String>, Option<bool>), ()>,
+    #[sql = "INSERT OR REPLACE INTO entrypoints (package, name, path, kind, desktop, title) VALUES (?, ?, ?, ?, ?, ?)"]
+    put_entrypoint: TypedStatement<
+        (
+            String,
+            String,
+            String,
+            Option<String>,
+            Option<bool>,
+            Option<String>,
+        ),
+        (),
+    >,
     #[sql = "DELETE FROM entrypoints WHERE package = ? AND name = ?"]
     delete_entrypoint: TypedStatement<(String, String), ()>,
+    #[sql = "INSERT OR REPLACE INTO modified_entrypoints (package, automatic, name, path, kind, desktop, title) VALUES (?, ?, ?, ?, ?, ?, ?)"]
+    put_modified_entrypoint: TypedStatement<
+        (
+            String,
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<bool>,
+            Option<String>,
+        ),
+        (),
+    >,
+    #[sql = "DELETE FROM modified_entrypoints WHERE package = ? AND automatic = ?"]
+    delete_modified_entrypoint: TypedStatement<(String, String), ()>,
+    #[sql = "DELETE FROM removed_entrypoints WHERE package = ? AND name = ?"]
+    delete_removed_entrypoint: TypedStatement<(String, String), ()>,
     #[sql = "INSERT OR IGNORE INTO removed_entrypoints (package, name) VALUES (?, ?)"]
     insert_removed_entrypoint: TypedStatement<(String, String), ()>,
     #[sql = "DELETE FROM entrypoints WHERE package NOT IN (SELECT name FROM packages)"]
     delete_entrypoints: TypedStatement<(), ()>,
+    #[sql = "DELETE FROM modified_entrypoints WHERE package NOT IN (SELECT name FROM packages)"]
+    delete_modified_entrypoints: TypedStatement<(), ()>,
     #[sql = "DELETE FROM removed_entrypoints WHERE package NOT IN (SELECT name FROM packages)"]
     delete_removed_entrypoints: TypedStatement<(), ()>,
     #[sql = "INSERT INTO files (package_id, path, size, executable, checksum, target) VALUES (?, ?, ?, ?, ?, ?)"]
@@ -320,8 +368,26 @@ impl Write {
                 name,
                 &entry.name,
                 entry.path.as_str(),
-                entry.kind.map(entry::Kind::as_str),
-                entry.desktop,
+                entry.choices.kind.map(entry::Kind::as_str),
+                entry.choices.desktop,
+                entry.choices.title.as_deref(),
+            ))?;
+        }
+
+        for reset in &changes.reset {
+            self.delete_modified_entrypoint.execute((name, reset))?;
+            self.delete_removed_entrypoint.execute((name, reset))?;
+        }
+
+        if let Some(entry) = &changes.modify {
+            self.put_modified_entrypoint.execute((
+                name,
+                &entry.automatic,
+                entry.name.as_deref(),
+                entry.path.as_ref().map(|path| path.as_str()),
+                entry.choices.kind.map(entry::Kind::as_str),
+                entry.choices.desktop,
+                entry.choices.title.as_deref(),
             ))?;
         }
 
@@ -463,43 +529,50 @@ impl Db {
     pub(crate) async fn entrypoints(&self, name: &str) -> Result<Entrypoints> {
         let key = name.to_owned();
 
-        let (rows, removed) = self
+        let (explicit, modified, removed) = self
             .read(move |r| {
-                let rows = r
+                let explicit = r
                     .entrypoints
+                    .bind((&key,))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                let modified = r
+                    .modified_entrypoints
                     .bind((&key,))?
                     .collect::<Result<Vec<_>, _>>()?;
                 let removed = r
                     .removed_entrypoints
                     .bind((&key,))?
                     .collect::<Result<Vec<_>, _>>()?;
-                Ok((rows, removed))
+                Ok((explicit, modified, removed))
             })
             .await?;
 
-        let explicit = rows
+        let explicit = explicit
             .into_iter()
             .map(|row| {
-                let kind = match &row.kind {
-                    Some(text) => Some(entry::Kind::from_text(text).with_context(|| {
-                        format!(
-                            "the database has an entrypoint of an unknown kind ({text}), was it written by a newer version of stuva?"
-                        )
-                    })?),
-                    None => None,
-                };
-
                 Ok(Entrypoint {
                     name: row.name,
                     path: RelativePathBuf::from(row.path),
-                    kind,
-                    desktop: row.desktop,
+                    choices: choices(row.kind, row.desktop, row.title)?,
+                })
+            })
+            .collect::<Result<_>>()?;
+
+        let modified = modified
+            .into_iter()
+            .map(|row| {
+                Ok(Modified {
+                    automatic: row.automatic,
+                    name: row.name,
+                    path: row.path.map(RelativePathBuf::from),
+                    choices: choices(row.kind, row.desktop, row.title)?,
                 })
             })
             .collect::<Result<_>>()?;
 
         Ok(Entrypoints {
             explicit,
+            modified,
             removed: removed.into_iter().map(|(name,)| name).collect(),
         })
     }
@@ -636,6 +709,7 @@ impl Db {
             w.delete_package.execute((name, version))?;
             w.delete_policies.execute(())?;
             w.delete_entrypoints.execute(())?;
+            w.delete_modified_entrypoints.execute(())?;
             w.delete_removed_entrypoints.execute(())?;
             Ok(())
         })
@@ -699,6 +773,23 @@ impl Db {
     }
 }
 
+fn choices(kind: Option<String>, desktop: Option<bool>, title: Option<String>) -> Result<Choices> {
+    let kind = match &kind {
+        Some(text) => Some(entry::Kind::from_text(text).with_context(|| {
+            format!(
+                "the database has an entrypoint of an unknown kind ({text}), was it written by a newer version of stuva?"
+            )
+        })?),
+        None => None,
+    };
+
+    Ok(Choices {
+        kind,
+        desktop,
+        title,
+    })
+}
+
 fn link(area: &str, dest: String, source: String, kind: &str) -> Result<Link> {
     let (Some(area), Some(kind)) = (Area::from_text(area), LinkKind::from_text(kind)) else {
         anyhow::bail!(
@@ -720,7 +811,7 @@ mod tests {
     use sqll::{Connection, Migrations};
 
     use super::{ArchiveRow, Changes, Db, FileRow, MIGRATIONS, NewPackage, Placed, Policy};
-    use crate::entry::{Entrypoint, Entrypoints, Kind};
+    use crate::entry::{Choices, Entrypoint, Entrypoints, Kind, Modified};
     use crate::platform::Platform;
     use crate::recipe::Choice;
     use crate::strategy::{Area, Link, LinkKind};
@@ -854,8 +945,18 @@ mod tests {
         let entry = |name: &str, kind| Entrypoint {
             name: name.to_owned(),
             path: RelativePathBuf::from("x/y"),
-            kind,
-            desktop: kind.map(|_| true),
+            choices: Choices {
+                kind,
+                desktop: kind.map(|_| true),
+                title: kind.map(|_| String::from("C \n%")),
+            },
+        };
+
+        let modified = |automatic: &str, name: Option<&str>| Modified {
+            name: name.map(str::to_owned),
+            path: name.map(|_| RelativePathBuf::from("z")),
+            choices: entry("", name.map(|_| Kind::Script)).choices,
+            ..Modified::new(automatic)
         };
 
         let install = |name, version, changes| {
@@ -876,24 +977,30 @@ mod tests {
 
         let changes = Changes {
             remove: Some(String::from("d")),
+            modify: Some(modified("e", Some("f"))),
             ..add(entry("c", Some(Kind::Wine)))
         };
         let a2 = install("a", "2", changes).await.unwrap();
 
         let mut expected = Entrypoints {
             explicit: vec![entry("b", None), entry("c", Some(Kind::Wine))],
+            modified: vec![modified("e", Some("f"))],
             removed: [String::from("d")].into(),
         };
         assert_eq!(db.entrypoints("a").await.unwrap(), expected);
 
         let changes = Changes {
             forget: vec![String::from("b")],
+            reset: vec![String::from("d"), String::from("e")],
+            modify: Some(modified("d", None)),
             ..Changes::default()
         };
         db.activate(String::from("a"), a2, vec![], changes)
             .await
             .unwrap();
         expected.explicit.remove(0);
+        expected.removed.clear();
+        expected.modified = vec![modified("d", None)];
 
         // Kept for as long as there is any version left.
         let delete = |version: &str| db.delete_package(String::from("a"), version.to_owned());

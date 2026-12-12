@@ -201,7 +201,7 @@ impl Inspection {
     }
 
     fn write_exposed(&self, out: &mut String, dirs: &Dirs) -> core::fmt::Result {
-        let Exposure { links, missing } = &self.exposure;
+        let Exposure { links, missing, .. } = &self.exposure;
 
         if links.is_empty() {
             writeln!(out, "\nexposes nothing")?;

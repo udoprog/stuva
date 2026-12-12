@@ -9,7 +9,8 @@ use anyhow::{Context, Result, anyhow};
 
 use crate::db::{Checksum, Placed};
 use crate::dirs::{Dirs, Prefix};
-use crate::exe;
+use crate::entry::Names;
+use crate::exe::{self, Bundled};
 use crate::format::{HEAD, is_graphical};
 use crate::fs::{Filesystem, Kind, optional};
 use crate::strategy::{Area, Link, LinkKind};
@@ -17,6 +18,9 @@ use crate::unpack::checksum;
 
 /// Starts the line in generated files which tells which package they are for.
 const MARKER: &str = "# stuva-package: ";
+
+/// The group in desktop entries which is about the application itself.
+const MAIN_GROUP: &str = "Desktop Entry";
 
 /// Runs `$program` through Wine or Proton, depending on if it is `$graphical`,
 /// with `$wine_prefix` or `$proton_prefix`.
@@ -70,6 +74,7 @@ pub fn prepare(
     dir: &Path,
     package: &Path,
     links: &[Link],
+    names: &Names,
 ) -> Result<Vec<Ready>> {
     let programs = links
         .iter()
@@ -77,7 +82,9 @@ pub fn prepare(
         .map(|link| (link.dest.as_str(), link.dest.to_path(&dirs.bin)))
         .collect::<Vec<_>>();
 
-    let program = |name: &str| {
+    let program = |command: &str| {
+        let name = names.exposed(command);
+
         programs
             .iter()
             .find(|(program, _)| *program == name)
@@ -86,6 +93,7 @@ pub fn prepare(
 
     let mut out = Vec::new();
     let mut bundled = HashMap::new();
+    let nothing = Bundled::default();
 
     for link in links {
         let source = link.source.to_path(package);
@@ -121,7 +129,12 @@ pub fn prepare(
                     .read_to_string(&path)
                     .with_context(|| format!("reading {}", path.display()))?;
 
-                let Some(text) = desktop(name, &text, &program) else {
+                let commands = commands(&text);
+                let title = commands
+                    .first()
+                    .and_then(|command| names.title(names.exposed(command)));
+
+                let Some(text) = desktop(name, &text, &program, title) else {
                     tracing::warn!(
                         "leaving out {}, since it does not run any of the programs in {name}",
                         link.source
@@ -135,15 +148,33 @@ pub fn prepare(
                 }
             }
             LinkKind::Launcher | LinkKind::Icon => {
-                let found = match bundled.entry(&link.source) {
-                    Entry::Occupied(entry) => entry.into_mut(),
-                    Entry::Vacant(entry) => {
-                        let path = link.source.to_path(dir);
-                        let data = fs
-                            .read(&path)
-                            .with_context(|| format!("reading {}", path.display()))?;
-                        entry.insert(exe::read(&data, &format!("\n{MARKER}{name}\n")))
+                let sibling = |area, kind: Option<LinkKind>| {
+                    links.iter().find(|l| {
+                        l.area == area
+                            && kind.is_none_or(|kind| l.kind == kind)
+                            && l.program() == link.program()
+                    })
+                };
+
+                let Some(run) = sibling(Area::Bin, None) else {
+                    continue;
+                };
+
+                let windows = run.kind == LinkKind::Wine;
+
+                let found = if windows {
+                    match bundled.entry(&link.source) {
+                        Entry::Occupied(entry) => entry.into_mut(),
+                        Entry::Vacant(entry) => {
+                            let path = link.source.to_path(dir);
+                            let data = fs
+                                .read(&path)
+                                .with_context(|| format!("reading {}", path.display()))?;
+                            entry.insert(exe::read(&data, &format!("\n{MARKER}{name}\n")))
+                        }
                     }
+                } else {
+                    &nothing
                 };
 
                 let data = if link.kind == LinkKind::Icon {
@@ -154,28 +185,22 @@ pub fn prepare(
 
                     icon.clone()
                 } else {
-                    let sibling = |kind| {
-                        links
-                            .iter()
-                            .find(|l| l.kind == kind && l.program() == link.program())
-                            .map(|l| (l.dest.as_str(), l.dest.to_path(dirs.area(l.area))))
-                    };
-
-                    let Some((command, program)) = sibling(LinkKind::Wine) else {
-                        continue;
-                    };
-
                     let icon = match &found.icon {
-                        Some(..) => sibling(LinkKind::Icon),
+                        Some(..) => sibling(Area::Data, Some(LinkKind::Icon)),
                         None => None,
                     };
 
+                    let command = run.dest.as_str();
+
                     launcher(
                         name,
-                        found.title.as_deref().unwrap_or(command),
-                        &program,
-                        icon.as_ref().map(|(_, path)| path.as_path()),
-                        &source,
+                        names
+                            .title(command)
+                            .or(found.title.as_deref())
+                            .unwrap_or(command),
+                        &run.dest.to_path(&dirs.bin),
+                        icon.map(|l| l.dest.to_path(dirs.area(l.area))).as_deref(),
+                        windows.then_some(source.as_path()),
                     )?
                     .into_bytes()
                 };
@@ -339,27 +364,91 @@ fn quote_shell(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
 }
 
+/// The programs that a file runs if it is a desktop entry, starting with the
+/// one that it is for.
+pub fn desktop_commands(name: &str, data: &[u8]) -> Vec<String> {
+    if !name.ends_with(".desktop") {
+        return Vec::new();
+    }
+
+    commands(&String::from_utf8_lossy(data))
+}
+
+fn commands(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut others = Vec::new();
+    let mut group = None;
+
+    for line in text.lines() {
+        if let Some(header) = header(line) {
+            group = Some(header);
+        }
+
+        if let Some((key @ ("Exec" | "TryExec"), value)) = key_value(line) {
+            let command = command_name(value).to_owned();
+
+            if key == "Exec" && group == Some(MAIN_GROUP) && out.is_empty() {
+                out.push(command);
+            } else {
+                others.push(command);
+            }
+        }
+    }
+
+    if !out.is_empty() {
+        out.extend(others);
+    }
+
+    out
+}
+
+/// The name of a group in a desktop entry, if this is the line it starts with.
+fn header(line: &str) -> Option<&str> {
+    Some(line.trim().strip_prefix('[')?.trim_end_matches(']'))
+}
+
+fn key_value(line: &str) -> Option<(&str, &str)> {
+    line.split_once('=').map(|(k, v)| (k.trim(), v.trim()))
+}
+
+/// The name of the program that is run by the value of `Exec`.
+fn command_name(value: &str) -> &str {
+    let (command, _) = split_command(value);
+    command.rsplit_once('/').map_or(command, |(_, name)| name)
+}
+
 /// Rewrite a desktop entry to run the exposed programs by their full path,
 /// since `~/.local/bin` is not always in the `PATH` of desktops. `None` if what
-/// it runs is not one of them.
+/// it runs is not one of them. A `title` replaces the one that it has, in every
+/// language.
 fn desktop<'a>(
     name: &str,
     text: &str,
     program: &dyn Fn(&str) -> Option<&'a Path>,
+    title: Option<&str>,
 ) -> Option<String> {
     let mut out = format!("{MARKER}{name}\n");
     let mut group = None;
     let mut runs = false;
 
     for line in text.lines() {
-        if let Some(header) = line.trim().strip_prefix('[') {
-            group = Some(header.trim_end_matches(']').to_owned());
+        if let Some(header) = header(line) {
+            group = Some(header);
+
+            if let Some(title) = title
+                && header == MAIN_GROUP
+            {
+                out.push_str(&format!("{line}\nName={}\n", escape(title)));
+                continue;
+            }
         }
 
-        match line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) {
+        let main = group == Some(MAIN_GROUP);
+
+        match key_value(line) {
             Some((key @ ("Exec" | "TryExec"), value)) => {
-                let (command, rest) = split_command(value);
-                let path = command.rsplit('/').next().and_then(program)?.to_str()?;
+                let (_, rest) = split_command(value);
+                let path = program(command_name(value))?.to_str()?;
 
                 // Only `Exec` supports quoting.
                 let path = if key == "Exec" {
@@ -368,11 +457,13 @@ fn desktop<'a>(
                     path.to_owned()
                 };
 
-                runs |= key == "Exec" && group.as_deref() == Some("Desktop Entry");
+                runs |= key == "Exec" && main;
                 out.push_str(&format!("{key}={path}{rest}\n"));
             }
             // Needs a service to be installed along with it.
             Some(("DBusActivatable", _)) => {}
+            Some((key, _))
+                if main && title.is_some() && (key == "Name" || key.starts_with("Name[")) => {}
             _ => {
                 out.push_str(line);
                 out.push('\n');
@@ -383,14 +474,14 @@ fn desktop<'a>(
     runs.then_some(out)
 }
 
-/// A desktop entry for the program for Windows at `source`, which is run by
-/// `program`.
+/// A desktop entry for what is run by `program`, which is for Windows if that is
+/// at `windows`.
 fn launcher(
     name: &str,
     title: &str,
     program: &Path,
     icon: Option<&Path>,
-    source: &Path,
+    windows: Option<&Path>,
 ) -> Result<String> {
     let text = |path: &Path| {
         path.to_str()
@@ -413,12 +504,12 @@ fn launcher(
     }
 
     // Programs for Windows are used to being started where they are.
-    if let Some(dir) = source.parent() {
+    if let Some(dir) = windows.and_then(Path::parent) {
         out.push_str(&format!("Path={}\n", text(dir)?));
     }
 
     // What Wine calls their windows.
-    if let Some(file) = source.file_name() {
+    if let Some(file) = windows.and_then(Path::file_name) {
         let class = file.to_string_lossy().to_lowercase();
         out.push_str(&format!("StartupWMClass={}\n", escape(&class)));
     }
@@ -488,7 +579,7 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::{desktop, launcher, quote_exec, wrapper};
+    use super::{commands, desktop, launcher, quote_exec, wrapper};
     use crate::dirs::Prefix;
 
     /// Write a script which tells how it was run.
@@ -792,7 +883,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
         let text = "[Desktop Entry]\nName=Neovim\nTryExec=nvim\nExec=/usr/bin/nvim --x %F\nDBusActivatable=true\n\n[Desktop Action new]\nExec=\"nvim\" new\n";
 
         assert_eq!(
-            desktop("nvim", text, &program).as_deref(),
+            desktop("nvim", text, &program, None).as_deref(),
             Some(
                 "# stuva-package: nvim\n[Desktop Entry]\nName=Neovim\nTryExec=/h/bin/nvim\nExec=/h/bin/nvim --x %F\n\n[Desktop Action new]\nExec=/h/bin/nvim new\n"
             )
@@ -803,7 +894,44 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             "[Desktop Entry]\nName=a\n",
             "[Other]\nExec=nvim\n",
         ] {
-            assert_eq!(desktop("nvim", text, &program), None, "{text}");
+            assert_eq!(desktop("nvim", text, &program, None), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn titles_in_desktop_entries() {
+        let program = |name: &str| (name == "a").then_some(Path::new("/h/a"));
+        let text = "[Desktop Entry]\nName=A\nName[sv]=Ä\nGenericName=B\nExec=a\n[Desktop Action x]\nName=X\nExec=a x\n";
+
+        for (title, expected) in [
+            ("It's \"100%\"", "It's \"100%\""),
+            (r"C:\new", r"C:\\new"),
+            ("a\nExec=b\r\n[c]", r"a\nExec=b\r\n[c]"),
+        ] {
+            assert_eq!(
+                desktop("p", text, &program, Some(title)).unwrap(),
+                format!(
+                    "# stuva-package: p\n[Desktop Entry]\nName={expected}\nGenericName=B\nExec=/h/a\n[Desktop Action x]\nName=X\nExec=/h/a x\n"
+                )
+            );
+
+            let text = launcher("p", title, Path::new("/h/a"), None, None).unwrap();
+            assert_eq!(
+                text,
+                format!(
+                    "# stuva-package: p\n[Desktop Entry]\nType=Application\nName={expected}\nExec=/h/a\n"
+                )
+            );
+        }
+    }
+
+    #[test]
+    fn what_desktop_entries_run() {
+        let text = "[Desktop Action x]\nExec=/usr/bin/b x\n[Desktop Entry]\nTryExec=c\nExec=\"/opt/x y/a\" %U\n";
+        assert_eq!(commands(text), ["a", "b", "c"]);
+
+        for text in ["", "[Desktop Entry]\nName=a\n", "[Other]\nExec=a\n"] {
+            assert!(commands(text).is_empty(), "{text}");
         }
     }
 
@@ -814,7 +942,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             r"A \ B",
             Path::new("/h/my bin/a"),
             Some(Path::new("/h/a.png")),
-            Path::new("/p/a/1.0/A.exe"),
+            Some(Path::new("/p/a/1.0/A.exe")),
         );
 
         assert_eq!(
@@ -828,7 +956,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             "A",
             Path::new("/h/a\nExec=b"),
             Some(Path::new("/h/a\nExec=b.png")),
-            Path::new("/p/a\r\nExec=b/A\nExec=b.exe"),
+            Some(Path::new("/p/a\r\nExec=b/A\nExec=b.exe")),
         )
         .unwrap();
 

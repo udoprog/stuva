@@ -164,18 +164,15 @@ impl Plan {
 
     /// Add a program which is exposed to the menu of applications.
     pub fn launch(&mut self, program: &Link) {
-        let name = &program.dest;
+        let Link { dest, source, .. } = program;
 
-        for (dest, kind) in [
-            (format!("applications/{name}.desktop"), LinkKind::Launcher),
-            (format!("stuva/icons/{name}.png"), LinkKind::Icon),
-        ] {
-            self.link(
-                Area::Data,
-                RelativePathBuf::from(dest),
-                &program.source,
-                kind,
-            );
+        let entry = RelativePathBuf::from(format!("applications/{dest}.desktop"));
+        self.link(Area::Data, entry, source, LinkKind::Launcher);
+
+        // Only programs for Windows have one bundled with them.
+        if program.kind == LinkKind::Wine {
+            let icon = RelativePathBuf::from(format!("stuva/icons/{dest}.png"));
+            self.link(Area::Data, icon, source, LinkKind::Icon);
         }
     }
 

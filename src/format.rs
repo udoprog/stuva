@@ -6,6 +6,21 @@ use crate::platform::{Arch, Host, Os};
 /// How much of the start of a file is needed to tell what it is.
 pub const HEAD: usize = 4096;
 
+/// The same for desktop entries, where what they run can come after any number
+/// of translations.
+const DESKTOP_HEAD: usize = 256 * 1024;
+
+/// How much of the start of the file with the given name is needed.
+pub fn head_size(name: &str) -> u64 {
+    let size = if name.ends_with(".desktop") {
+        DESKTOP_HEAD
+    } else {
+        HEAD
+    };
+
+    size as u64
+}
+
 /// What a file is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Format {
