@@ -20,7 +20,7 @@ use crate::assets;
 use crate::blocking::run_blocking;
 use crate::cache::{Cache, Cached};
 use crate::config::Config;
-use crate::db::{Changes, Db, FileRow, Install, NewInstall, Placed, Policy, Sha256};
+use crate::db::{Changes, Db, FileRow, Install, InstallId, NewInstall, Placed, Policy, Sha256};
 use crate::dirs::{Dirs, Prefix};
 use crate::entry::{
     self, Choices, Entrypoint, Entrypoints, Exposure, File, Missing, Modified, Names, Origin,
@@ -3571,7 +3571,7 @@ impl App {
 
     /// Check if anything has changed since it was installed.
     pub async fn verify(self: &Arc<Self>, installs: Vec<Install>) -> Result<Vec<Result<Verified>>> {
-        let mut icons = BTreeMap::<String, i64>::new();
+        let mut icons = BTreeMap::<String, InstallId>::new();
 
         // These are the same for every install of a package, so only one of
         // them has them.

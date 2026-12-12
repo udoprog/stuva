@@ -1,6 +1,7 @@
 //! The database, which knows what is installed and what is in the cache.
 
 mod config;
+mod id;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,6 +17,8 @@ use sqll::{
 };
 
 use self::config::{Config, Setting};
+pub use self::id::InstallId;
+use self::id::{EntrypointId, HistoryId};
 use crate::blocking::run_blocking;
 use crate::entry::{Choices, Entrypoint, Entrypoints, Modified};
 use crate::kept::Rules;
@@ -79,7 +82,7 @@ pub type Checksum = [u8; 16];
 /// A package at one version, which is unpacked.
 #[derive(Debug, Clone)]
 pub struct Install {
-    pub id: i64,
+    pub id: InstallId,
     pub name: String,
     pub version: String,
     pub active: bool,
@@ -113,7 +116,7 @@ pub struct Policy {
 
 #[derive(Debug, Clone, Row)]
 struct InstallRow {
-    id: i64,
+    id: InstallId,
     name: String,
     version: String,
     active: bool,
@@ -230,74 +233,91 @@ pub struct NewInstall {
 #[derive(Statements)]
 #[sql(read_only)]
 struct Read {
-    #[sql = "SELECT p.id, p.name, p.version, p.active, p.activated, p.url, p.sha256, (SELECT json_group_object(c.key, json(c.value)) FROM package_config AS c WHERE c.package_id = p.id) FROM packages AS p ORDER BY p.name, p.id"]
+    #[sql = "SELECT i.id, i.package, i.version, i.active, i.activated, i.url, i.sha256, (SELECT json_group_object(c.key, json(c.value)) FROM install_config AS c WHERE c.install_id = i.id) FROM installs AS i ORDER BY i.package, i.sequence"]
     installs: TypedStatement<(), InstallRow>,
-    #[sql = "SELECT path, size, executable, checksum, target FROM files WHERE package_id = ? ORDER BY path"]
-    files: TypedStatement<(i64,), FileRow>,
-    #[sql = "SELECT area, dest, source, kind FROM links WHERE package_id = ? ORDER BY area, dest"]
-    links: TypedStatement<(i64,), LinkRow>,
-    #[sql = "SELECT area, dest, source, kind, path, checksum FROM exposed WHERE package_id = ? ORDER BY area, dest"]
-    exposed: TypedStatement<(i64,), ExposedRow>,
-    #[sql = "SELECT json_group_object(key, json(value)) FROM project_config WHERE project = ?"]
+    #[sql = "SELECT path, size, executable, checksum, target FROM files WHERE install_id = ? ORDER BY path"]
+    files: TypedStatement<(InstallId,), FileRow>,
+    #[sql = "SELECT area, dest, source, kind FROM links WHERE install_id = ? ORDER BY area, dest"]
+    links: TypedStatement<(InstallId,), LinkRow>,
+    #[sql = "SELECT area, dest, source, kind, path, checksum FROM exposed WHERE install_id = ? ORDER BY area, dest"]
+    exposed: TypedStatement<(InstallId,), ExposedRow>,
+    #[sql = "SELECT json_group_object(key, json(value)) FROM package_config WHERE package = ?"]
     package: TypedStatement<(String,), (String,)>,
-    #[sql = "SELECT e.explicit, e.name, e.path, (SELECT json_group_object(c.key, json(c.value)) FROM entrypoint_config AS c WHERE c.entrypoint_id = e.id) FROM entrypoints AS e WHERE e.project = ? ORDER BY e.name"]
+    #[sql = "SELECT e.explicit, e.name, e.path, (SELECT json_group_object(c.key, json(c.value)) FROM entrypoint_config AS c WHERE c.entrypoint_id = e.id) FROM entrypoints AS e WHERE e.package = ? ORDER BY e.name"]
     entrypoints: TypedStatement<(String,), EntrypointRow>,
-    #[sql = "SELECT p.name, p.version FROM exposed AS e JOIN packages AS p ON p.id = e.package_id WHERE e.path = ?"]
+    #[sql = "SELECT i.package, i.version FROM exposed AS e JOIN installs AS i ON i.id = e.install_id WHERE e.path = ?"]
     owner: TypedStatement<(String,), (String, String)>,
     #[sql = "SELECT url, file, name, final_url, size, sha256, etag, last_modified FROM archives WHERE url = ?"]
     archive: TypedStatement<(String,), ArchiveRow>,
     #[sql = "SELECT url, file, name, final_url, size, sha256, etag, last_modified FROM archives ORDER BY url"]
     archives: TypedStatement<(), ArchiveRow>,
-    #[sql = "SELECT url FROM packages UNION SELECT url FROM (SELECT url FROM installations ORDER BY id DESC LIMIT ?)"]
+    #[sql = "SELECT url FROM installs UNION SELECT url FROM (SELECT url FROM history ORDER BY sequence DESC LIMIT ?)"]
     retained: TypedStatement<(i64,), (String,)>,
 }
 
 #[derive(Statements)]
 #[allow(clippy::type_complexity)]
 struct Write {
-    #[sql = "INSERT OR IGNORE INTO projects (name) VALUES (?)"]
+    #[sql = "SELECT EXISTS (SELECT 1 FROM installs WHERE id = ?)"]
+    install_taken: TypedStatement<(InstallId,), (bool,)>,
+    #[sql = "SELECT EXISTS (SELECT 1 FROM entrypoints WHERE id = ?)"]
+    entrypoint_taken: TypedStatement<(EntrypointId,), (bool,)>,
+    #[sql = "SELECT EXISTS (SELECT 1 FROM history WHERE id = ?)"]
+    history_taken: TypedStatement<(HistoryId,), (bool,)>,
+    #[sql = "INSERT OR IGNORE INTO packages (name) VALUES (?)"]
     insert_package: TypedStatement<(String,), ()>,
-    #[sql = "DELETE FROM projects WHERE name NOT IN (SELECT name FROM packages)"]
+    #[sql = "DELETE FROM packages WHERE name NOT IN (SELECT package FROM installs)"]
     delete_packages: TypedStatement<(), ()>,
-    #[sql = "INSERT OR REPLACE INTO project_config (project, key, value) VALUES (?, ?, ?)"]
+    #[sql = "INSERT OR REPLACE INTO package_config (package, key, value) VALUES (?, ?, ?)"]
     put_package_config: TypedStatement<(String, String, String), ()>,
-    #[sql = "DELETE FROM project_config WHERE project = ? AND key = ?"]
+    #[sql = "DELETE FROM package_config WHERE package = ? AND key = ?"]
     delete_package_config: TypedStatement<(String, String), ()>,
-    #[sql = "INSERT INTO packages (name, version, url, sha256, installed_at) VALUES (?, ?, ?, ?, unixepoch()) RETURNING id"]
-    insert_install: TypedStatement<(String, String, String, Sha256), (i64,)>,
-    #[sql = "DELETE FROM packages WHERE name = ? AND version = ?"]
+    #[sql = "INSERT INTO installs (id, package, version, sequence, url, sha256, installed_at) VALUES (?, ?, ?, (SELECT COALESCE(MAX(sequence), 0) + 1 FROM installs), ?, ?, unixepoch())"]
+    insert_install: TypedStatement<(InstallId, String, String, String, Sha256), ()>,
+    #[sql = "DELETE FROM installs WHERE package = ? AND version = ?"]
     delete_install: TypedStatement<(String, String), ()>,
-    #[sql = "INSERT INTO package_config (package_id, key, value) VALUES (?, ?, ?)"]
-    insert_install_config: TypedStatement<(i64, String, String), ()>,
-    #[sql = "INSERT INTO entrypoints (project, explicit, name, path) VALUES (?, ?, ?, ?) ON CONFLICT (project, explicit, name) DO UPDATE SET path = excluded.path RETURNING id"]
-    put_entrypoint: TypedStatement<(String, bool, String, Option<String>), (i64,)>,
-    #[sql = "UPDATE entrypoints SET name = ? WHERE project = ? AND explicit = 1 AND name = ?"]
+    #[sql = "INSERT INTO install_config (install_id, key, value) VALUES (?, ?, ?)"]
+    insert_install_config: TypedStatement<(InstallId, String, String), ()>,
+    #[sql = "INSERT INTO entrypoints (id, package, explicit, name, path) VALUES (?, ?, ?, ?, ?) ON CONFLICT (package, explicit, name) DO UPDATE SET path = excluded.path RETURNING id"]
+    put_entrypoint:
+        TypedStatement<(EntrypointId, String, bool, String, Option<String>), (EntrypointId,)>,
+    #[sql = "UPDATE entrypoints SET name = ? WHERE package = ? AND explicit = 1 AND name = ?"]
     rename_entrypoint: TypedStatement<(String, String, String), ()>,
-    #[sql = "DELETE FROM entrypoints WHERE project = ? AND explicit = ? AND name = ?"]
+    #[sql = "DELETE FROM entrypoints WHERE package = ? AND explicit = ? AND name = ?"]
     delete_entrypoint: TypedStatement<(String, bool, String), ()>,
-    #[sql = "DELETE FROM entrypoints WHERE project = ? AND explicit = 0 AND path IS NULL AND id NOT IN (SELECT entrypoint_id FROM entrypoint_config)"]
+    #[sql = "DELETE FROM entrypoints WHERE package = ? AND explicit = 0 AND path IS NULL AND id NOT IN (SELECT entrypoint_id FROM entrypoint_config)"]
     delete_unchanged_entrypoints: TypedStatement<(String,), ()>,
     #[sql = "INSERT OR REPLACE INTO entrypoint_config (entrypoint_id, key, value) VALUES (?, ?, ?)"]
-    put_entrypoint_config: TypedStatement<(i64, String, String), ()>,
+    put_entrypoint_config: TypedStatement<(EntrypointId, String, String), ()>,
     #[sql = "DELETE FROM entrypoint_config WHERE entrypoint_id = ? AND key = ?"]
-    delete_entrypoint_config: TypedStatement<(i64, String), ()>,
-    #[sql = "INSERT INTO files (package_id, path, size, executable, checksum, target) VALUES (?, ?, ?, ?, ?, ?)"]
-    insert_file: TypedStatement<(i64, String, i64, bool, Option<Checksum>, Option<String>), ()>,
-    #[sql = "INSERT INTO links (package_id, area, dest, source, kind) VALUES (?, ?, ?, ?, ?)"]
-    insert_link: TypedStatement<(i64, String, String, String, String), ()>,
-    #[sql = "INSERT INTO installations (name, version, url, installed_at) VALUES (?, ?, ?, unixepoch())"]
-    insert_history: TypedStatement<(String, String, String), ()>,
-    #[sql = "DELETE FROM exposed WHERE package_id IN (SELECT id FROM packages WHERE name = ?)"]
+    delete_entrypoint_config: TypedStatement<(EntrypointId, String), ()>,
+    #[sql = "INSERT INTO files (install_id, path, size, executable, checksum, target) VALUES (?, ?, ?, ?, ?, ?)"]
+    insert_file: TypedStatement<
+        (
+            InstallId,
+            String,
+            i64,
+            bool,
+            Option<Checksum>,
+            Option<String>,
+        ),
+        (),
+    >,
+    #[sql = "INSERT INTO links (install_id, area, dest, source, kind) VALUES (?, ?, ?, ?, ?)"]
+    insert_link: TypedStatement<(InstallId, String, String, String, String), ()>,
+    #[sql = "INSERT INTO history (id, sequence, package, version, url, installed_at) VALUES (?, (SELECT COALESCE(MAX(sequence), 0) + 1 FROM history), ?, ?, ?, unixepoch())"]
+    insert_history: TypedStatement<(HistoryId, String, String, String), ()>,
+    #[sql = "DELETE FROM exposed WHERE install_id IN (SELECT id FROM installs WHERE package = ?)"]
     unplace: TypedStatement<(String,), ()>,
-    #[sql = "UPDATE packages SET active = 0 WHERE name = ?"]
+    #[sql = "UPDATE installs SET active = 0 WHERE package = ?"]
     deactivate: TypedStatement<(String,), ()>,
-    #[sql = "UPDATE packages SET active = 1, activated = (SELECT MAX(activated) + 1 FROM packages) WHERE id = ?"]
-    set_active: TypedStatement<(i64,), ()>,
-    #[sql = "INSERT INTO exposed (path, package_id, area, dest, source, kind, checksum) VALUES (?, ?, ?, ?, ?, ?, ?)"]
+    #[sql = "UPDATE installs SET active = 1, activated = (SELECT MAX(activated) + 1 FROM installs) WHERE id = ?"]
+    set_active: TypedStatement<(InstallId,), ()>,
+    #[sql = "INSERT INTO exposed (path, install_id, area, dest, source, kind, checksum) VALUES (?, ?, ?, ?, ?, ?, ?)"]
     place: TypedStatement<
         (
             String,
-            i64,
+            InstallId,
             String,
             String,
             String,
@@ -328,7 +348,7 @@ impl Write {
     fn activate(
         &mut self,
         name: &str,
-        id: i64,
+        id: InstallId,
         placed: &[Placed],
         changes: &Changes,
     ) -> Result<(), Error> {
@@ -408,9 +428,12 @@ impl Write {
         path: Option<&str>,
         settings: impl IntoIterator<Item = Setting>,
     ) -> Result<(), Error> {
+        let id = id::unused(&mut self.entrypoint_taken)?;
+
+        // This is the one it already has if it is replaced.
         let (id,) = self
             .put_entrypoint
-            .bind((package, explicit, name, path))?
+            .bind((id, package, explicit, name, path))?
             .next()
             .transpose()?
             .ok_or_else(|| Error::custom("no id for the entrypoint"))?;
@@ -576,13 +599,13 @@ impl Db {
     }
 
     /// What was unpacked for an install.
-    pub(crate) async fn files(&self, id: i64) -> Result<Vec<FileRow>> {
+    pub(crate) async fn files(&self, id: InstallId) -> Result<Vec<FileRow>> {
         self.read(move |r| r.files.bind((id,))?.collect()).await
     }
 
     /// What was planned for an install to expose, which is not necessarily what
     /// it does.
-    pub(crate) async fn links(&self, id: i64) -> Result<Vec<Link>> {
+    pub(crate) async fn links(&self, id: InstallId) -> Result<Vec<Link>> {
         let rows = self
             .read(move |r| r.links.bind((id,))?.collect::<Result<Vec<_>, _>>())
             .await?;
@@ -593,7 +616,7 @@ impl Db {
     }
 
     /// What is exposed by an install, which is nothing unless it is active.
-    pub(crate) async fn exposed(&self, id: i64) -> Result<Vec<Placed>> {
+    pub(crate) async fn exposed(&self, id: InstallId) -> Result<Vec<Placed>> {
         let rows = self
             .read(move |r| r.exposed.bind((id,))?.collect::<Result<Vec<_>, _>>())
             .await?;
@@ -722,7 +745,11 @@ impl Db {
 
     /// Add an install which exposes what it does at the given paths, replacing
     /// that of the same version, and make it the active one of its package.
-    pub(crate) async fn install(&self, install: NewInstall, placed: Vec<Placed>) -> Result<i64> {
+    pub(crate) async fn install(
+        &self,
+        install: NewInstall,
+        placed: Vec<Placed>,
+    ) -> Result<InstallId> {
         self.write(move |w| {
             let i = &install;
 
@@ -747,12 +774,10 @@ impl Db {
 
             w.delete_install.execute((&i.name, &i.version))?;
 
-            let (id,) = w
-                .insert_install
-                .bind((&i.name, &i.version, &i.url, &i.sha256))?
-                .next()
-                .transpose()?
-                .ok_or_else(|| Error::custom("no id for the inserted package"))?;
+            let id = id::unused(&mut w.install_taken)?;
+
+            w.insert_install
+                .execute((id, &i.name, &i.version, &i.url, &i.sha256))?;
 
             for Setting { key, value } in [
                 config::STRATEGY.set(Some(&i.strategy.to_owned())),
@@ -788,7 +813,9 @@ impl Db {
                 ))?;
             }
 
-            w.insert_history.execute((&i.name, &i.version, &i.url))?;
+            let history = id::unused(&mut w.history_taken)?;
+            w.insert_history
+                .execute((history, &i.name, &i.version, &i.url))?;
 
             w.activate(&i.name, id, &placed, &i.changes)?;
             Ok(id)
@@ -801,7 +828,7 @@ impl Db {
     pub(crate) async fn activate(
         &self,
         name: String,
-        id: i64,
+        id: InstallId,
         placed: Vec<Placed>,
         changes: Changes,
     ) -> Result<()> {
@@ -1213,21 +1240,265 @@ mod tests {
 
         for expected in [
             "check entrypoints explicit=0ORpathISNOTNULL",
-            "partial packages active=1",
+            "partial installs active=1",
         ] {
             assert!(fresh.iter().any(|line| line == expected), "{fresh:#?}");
         }
     }
 
-    #[tokio::test]
-    async fn every_table_is_strict() {
+    #[test]
+    fn every_table_is_strict_and_without_rowid() {
         let c = Connection::open_in_memory().unwrap();
         Schema::load().unwrap().apply(&c).unwrap();
 
         // The other one belongs to what runs the migrations.
-        let sql =
-            "SELECT name FROM pragma_table_list WHERE strict = 0 AND name NOT LIKE 'sqlite_%'";
-        assert_eq!(rows(&c, sql), ["migrations"]);
+        for sql in [
+            "SELECT name FROM pragma_table_list WHERE strict = 0 AND name NOT LIKE 'sqlite_%'",
+            "SELECT name FROM pragma_table_list WHERE wr = 0 AND name NOT LIKE 'sqlite_%'",
+        ] {
+            assert_eq!(rows(&c, sql), ["migrations"]);
+        }
+    }
+
+    /// Everything in a database, without the identifiers but with what they are
+    /// used for: what refers to what, and the order of things. `migrated` is
+    /// whether it has the tables there are now, or those before them.
+    fn contents(c: &Connection, migrated: bool) -> Vec<String> {
+        let [packages, package_config, package] = match migrated {
+            true => ["packages", "package_config", "package"],
+            false => ["projects", "project_config", "project"],
+        };
+
+        let [installs, install_config, install_id] = match migrated {
+            true => ["installs", "install_config", "install_id"],
+            false => ["packages", "package_config", "package_id"],
+        };
+
+        let [history, name, order] = match migrated {
+            true => ["history", "package", "sequence"],
+            false => ["installations", "name", "id"],
+        };
+
+        assert_eq!(
+            rows(c, "SELECT \"table\" FROM pragma_foreign_key_check"),
+            [""; 0]
+        );
+
+        let of = format!("JOIN {installs} AS i ON i.id = t.{install_id}");
+
+        rows(
+            c,
+            &format!(
+                "SELECT json_array('package', name) FROM {packages}
+                 UNION ALL
+                 SELECT json_array('package config', {package}, key, value) FROM {package_config}
+                 UNION ALL
+                 SELECT json_array('install', {name}, version, {order}, active, activated, url, hex(sha256), installed_at) FROM {installs}
+                 UNION ALL
+                 SELECT json_array('install config', i.{name}, i.version, key, value) FROM {install_config} AS t {of}
+                 UNION ALL
+                 SELECT json_array('file', i.{name}, i.version, path, size, executable, hex(checksum), target) FROM files AS t {of}
+                 UNION ALL
+                 SELECT json_array('link', i.{name}, i.version, area, dest, source, kind) FROM links AS t {of}
+                 UNION ALL
+                 SELECT json_array('exposed', i.{name}, i.version, path, area, dest, source, kind, hex(checksum)) FROM exposed AS t {of}
+                 UNION ALL
+                 SELECT json_array('entrypoint', {package}, explicit, name, path) FROM entrypoints
+                 UNION ALL
+                 SELECT json_array('entrypoint config', e.{package}, e.explicit, e.name, key, value) FROM entrypoint_config JOIN entrypoints AS e ON e.id = entrypoint_id
+                 UNION ALL
+                 SELECT json_array('archive', url, file, name, final_url, size, hex(sha256), etag, last_modified) FROM archives
+                 UNION ALL
+                 SELECT json_array('history', {order}, {name}, version, url, installed_at) FROM {history}
+                 ORDER BY 1"
+            ),
+        )
+    }
+
+    /// Make a database with something in every table, the way they were before
+    /// identifiers were random.
+    fn numbered(path: &Path) -> Connection {
+        let c = earlier(path, 3);
+
+        // The order is not that of the names or versions, and everything was
+        // installed within the same second.
+        c.execute(
+            r#"INSERT INTO projects VALUES ('a'), ('b');
+               INSERT INTO project_config VALUES ('a', 'stow', 'true'), ('a', 'later', '{"x": [1]}'), ('b', 'keep', '["s.ini"]');
+               INSERT INTO packages (id, name, version, active, activated, url, sha256, installed_at)
+               VALUES (2, 'b', '1', 1, 9, 'u1', randomblob(32), 10),
+                      (3, 'a', '3', 0, 4, 'u2', randomblob(32), 10),
+                      (5, 'a', '1', 1, 8, 'u3', randomblob(32), 10),
+                      (9, 'a', '2', 0, 7, 'u4', randomblob(32), 10);
+               INSERT INTO package_config
+               VALUES (2, 'strategy', '"flat"'), (3, 'strategy', '"lone"'), (3, 'later', 'null'), (5, 'repo', '"o/a"'), (9, 'tag', '"v2"');
+               INSERT INTO files
+               VALUES (2, 'a', 1, 1, x'05', NULL), (3, 'a', 2, 1, x'06', NULL), (5, 'a', 3, 0, x'07', NULL), (5, 'b', 0, 0, NULL, 'a'), (9, 'a', 4, 0, x'08', NULL);
+               INSERT INTO links
+               VALUES (2, 'bin', 'b', 'a', 'symlink'), (3, 'bin', 'a', 'a', 'symlink'), (5, 'bin', 'a', 'a', 'wrapper'), (9, 'bin', 'a', 'a', 'symlink');
+               INSERT INTO exposed
+               VALUES ('/bin/b', 2, 'bin', 'b', 'a', 'symlink', NULL), ('/bin/a', 5, 'bin', 'a', 'a', 'wrapper', x'09');
+               INSERT INTO entrypoints
+               VALUES (1, 'a', 1, 'x', 'a'), (2, 'b', 1, 'x', 'a'), (3, 'a', 0, 'x', NULL), (5, 'a', 0, 'w', 'b');
+               INSERT INTO entrypoint_config
+               VALUES (1, 'title', '"one"'), (2, 'title', '"two"'), (3, 'removed', 'true'), (5, 'title', '"five"'), (5, 'later', '1');
+               INSERT INTO archives VALUES ('u3', 'f', 'n', 'u', 1, x'03', 'e', NULL);
+               INSERT INTO installations (id, name, version, url, installed_at)
+               VALUES (1, 'c', '1', 'u9', 10), (2, 'a', '2', 'u4', 10), (4, 'b', '1', 'u1', 10), (7, 'c', '2', 'u8', 10)"#,
+        )
+        .unwrap();
+
+        c
+    }
+
+    #[tokio::test]
+    async fn migrates_to_random_identifiers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+
+        let c = numbered(&path);
+        let before = contents(&c, false);
+        assert_eq!(before.len(), 39, "{before:#?}");
+        drop(c);
+
+        // Opening it again changes nothing.
+        let mut ids = Vec::new();
+
+        for _ in 0..2 {
+            let db = Db::open(&path).await.unwrap();
+            let c = Connection::open(&path).unwrap();
+            assert_eq!(contents(&c, true), before);
+
+            let installs = db.installs().await.unwrap();
+            let found = installs.iter().map(|i| (&*i.name, &*i.version));
+            assert_eq!(
+                found.collect::<Vec<_>>(),
+                [("a", "3"), ("a", "1"), ("a", "2"), ("b", "1")]
+            );
+
+            let found = installs.into_iter().map(|i| i.id).collect::<Vec<_>>();
+            assert!(ids.is_empty() || ids == found);
+            ids = found;
+        }
+
+        for table in ["installs", "entrypoints", "history"] {
+            let c = Connection::open(&path).unwrap();
+            let small = format!("SELECT CAST(id AS TEXT) FROM {table} WHERE id BETWEEN 0 AND 100");
+            assert_eq!(rows(&c, &small), [""; 0], "{table}");
+        }
+
+        let db = Db::open(&path).await.unwrap();
+        assert_eq!(db.retained(0).await.unwrap(), ["u1", "u2", "u3", "u4"]);
+        assert_eq!(
+            db.retained(1).await.unwrap(),
+            ["u1", "u2", "u3", "u4", "u8"]
+        );
+        assert_eq!(db.retained(3).await.unwrap().len(), 5);
+        assert_eq!(db.retained(4).await.unwrap().len(), 6);
+
+        // What is added comes after what was there.
+        db.install(install("a", "0"), vec![]).await.unwrap();
+        let installs = db.installs_of("a").await.unwrap();
+        let versions = installs.iter().map(|i| &*i.version).collect::<Vec<_>>();
+        assert_eq!(versions, ["3", "1", "2", "0"]);
+        assert_eq!(recent(&db).await, ["0", "1", "2", "3"]);
+        let newest = install("a", "0").url;
+        assert!(db.retained(1).await.unwrap().contains(&newest));
+        assert_eq!(db.retained(1).await.unwrap().len(), 5);
+
+        // What belongs to an install goes along with it, and the rest once there
+        // is none left.
+        let c = Connection::open(&path).unwrap();
+        let about = |what: &str| {
+            let mut rows = contents(&c, true);
+            rows.retain(|row| row.contains(what) && !row.contains(r#"["history""#));
+            rows.len()
+        };
+
+        // Nothing of it is exposed since the other one was installed.
+        assert_eq!(about(r#""a","1""#), 5);
+
+        for version in ["1", "2", "3"] {
+            db.delete_install(String::from("a"), version.to_owned())
+                .await
+                .unwrap();
+            assert_eq!(about(&format!(r#""a","{version}""#)), 0);
+        }
+
+        assert_eq!(about(r#"["entrypoint config","a""#), 4);
+        db.delete_install(String::from("a"), String::from("0"))
+            .await
+            .unwrap();
+
+        let mut left = contents(&c, true);
+        left.retain(|row| !row.contains(r#"["history""#));
+        let mut expected = before;
+        expected.retain(|row| {
+            let (_, owner) = row.split_once(',').unwrap();
+            owner.starts_with(r#""b""#) || row.contains(r#"["archive""#)
+        });
+        assert_eq!(left, expected);
+
+        // This one still is exposed.
+        db.delete_install(String::from("b"), String::from("1"))
+            .await
+            .unwrap();
+        assert_eq!(about(""), 1);
+        assert_eq!(about(r#"["archive""#), 1);
+    }
+
+    /// The last migration is the one which moves the most around, so make sure
+    /// that nothing happens to a database unless it gets to finish.
+    #[test]
+    fn migrates_everything_or_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+
+        let c = numbered(&path);
+        c.execute("PRAGMA journal_mode = WAL").unwrap();
+        // Has changes written before they are committed.
+        c.execute("PRAGMA cache_size = 1").unwrap();
+
+        let dump = |c: &Connection| {
+            let mut out = contents(c, false);
+            out.extend(schema(c));
+            out.extend(rows(c, "SELECT id FROM migrations ORDER BY id"));
+            out
+        };
+
+        let before = dump(&c);
+        let (_, sql) = &Schema::load().unwrap().migrations[3];
+        let ends = sql.match_indices(";\n").map(|(at, _)| at + 1);
+        let ends = ends.collect::<Vec<_>>();
+        assert_eq!(ends.len(), 26);
+
+        for end in [0].into_iter().chain(ends) {
+            let (part, _) = sql.split_at(end);
+
+            let mut failing = Schema::load().unwrap();
+            failing.migrations[3].1 = format!("{part}\nINSERT INTO nowhere VALUES (1);");
+            let error = failing.apply(&c).unwrap_err().to_string();
+            assert!(error.contains("nowhere"), "{error}");
+            assert_eq!(dump(&c), before, "{part}");
+
+            // What is on disk while it runs is what is left if it is killed.
+            c.execute("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE")
+                .unwrap();
+            c.execute(part).unwrap();
+            let copy = dir.path().join(format!("{end}.db"));
+
+            for suffix in ["", "-wal"] {
+                let [from, to] = [&path, &copy].map(|path| format!("{}{suffix}", path.display()));
+                std::fs::copy(from, to).unwrap();
+            }
+
+            c.execute("ROLLBACK").unwrap();
+            let killed = Connection::open(&copy).unwrap();
+            assert_eq!(dump(&killed), before, "{part}");
+
+            Schema::load().unwrap().apply(&killed).unwrap();
+            assert_eq!(contents(&killed, true), contents(&c, false), "{part}");
+        }
     }
 
     #[tokio::test]
@@ -1238,15 +1509,15 @@ mod tests {
         let c = earlier(&path, 2);
         c.execute(
             "INSERT INTO packages (id, name, version, active, activated, strategy, url, sha256, repo, tag, asset, installed_at)
-             VALUES (3, 'a', '1', 0, 4, 'flat', 'u1', zeroblob(32), 'o/a', 'v1', 'a \"1\" å.zip', 10),
-                    (5, 'a', '2', 1, 7, 'prefix', 'u2', zeroblob(32), 'o/a', 'v2', NULL, 11),
+             VALUES (3, 'a', '2', 0, 4, 'flat', 'u1', zeroblob(32), 'o/a', 'v2', 'a \"2\" å.zip', 10),
+                    (5, 'a', '1', 1, 7, 'prefix', 'u2', zeroblob(32), 'o/a', 'v1', NULL, 11),
                     (6, 'b', '1', 1, 6, 'lone', 'u3', zeroblob(32), NULL, NULL, NULL, 12);
              INSERT INTO files (package_id, path, size, executable, checksum, target)
              VALUES (3, 'a', 1, 1, zeroblob(16), NULL), (5, 'a', 1, 1, zeroblob(16), NULL), (5, 'b', 0, 0, NULL, 'a');
              INSERT INTO links (package_id, area, dest, source, kind, path, checksum)
              VALUES (3, 'bin', 'a', 'a', 'symlink', NULL, NULL), (3, 'bin', 'b', 'b', 'wrapper', NULL, NULL), (5, 'bin', 'a', 'a', 'symlink', '/bin/a', zeroblob(16));
              INSERT INTO archives (url, file, name, final_url, size, sha256) VALUES ('u1', 'f', 'n', 'u', 1, zeroblob(32));
-             INSERT INTO installations (name, version, url, installed_at) VALUES ('a', '1', 'u1', 10), ('c', '1', 'u4', 13);",
+             INSERT INTO installations (name, version, url, installed_at) VALUES ('a', '2', 'u1', 10), ('c', '1', 'u4', 13);",
         )
         .unwrap();
         drop(c);
@@ -1259,16 +1530,18 @@ mod tests {
             let text = |text: &str| Some(text.to_owned());
             let found = installs
                 .iter()
-                .map(|i| (i.id, &*i.name, &*i.version, i.active, i.activated, &*i.url))
+                .map(|i| (&*i.name, &*i.version, i.active, i.activated, &*i.url))
                 .collect::<Vec<_>>();
             assert_eq!(
                 found,
                 [
-                    (3, "a", "1", false, 4, "u1"),
-                    (5, "a", "2", true, 7, "u2"),
-                    (6, "b", "1", true, 6, "u3")
+                    ("a", "2", false, 4, "u1"),
+                    ("a", "1", true, 7, "u2"),
+                    ("b", "1", true, 6, "u3")
                 ]
             );
+
+            let [a2, a1, _] = [0, 1, 2].map(|n| installs[n].id);
 
             let found = installs
                 .into_iter()
@@ -1277,24 +1550,24 @@ mod tests {
             assert_eq!(
                 found,
                 [
-                    (text("o/a"), text("v1"), text("a \"1\" å.zip"), false),
-                    (text("o/a"), text("v2"), None, false),
+                    (text("o/a"), text("v2"), text("a \"2\" å.zip"), false),
+                    (text("o/a"), text("v1"), None, false),
                     (None, None, None, false)
                 ]
             );
 
-            assert_eq!(db.files(3).await.unwrap().len(), 1);
-            assert_eq!(db.files(5).await.unwrap().len(), 2);
-            assert_eq!(db.links(3).await.unwrap().len(), 2);
-            assert_eq!(db.links(5).await.unwrap(), [link()]);
-            assert!(db.exposed(3).await.unwrap().is_empty());
+            assert_eq!(db.files(a2).await.unwrap().len(), 1);
+            assert_eq!(db.files(a1).await.unwrap().len(), 2);
+            assert_eq!(db.links(a2).await.unwrap().len(), 2);
+            assert_eq!(db.links(a1).await.unwrap(), [link()]);
+            assert!(db.exposed(a2).await.unwrap().is_empty());
 
             let placed = Placed {
                 link: link(),
                 path: String::from("/bin/a"),
                 checksum: Some([0; 16]),
             };
-            assert_eq!(db.exposed(5).await.unwrap(), [placed]);
+            assert_eq!(db.exposed(a1).await.unwrap(), [placed]);
             assert_eq!(db.policy("a").await.unwrap(), Policy::default());
             assert_eq!(db.entrypoints("a").await.unwrap(), Entrypoints::default());
             assert_eq!(db.archives().await.unwrap().len(), 1);
@@ -1304,25 +1577,57 @@ mod tests {
         }
 
         let c = Connection::open(&path).unwrap();
-        let strategies =
-            "SELECT value FROM package_config WHERE key = 'strategy' ORDER BY package_id";
+        let strategies = "SELECT value FROM install_config JOIN installs ON id = install_id WHERE key = 'strategy' ORDER BY sequence";
         assert_eq!(
             rows(&c, strategies),
             [r#""flat""#, r#""prefix""#, r#""lone""#]
         );
-        let installed = "SELECT CAST(installed_at AS TEXT) FROM packages ORDER BY id";
+        let installed = "SELECT CAST(installed_at AS TEXT) FROM installs ORDER BY sequence";
         assert_eq!(rows(&c, installed), ["10", "11", "12"]);
+        let history = "SELECT package || ' ' || version || ' ' || url || ' ' || installed_at FROM history ORDER BY sequence";
+        assert_eq!(rows(&c, history), ["a 2 u1 10", "c 1 u4 13"]);
         drop(c);
 
         // What belongs to an install still goes along with it.
         let db = Db::open(&path).await.unwrap();
+        let a1 = db.installs_of("a").await.unwrap()[1].id;
         db.install(install("a", "3"), vec![]).await.unwrap();
-        assert_eq!(recent(&db).await, ["3", "2", "1"]);
-        db.delete_install(String::from("a"), String::from("2"))
+        assert_eq!(recent(&db).await, ["3", "1", "2"]);
+        db.delete_install(String::from("a"), String::from("1"))
             .await
             .unwrap();
-        assert!(db.files(5).await.unwrap().is_empty());
-        assert!(db.exposed(5).await.unwrap().is_empty());
+        assert!(db.files(a1).await.unwrap().is_empty());
+        assert!(db.exposed(a1).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn lists_in_the_order_of_installing() {
+        let db = Db::memory().await.unwrap();
+
+        // Neither sorted by what they are called, nor by their identifiers.
+        let mut versions = ["5", "2", "8", "1", "9", "4", "7", "3", "6"].map(String::from);
+
+        for version in &versions {
+            db.install(install("a", version), vec![]).await.unwrap();
+        }
+
+        let listed = async || {
+            let installs = db.installs_of("a").await.unwrap();
+            installs.into_iter().map(|i| i.version).collect::<Vec<_>>()
+        };
+        assert_eq!(listed().await, versions);
+
+        // It is installed last once it is installed again.
+        db.install(install("a", "2"), vec![]).await.unwrap();
+        versions[1..].rotate_left(1);
+        assert_eq!(listed().await, versions);
+
+        let last = install("a", "6").url;
+        db.delete_install(String::from("a"), String::from("6"))
+            .await
+            .unwrap();
+        assert!(!db.retained(1).await.unwrap().contains(&last));
+        assert!(db.retained(2).await.unwrap().contains(&last));
     }
 
     #[tokio::test]
@@ -1336,8 +1641,8 @@ mod tests {
         let stored = || {
             rows(
                 &c,
-                "SELECT key || ' ' || value FROM project_config
-                 UNION ALL SELECT key || ' ' || value FROM package_config
+                "SELECT key || ' ' || value FROM package_config
+                 UNION ALL SELECT key || ' ' || value FROM install_config
                  UNION ALL SELECT key || ' ' || value FROM entrypoint_config
                  UNION ALL SELECT name || ' entrypoint' FROM entrypoints ORDER BY 1",
             )
@@ -1391,7 +1696,7 @@ mod tests {
             .await
             .unwrap();
         assert!(stored().is_empty());
-        assert!(rows(&c, "SELECT name FROM projects").is_empty());
+        assert!(rows(&c, "SELECT name FROM packages").is_empty());
     }
 
     #[tokio::test]
@@ -1421,9 +1726,9 @@ mod tests {
 
         let c = Connection::open(&path).unwrap();
         c.execute(
-            "INSERT INTO project_config VALUES ('a', 'later', '{\"x\": [1]}');
-             INSERT INTO package_config SELECT id, 'later', '1' FROM packages;
-             INSERT INTO entrypoints (project, explicit, name) VALUES ('a', 0, 'e');
+            "INSERT INTO package_config VALUES ('a', 'later', '{\"x\": [1]}');
+             INSERT INTO install_config SELECT id, 'later', '1' FROM installs;
+             INSERT INTO entrypoints (id, package, explicit, name) VALUES (1, 'a', 0, 'e');
              INSERT INTO entrypoint_config SELECT id, 'later', 'null' FROM entrypoints",
         )
         .unwrap();
@@ -1452,7 +1757,7 @@ mod tests {
 
         let later = "SELECT e.name FROM entrypoint_config JOIN entrypoints AS e ON e.id = entrypoint_id WHERE key = 'later' ORDER BY 1";
         assert_eq!(rows(&c, later), ["d", "e", "f"]);
-        let later = "SELECT value FROM project_config WHERE key = 'later'";
+        let later = "SELECT value FROM package_config WHERE key = 'later'";
         assert_eq!(rows(&c, later), [r#"{"x": [1]}"#]);
     }
 
@@ -1483,9 +1788,9 @@ mod tests {
             ("stow", r#""partly""#),
             ("desktop", "null"),
         ] {
-            c.execute("DELETE FROM project_config").unwrap();
+            c.execute("DELETE FROM package_config").unwrap();
             c.execute(format!(
-                "INSERT INTO project_config VALUES ('a', '{key}', '{value}')"
+                "INSERT INTO package_config VALUES ('a', '{key}', '{value}')"
             ))
             .unwrap();
 
@@ -1510,7 +1815,7 @@ mod tests {
             assert!(error.contains(&expected), "{error}");
         }
 
-        c.execute("INSERT INTO package_config SELECT id, 'repo', '1' FROM packages")
+        c.execute("INSERT INTO install_config SELECT id, 'repo', '1' FROM installs")
             .unwrap();
         let error = db.installs().await.unwrap_err().to_string();
         assert!(error.contains("a 1 with an unknown repo (1)"), "{error}");
@@ -1574,7 +1879,7 @@ mod tests {
     async fn retention() {
         let db = Db::memory().await.unwrap();
 
-        for name in ["a", "b", "c", "d"] {
+        for name in ["a", "f", "c", "e", "b", "d"] {
             let i = install(name, "1");
 
             db.put_archive(ArchiveRow {
@@ -1608,6 +1913,10 @@ mod tests {
 
         assert_eq!(names(db.retained(0).await.unwrap()), ["a"]);
         assert_eq!(names(db.retained(1).await.unwrap()), ["a", "d"]);
-        assert_eq!(names(db.retained(2).await.unwrap()), ["a", "c", "d"]);
+        assert_eq!(names(db.retained(2).await.unwrap()), ["a", "b", "d"]);
+        assert_eq!(
+            names(db.retained(4).await.unwrap()),
+            ["a", "b", "c", "d", "e"]
+        );
     }
 }

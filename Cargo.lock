@@ -2607,6 +2607,7 @@ dependencies = [
  "anyhow",
  "clap",
  "flate2",
+ "getrandom 0.4.4",
  "glob",
  "ico",
  "lzma-rust2",

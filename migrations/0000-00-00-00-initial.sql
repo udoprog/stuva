@@ -9,107 +9,116 @@
 -- constraint is about. Everything else is in the `*_config` table of what it
 -- belongs to, as JSON by a key. Those are in src/db/config.rs, and adding one
 -- takes no migration. What has not been chosen has no row.
+--
+-- A package is something that is installed, regardless of the version, and an
+-- install is one version of it.
+--
+-- An `id` is 64 random bits that are picked in src/db/id.rs. Nothing can be told
+-- from one, so what has an order also has a column for that. Tables do not have
+-- a rowid, so that leaving out the identifier is an error.
 
--- What is installed, regardless of which versions. This is there for as long as
--- any of them is.
-CREATE TABLE projects (
+-- Packages, each of which is there for as long as there is any install of it.
+CREATE TABLE packages (
     name TEXT PRIMARY KEY
 ) STRICT, WITHOUT ROWID;
 
--- What was decided about how to install a project, which applies to every
--- version of it.
-CREATE TABLE project_config (
-    project TEXT NOT NULL REFERENCES projects (name) ON DELETE CASCADE,
+-- What was decided about how to install a package, which applies to every
+-- install of it.
+CREATE TABLE package_config (
+    package TEXT NOT NULL REFERENCES packages (name) ON DELETE CASCADE,
     key TEXT NOT NULL,
     value TEXT NOT NULL CHECK (json_valid(value)),
-    PRIMARY KEY (project, key)
+    PRIMARY KEY (package, key)
 ) STRICT, WITHOUT ROWID;
 
--- Versions of projects which are unpacked.
-CREATE TABLE packages (
+-- Packages at one version, which are unpacked.
+CREATE TABLE installs (
     id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL REFERENCES projects (name),
+    package TEXT NOT NULL REFERENCES packages (name),
     version TEXT NOT NULL,
-    -- Whether this is the version which is exposed.
+    -- Whether this is the install of the package which is exposed.
     active INTEGER NOT NULL DEFAULT 0 CHECK (active IN (0, 1)),
-    -- The order in which versions were last made the active one, which tells
+    -- The order in which installs were last made the active one, which tells
     -- which of them were used most recently.
     activated INTEGER NOT NULL DEFAULT 0,
+    -- The order in which they were installed, which is what they are listed by.
+    sequence INTEGER NOT NULL UNIQUE,
     -- Where the archive comes from, and what it contained.
     url TEXT NOT NULL,
     sha256 BLOB NOT NULL,
-    -- Seconds since the Unix epoch.
+    -- Seconds since the Unix epoch. Several can have the same, so this is not
+    -- what tells the order.
     installed_at INTEGER NOT NULL,
-    UNIQUE (name, version)
-) STRICT;
-
-CREATE UNIQUE INDEX packages_active ON packages (name) WHERE active = 1;
-
--- What else is known about how a version was installed.
-CREATE TABLE package_config (
-    package_id INTEGER NOT NULL REFERENCES packages (id) ON DELETE CASCADE,
-    key TEXT NOT NULL,
-    value TEXT NOT NULL CHECK (json_valid(value)),
-    PRIMARY KEY (package_id, key)
+    UNIQUE (package, version)
 ) STRICT, WITHOUT ROWID;
 
--- Everything unpacked from the archive of a package, which is what the files
--- on disk are compared to in order to tell if they have changed.
+CREATE UNIQUE INDEX installs_active ON installs (package) WHERE active = 1;
+
+-- What else is known about an install.
+CREATE TABLE install_config (
+    install_id INTEGER NOT NULL REFERENCES installs (id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL CHECK (json_valid(value)),
+    PRIMARY KEY (install_id, key)
+) STRICT, WITHOUT ROWID;
+
+-- Everything unpacked from the archive of an install, which is what the files on
+-- disk are compared to in order to tell if they have changed.
 CREATE TABLE files (
-    package_id INTEGER NOT NULL REFERENCES packages (id) ON DELETE CASCADE,
-    -- Relative to the directory of the package.
+    install_id INTEGER NOT NULL REFERENCES installs (id) ON DELETE CASCADE,
+    -- Relative to the directory of the install.
     path TEXT NOT NULL,
     size INTEGER NOT NULL,
     executable INTEGER NOT NULL CHECK (executable IN (0, 1)),
     -- The xxh3 checksum of a file, or else the target of a symbolic link.
     checksum BLOB,
     target TEXT,
-    PRIMARY KEY (package_id, path),
+    PRIMARY KEY (install_id, path),
     CHECK ((checksum IS NULL) <> (target IS NULL))
 ) STRICT, WITHOUT ROWID;
 
--- What was planned for packages to expose to the rest of the system, regardless
+-- What was planned for installs to expose to the rest of the system, regardless
 -- of what the user has decided.
 CREATE TABLE links (
-    package_id INTEGER NOT NULL REFERENCES packages (id) ON DELETE CASCADE,
+    install_id INTEGER NOT NULL REFERENCES installs (id) ON DELETE CASCADE,
     area TEXT NOT NULL,
     dest TEXT NOT NULL,
     source TEXT NOT NULL,
     kind TEXT NOT NULL,
-    PRIMARY KEY (package_id, area, dest)
+    PRIMARY KEY (install_id, area, dest)
 ) STRICT, WITHOUT ROWID;
 
--- What is in place for the versions that are in use. This can be something else
+-- What is in place for the installs that are in use. This can be something else
 -- than what was planned for them, which is what is in `links`.
 CREATE TABLE exposed (
     path TEXT PRIMARY KEY,
-    package_id INTEGER NOT NULL REFERENCES packages (id) ON DELETE CASCADE,
+    install_id INTEGER NOT NULL REFERENCES installs (id) ON DELETE CASCADE,
     area TEXT NOT NULL,
     dest TEXT NOT NULL,
     source TEXT NOT NULL,
     kind TEXT NOT NULL,
     -- The checksum of what is there, if it is a generated file.
     checksum BLOB,
-    UNIQUE (package_id, area, dest)
+    UNIQUE (install_id, area, dest)
 ) STRICT, WITHOUT ROWID;
 
--- What the user has decided about what is run in a project, which applies to
--- every version of it.
+-- What the user has decided about what is run in a package, which applies to
+-- every install of it.
 CREATE TABLE entrypoints (
     id INTEGER PRIMARY KEY,
-    project TEXT NOT NULL REFERENCES projects (name) ON DELETE CASCADE,
+    package TEXT NOT NULL REFERENCES packages (name) ON DELETE CASCADE,
     -- Whether the user has named it, rather than a recipe or a strategy. There
     -- can be one of each with the same name.
     explicit INTEGER NOT NULL CHECK (explicit IN (0, 1)),
     -- What an explicit one is run by, and what an automatic one is called by
     -- what comes up with it.
     name TEXT NOT NULL,
-    -- What it runs, relative to the directory of the package. This is up to each
-    -- version for an automatic one, unless the user has changed it.
+    -- What it runs, relative to the directory of the install. This is up to each
+    -- install for an automatic one, unless the user has changed it.
     path TEXT,
-    UNIQUE (project, explicit, name),
+    UNIQUE (package, explicit, name),
     CHECK (explicit = 0 OR path IS NOT NULL)
-) STRICT;
+) STRICT, WITHOUT ROWID;
 
 -- What has been chosen about an entrypoint.
 CREATE TABLE entrypoint_config (
@@ -134,11 +143,14 @@ CREATE TABLE archives (
     last_modified TEXT
 ) STRICT, WITHOUT ROWID;
 
--- A log of installations, which decides how long archives are kept.
-CREATE TABLE installations (
+-- Everything that has been installed, including what is no longer there. This
+-- decides how long archives are kept.
+CREATE TABLE history (
     id INTEGER PRIMARY KEY,
-    name TEXT NOT NULL,
+    -- The order in which it was installed.
+    sequence INTEGER NOT NULL UNIQUE,
+    package TEXT NOT NULL,
     version TEXT NOT NULL,
     url TEXT NOT NULL,
     installed_at INTEGER NOT NULL
-) STRICT;
+) STRICT, WITHOUT ROWID;
