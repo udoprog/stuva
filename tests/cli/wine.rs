@@ -8,14 +8,14 @@ use crate::Env;
 
 impl Env {
     /// Put something that can be run at a path.
-    fn runnable(&self, path: impl AsRef<Path>) -> String {
+    pub(crate) fn runnable(&self, path: impl AsRef<Path>) -> String {
         let path = path.as_ref();
         self.put(path, b"#!/bin/sh\n");
         self.fs.set_executable(path, true).unwrap();
         path.to_str().unwrap().to_owned()
     }
 
-    fn steam(&self, path: &str) -> PathBuf {
+    pub(crate) fn steam(&self, path: &str) -> PathBuf {
         self.path("share/Steam").join(path)
     }
 
@@ -35,7 +35,7 @@ impl Env {
 
 /// A computer with Wine, Proton in two libraries of Steam that are called the
 /// same, and some in `compatibilitytools.d`.
-async fn gamer() -> Env {
+pub(crate) async fn gamer() -> Env {
     let mut env = Env::new().await;
     env.home = Some(env.path("home"));
     env.runnable(env.path("bin/wine"));
@@ -88,8 +88,7 @@ async fn lists_each_once() {
    proton-hotfix               proton  found  /root/share/Steam/steamapps/common/Proton Hotfix/proton
 "
     );
-    let hint =
-        "such as STUVA_WINE='/root/share/Steam/steamapps/common/Proton - Experimental/proton'\n";
+    let hint = "`stuva entry edit <package> <name> --wine proton-experimental-fa7047`\n";
     assert!(output.stderr.ends_with(hint), "{output:#?}");
     let before = env.wines().await;
 
@@ -155,8 +154,8 @@ async fn remembers_what_is_added() {
     let output = env.ok(&["wine", "add", "./opt/wine-11/bin/wine"]).await;
     let expected = format!("✓ Added {wine} as wine-11\n");
     assert!(output.stderr.contains(&expected), "{output:#?}");
-    let expected = format!("by setting STUVA_WINE='{wine}'\n");
-    assert!(output.stderr.ends_with(&expected), "{output:#?}");
+    let expected = "by using `stuva entry edit <package> <name> --wine wine-11`\n";
+    assert!(output.stderr.ends_with(expected), "{output:#?}");
 
     env.ok(&["wine", "add", &proton, "--as", "Mine"]).await;
 

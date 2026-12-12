@@ -176,6 +176,9 @@ async fn changed_vodka() -> Env {
         .await;
     env.ok(&["entry", "edit", "vodka", "vodka", "--title", "It's"])
         .await;
+    let chosen = ["--wine", "wine", "--prefix", "mine"];
+    env.ok(&[&["entry", "edit", "vodka", "vodka"], &chosen[..]].concat())
+        .await;
     env.ok(&["files", "keep", "vodka", "saves"]).await;
     env.ok(&["files", "ignore", "vodka", "logs"]).await;
     env.put(env.package("vodka/0.7.0/my notes.txt"), "mine");
@@ -195,12 +198,11 @@ async fn what_is_hinted_at_works() {
         let hints = hints(&output);
         assert!(hints.len() > 7, "{output}");
 
-        for (what, command) in hints {
-            if matches!(what.as_str(), "prefixes" | "wine") {
-                assert!(command.starts_with("STUVA_"), "{command}");
-                continue;
-            }
+        for option in [" --wine ", " --no-wine", " --prefix ", " --no-prefix"] {
+            assert!(output.contains(option), "{output}");
+        }
 
+        for (what, command) in hints {
             let path = match what.as_str() {
                 "runs" => "vodka-launcher.exe",
                 "icon" => "icon.svg",
@@ -214,6 +216,8 @@ async fn what_is_hinted_at_works() {
                 .replace("<hardlink|copy|symlink>", "copy")
                 .replace("<link|script|wine>", "script")
                 .replace("<TEXT>", "Title")
+                .replace("<wine|proton|NAME|PATH>", "proton")
+                .replace("<DIR>", "games/prefix")
                 .replace("--as <NAME>", "--as renamed")
                 .replace("<NAME>", "vodka");
             assert!(!filled.contains('<'), "{command}");
@@ -389,6 +393,7 @@ async fn entries() {
   menu      yes
   title     VODKA
   icon      /root/share/stuva/icons/vodka-launcher.png
+  wine      none, since there is no Wine in your PATH nor any Proton in Steam
   prefixes
     wine      /root/share/stuva/prefixes/vodka/wine (not used yet)
     proton    /root/share/stuva/prefixes/vodka/proton (not used yet)
@@ -404,8 +409,8 @@ async fn entries() {
     menu      stuva entry edit vodka vodka-launcher --no-desktop
     title     stuva entry edit vodka vodka-launcher --title <TEXT>
     icon      stuva entry edit vodka vodka-launcher --icon <PATH>
-    prefixes  STUVA_PREFIX=<DIR> vodka-launcher
-    wine      STUVA_WINE=<wine|proton|PATH> vodka-launcher
+    wine      stuva entry edit vodka vodka-launcher --wine <wine|proton|NAME|PATH>
+    prefix    stuva entry edit vodka vodka-launcher --prefix <DIR>
     remove    stuva entry remove vodka vodka-launcher
 ";
 

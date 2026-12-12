@@ -73,7 +73,7 @@ fn larp_update(version: &str) -> Vec<u8> {
 
 /// Release it for each of the given platforms, as they are in file names.
 #[cfg(target_os = "linux")]
-fn release_larp(env: &Env, tag: &str, platforms: &[&str]) {
+pub(crate) fn release_larp(env: &Env, tag: &str, platforms: &[&str]) {
     let mut assets = Vec::new();
 
     for platform in platforms {

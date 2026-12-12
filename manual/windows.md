@@ -79,37 +79,70 @@ by stuva. They are still checked by `stuva verify` and removed by
 
 ## What they are run with
 
-This is determined every time a program is started, so it does not matter if you
-install Wine later, or if Steam updates Proton. The first of these is used:
+Unless you have [chosen something](#choosing-another-one), this is determined
+every time a program is started. It does not matter if you install Wine later, or
+if Steam updates Proton. The first of these is used:
 
-1. What `STUVA_WINE` is set to.
-2. `wine` in your `PATH`.
-3. Proton, if you have installed it through Steam. The newest numbered release
+1. `wine` in your `PATH`.
+2. Proton, if you have installed it through Steam. The newest numbered release
    goes first, followed by Proton Experimental and then those in
    `compatibilitytools.d`, either in the directory of Steam or in
    `/usr/share/steam`.
 
-`STUVA_WINE` can be `wine`, `proton` to use Proton even if there is a Wine, or
-the path of either one:
+### Choosing another one
+
+`stuva entry edit` has `--wine` for what to run a program with. This runs `vodka`
+with Proton, even if there is a Wine:
+
+```text
+> stuva entry edit vodka vodka --wine proton
+· vodka uses the prefix in /home/you/.local/share/stuva/prefixes/vodka/proton from now on, instead of the one in /home/you/.local/share/stuva/prefixes/vodka/wine
+✓ Changed vodka in vodka 0.6.3, which runs vodka.exe with proton
+```
+
+It can be any of these:
+
+* `wine` is the one in your `PATH`.
+* `proton` is the first Proton in the order above, so a newer one is used once
+  you have it.
+* A name in [`stuva wine list`](#seeing-what-there-is), such as
+  `proton-ge-latest`, is always that one.
+* So is a path, such as `~/wine-11/bin/wine`. It is that of the `wine` program or
+  the `proton` script.
+
+It is remembered for that program, and is used for every version of the package
+and from the menu of applications as well. Other programs in the package are run
+like before. Wine and Proton [keep their files in different
+places](#where-they-keep-their-files), so you are told when the program no longer
+finds what it has saved. Nothing is removed, and it is there again if you switch
+back. `--no-wine` goes back to what is found.
+
+Nothing else is used if what you have chosen is gone, since the program would
+start without your saves. It tells you how to choose another one instead:
+
+```text
+> vodka
+/home/you/.local/bin/vodka: /home/you/wine-11/bin/wine was chosen to run this with, but there is nothing there that can be run; choose another one with `stuva entry edit vodka vodka --wine <wine|proton|NAME|PATH>`
+```
+
+If a program does not start from the menu, run it from a terminal to see if this
+is why. `stuva entry info vodka` shows it as well.
+
+### Trying something once
+
+`STUVA_WINE` goes before what you have chosen. It can be `wine`, `proton` or the
+path of either one, but not a name:
 
 ```sh
 STUVA_WINE=proton vodka
 STUVA_WINE=~/wine-11/bin/wine vodka
 ```
 
-If you set it in your shell profile, it might only apply to what you run from a
-terminal. Programs which are started from the menu get their environment from the
-desktop, which does not always read that file. With systemd, put it in
-`~/.config/environment.d/stuva.conf` and log in again:
-
-```text
-STUVA_WINE=proton
-```
-
 ### Seeing what there is
 
 `stuva wine list` shows every Wine and Proton that is found, in the order that
-they are looked for. The one marked with a `*` is what programs are run with:
+they are looked for. The one marked with a `*` is what programs are run with if
+you have not chosen anything for them:
 
 ```text
 > stuva wine list
@@ -118,7 +151,7 @@ they are looked for. The one marked with a `*` is what programs are run with:
    proton-experimental-12e926  proton  found  /mnt/games/SteamLibrary/steamapps/common/Proton - Experimental/proton
    proton-ge-latest            proton  found  /home/you/.steam/root/compatibilitytools.d/Proton-GE Latest/proton
    proton-hotfix               proton  found  /mnt/games/SteamLibrary/steamapps/common/Proton Hotfix/proton
-· use another one by setting STUVA_WINE to its path, such as STUVA_WINE='/home/you/.steam/root/steamapps/common/Proton - Experimental/proton'
+· run something with another one by using `stuva entry edit <package> <name> --wine proton-experimental-2b7eec`
 ```
 
 After the `*` is what it is called, whether it is a Wine or a Proton, how stuva
@@ -137,20 +170,23 @@ it:
 ```text
 > stuva wine add ~/wine-11/bin/wine
 ✓ Added /home/you/wine-11/bin/wine as wine-11
-· run something with it by setting STUVA_WINE='/home/you/wine-11/bin/wine'
+· run something with it by using `stuva entry edit <package> <name> --wine wine-11`
 ```
 
 It is named after the directory that it is in, or what you tell with `--as`. From
 then on it is listed as `added`, or as `missing` while there is nothing at its
 path. Adding one does not change what programs are run with.
 
-`stuva wine remove wine-11` forgets about it, and leaves its files alone.
+`stuva wine remove wine-11` forgets about it, and leaves its files alone. Programs
+that you have chosen it for are still run with it, and you are told which ones
+those are.
 
 ## Where they keep their files
 
 Wine and Proton keep a directory with a `C:` drive and settings, which is called
 a prefix. Every package gets its own, so what one program does to its settings
-does not affect another. `stuva info` shows where they are:
+does not affect another. `stuva info` shows where they are, and what each program
+uses:
 
 ```text
 > stuva info vodka
@@ -158,6 +194,10 @@ vodka
   platform  windows, as chosen
   menu      yes
   keeps     *.ini, launcher-config.json, *-portable.txt, mods, … (by the recipe)
+  run with
+    vodka, vodka-launcher
+      wine      wine, as found (/usr/bin/wine)
+      prefix    /home/you/.local/share/stuva/prefixes/vodka/wine
   prefixes
     wine      /home/you/.local/share/stuva/prefixes/vodka/wine
     proton    /home/you/.local/share/stuva/prefixes/vodka/proton (not used yet)
@@ -169,7 +209,8 @@ If you switch between the two, what you have saved with one is not there with th
 other. Each is created the first time that it is used, which takes a moment and
 can take up more than a gigabyte.
 
-All programs of a package use the same ones, and so do all of its installs.
+All programs of a package use the same ones unless you [choose
+another](#using-another-prefix), and so do all of its installs.
 Updating it or switching to another version keeps your saves and settings. This
 is not so for what a program saves next to itself rather than on the `C:` drive,
 which you can [have stuva keep](files.md).
@@ -200,8 +241,9 @@ WINEPREFIX=~/.local/share/stuva/prefixes/vodka/wine winecfg
 Some programs for Windows come with scripts that run them on Linux, which stuva
 exposes instead of the program itself if there is a [recipe](recipes.md) for it.
 Those scripts choose which Wine or Proton to use, so `STUVA_WINE` does not affect
-them. They get a prefix of their own through `WINEPREFIX`, which `stuva info`
-shows as `scripts`. `STUVA_PREFIX` works for them as well.
+them and `--wine` is refused. They get a prefix of their own through
+`WINEPREFIX`, which `stuva info` shows as `scripts`. `--prefix` and
+`STUVA_PREFIX` work for them as well.
 
 Such scripts can also keep files elsewhere, such as saves in a directory of
 their own in `~/.local/share`. stuva does not know about those, and never removes
@@ -227,10 +269,29 @@ lead to, such as the rest of your system which is the `Z:` drive. As long as any
 install is left the prefixes are too, so `stuva prune` and `stuva update` do not
 touch them.
 
-### Using another one
+### Using another prefix
 
-Set `STUVA_PREFIX` to the directory to use instead, which is created if it is
-missing. It is up to you to look after that one, and stuva never removes it:
+`--prefix` is the directory for a program to use instead, such as one that you
+already have:
+
+```text
+> stuva entry edit vodka vodka --prefix ~/games/vodka
+· vodka uses the prefix in /home/you/games/vodka from now on, instead of the one in /home/you/.local/share/stuva/prefixes/vodka/wine
+✓ Changed vodka in vodka 0.6.3, which uses Wine to run vodka.exe
+```
+
+It is remembered in the same way as `--wine`, and `--no-prefix` goes back to that
+of the package. The directory is created once the program is run if it is
+missing. It is yours to look after: stuva never removes it, not even along with
+the package. One inside of stuva's own directory is refused, since what is in
+there can be removed.
+
+The same directory is used with both Wine and Proton, but Proton has its `C:`
+drive in `pfx` inside of it. You are told if there already is something from the
+other one.
+
+To try a directory once, set `STUVA_PREFIX`, which goes before what you have
+chosen:
 
 ```sh
 STUVA_PREFIX=~/games/prefix vodka

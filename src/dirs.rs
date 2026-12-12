@@ -23,8 +23,9 @@ use anyhow::{Context, Result, bail};
 use crate::config::Config;
 use crate::current::CURRENT;
 use crate::fs::Filesystem;
-use crate::strategy::Area;
+use crate::strategy::{Area, LinkKind};
 use crate::system::Env;
+use crate::wine;
 
 /// Where Steam is in the home directory if it is from Flathub.
 const FLATPAK_STEAM: &str = ".var/app/com.valvesoftware.Steam/.local/share/Steam";
@@ -36,6 +37,8 @@ pub struct Dirs {
     pub bin: PathBuf,
     /// `~/.local/share`, where everything else is exposed.
     pub data: PathBuf,
+    /// `~/.local/share/stuva`, which has nothing but what belongs to stuva.
+    pub own: PathBuf,
     /// `~/.local/share/stuva/packages`, where archives are unpacked.
     pub packages: PathBuf,
     /// `~/.local/share/stuva/prefixes`, where programs for Windows keep their
@@ -75,6 +78,36 @@ pub struct Prefix {
     pub proton: PathBuf,
     /// The `WINEPREFIX` of scripts which run something through Wine.
     pub scripts: PathBuf,
+}
+
+impl Prefix {
+    /// The same for something that the user has chosen a directory for, which is
+    /// used whatever it is run with. It never becomes a part of `dir`, which is
+    /// what is removed along with the package.
+    pub fn chosen(self, chosen: Option<&Path>) -> Self {
+        match chosen {
+            Some(path) => Self {
+                dir: self.dir,
+                wine: path.to_owned(),
+                proton: path.to_owned(),
+                scripts: path.to_owned(),
+            },
+            None => self,
+        }
+    }
+
+    /// The one that is used by something which is run through either Wine or
+    /// Proton, or by scripts which run something through Wine.
+    pub fn of(&self, link: LinkKind, kind: Option<wine::Kind>) -> Option<&Path> {
+        match (link, kind) {
+            (LinkKind::WineWrapper, _) => Some(&self.scripts),
+            (LinkKind::Wine, Some(wine::Kind::Wine)) => Some(&self.wine),
+            (LinkKind::Wine, Some(wine::Kind::Proton)) => Some(&self.proton),
+            // It does not matter which one it is.
+            (LinkKind::Wine, None) if self.wine == self.proton => Some(&self.wine),
+            _ => None,
+        }
+    }
 }
 
 impl Env {
@@ -165,6 +198,7 @@ impl Dirs {
             .collect(),
             system_steam: PathBuf::from("/usr/share/steam"),
             data,
+            own,
         })
     }
 

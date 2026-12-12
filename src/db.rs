@@ -500,12 +500,14 @@ impl Write {
 }
 
 /// What to store for the choices about any entrypoint.
-fn chosen(choices: &Choices) -> [Setting; 4] {
+fn chosen(choices: &Choices) -> [Setting; 6] {
     let Choices {
         kind,
         desktop,
         title,
         icon,
+        wine,
+        prefix,
     } = choices;
 
     [
@@ -513,6 +515,8 @@ fn chosen(choices: &Choices) -> [Setting; 4] {
         config::DESKTOP.set(desktop.as_ref()),
         config::TITLE.set(title.as_ref()),
         config::ICON.set(icon.as_ref()),
+        config::WINE.set(wine.as_ref()),
+        config::PREFIX.set(prefix.as_ref()),
     ]
 }
 
@@ -721,6 +725,8 @@ impl Db {
                 desktop: config.get(config::DESKTOP)?,
                 title: config.get(config::TITLE)?,
                 icon: config.get(config::ICON)?,
+                wine: config.get(config::WINE)?,
+                prefix: config.get(config::PREFIX)?,
             };
 
             if row.explicit {
@@ -1025,6 +1031,7 @@ mod tests {
     use crate::platform::Platform;
     use crate::recipe::Choice;
     use crate::strategy::{Area, Link, LinkKind};
+    use crate::wine::Runner;
 
     fn install(name: &str, version: &str) -> NewInstall {
         NewInstall {
@@ -1172,6 +1179,8 @@ mod tests {
                 desktop: kind.map(|_| true),
                 title: kind.map(|_| String::from("C \n%")),
                 icon: kind.and_then(|_| Icon::from_text("00112233445566778899aabbccddeeff.svg")),
+                wine: kind.and_then(|_| Runner::from_text("/a 'b/proton")),
+                prefix: kind.map(|_| String::from("/c d")),
             },
         };
 
@@ -1941,6 +1950,8 @@ mod tests {
             ("kind", r#""flatpak""#),
             ("icon", r#""../a.svg""#),
             ("title", "true"),
+            ("wine", r#""bottles""#),
+            ("prefix", "1"),
         ] {
             c.execute("DELETE FROM entrypoint_config").unwrap();
             c.execute(format!(

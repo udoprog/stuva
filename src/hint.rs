@@ -1,16 +1,20 @@
 //! Commands which change what is shown, for the user to copy.
 
 use std::fmt::{self, Write};
+use std::iter;
 
 use reqwest::Url;
 
 use crate::archive::Archive;
 use crate::db::Install;
+use crate::entry::Choices;
 use crate::expose::argument;
 use crate::identify::{self, Evidence, Identity};
 use crate::platform::Host;
 use crate::source;
+use crate::strategy::LinkKind;
 use crate::ui::sanitize;
+use crate::wine::RUNNERS;
 
 /// How many names to write a command for each of, rather than one which takes
 /// any of them.
@@ -44,15 +48,29 @@ impl Hints {
         }
     }
 
-    /// Add how to choose what programs for Windows are run with. This is only
-    /// up to the environment, and not something that stuva remembers.
-    pub fn wine(&mut self, program: &str, uses_wine: bool) {
-        self.add("prefixes", format!("STUVA_PREFIX=<DIR> {program}"));
+    /// Add how to choose what programs of a package are run with, which are those
+    /// that use Wine in some way.
+    pub fn wine(&mut self, package: &str, programs: &[(&str, LinkKind, Choices)]) {
+        type Program<'a> = (&'a str, LinkKind, Choices);
+
+        let mut add = |what, option: &str, is_for: fn(&Program<'_>) -> bool| {
+            let mut names = programs.iter().filter(|p| is_for(p)).map(|p| p.0);
+
+            if let Some(first) = names.next() {
+                let name = only(iter::once(first).chain(names));
+                let package = argument(package);
+                self.add(what, format!("stuva entry edit {package} {name} {option}"));
+            }
+        };
 
         // Scripts choose on their own.
-        if uses_wine {
-            self.add("wine", format!("STUVA_WINE=<wine|proton|PATH> {program}"));
-        }
+        let wine = format!("--wine {RUNNERS}");
+        add("wine", &wine, |(_, kind, _)| *kind == LinkKind::Wine);
+        add("wine", "--no-wine", |(.., choices)| choices.wine.is_some());
+        add("prefix", "--prefix <DIR>", |_| true);
+        add("prefix", "--no-prefix", |(.., choices)| {
+            choices.prefix.is_some()
+        });
     }
 
     /// Write all of them below everything else.

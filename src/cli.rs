@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Result, bail};
+use clap::builder::{NonEmptyStringValueParser, TypedValueParser};
 use clap::{ArgAction, Args, Parser, Subcommand};
 
 use crate::app::{self, AddOptions, App, EditOptions, Options};
@@ -13,7 +14,7 @@ use crate::current::How;
 use crate::db::Install;
 use crate::dirs::Dirs;
 use crate::entry::{Choices, Kind, Wanted};
-use crate::expose::quote_shell;
+use crate::expose::argument;
 use crate::icon::Image;
 use crate::identify;
 use crate::info;
@@ -197,8 +198,9 @@ enum Command {
     /// Show what there is to run programs for Windows with, and add to it.
     ///
     /// Wine is found in your PATH and Proton in Steam. Programs look for them
-    /// each time that they start, and use the first one unless STUVA_WINE is
-    /// set to the path of another.
+    /// each time that they start, and use the first one. `stuva entry edit
+    /// --wine` chooses another one for a program, and STUVA_WINE goes before
+    /// that.
     Wine {
         #[command(subcommand)]
         command: WineCommand,
@@ -307,6 +309,13 @@ enum EntryCommand {
         path: Option<String>,
         #[command(flatten)]
         choices: ChoiceArgs,
+        /// Go back to running it with what is found.
+        #[arg(long, conflicts_with = "wine")]
+        no_wine: bool,
+        /// Go back to the Wine prefix that belongs to the package. What is in
+        /// the other one is left as it is.
+        #[arg(long, conflicts_with = "prefix")]
+        no_prefix: bool,
         /// Go back to how it was before any changes, apart from those which are
         /// made at the same time.
         ///
@@ -392,11 +401,24 @@ struct ChoiceArgs {
     /// .ico file. It is copied, so the file is not needed after that.
     #[arg(long, value_name = "PATH")]
     icon: Option<PathBuf>,
+    /// What to run it with if it is for Windows, instead of what is found first.
+    ///
+    /// This is `wine`, `proton` for the best one there is, the name of one in
+    /// `stuva wine list` or the path of one. Setting STUVA_WINE goes before it.
+    #[arg(long, value_name = "WINE", value_parser = NonEmptyStringValueParser::new())]
+    wine: Option<String>,
+    /// The directory to use as its Wine prefix, instead of the one that belongs
+    /// to the package.
+    ///
+    /// It is created if it is missing, and never removed by stuva. Setting
+    /// STUVA_PREFIX goes before it.
+    #[arg(long, value_name = "DIR", value_parser = NonEmptyStringValueParser::new().map(PathBuf::from))]
+    prefix: Option<PathBuf>,
 }
 
 impl ChoiceArgs {
     /// The icon still has to be stored if there is one.
-    async fn choices(self, system: &System) -> Result<(Choices, Option<Image>)> {
+    async fn choices(self, app: &App, system: &System) -> Result<(Choices, Option<Image>)> {
         let image = match self.icon {
             Some(path) => {
                 let path = match &system.env.current_dir {
@@ -410,7 +432,19 @@ impl ChoiceArgs {
             None => None,
         };
 
+        let wine = match self.wine {
+            Some(wine) => Some(app.choose_wine(&system.env, wine).await?),
+            None => None,
+        };
+
+        let prefix = match self.prefix {
+            Some(prefix) => Some(app.choose_prefix(&system.env, prefix).await?),
+            None => None,
+        };
+
         let choices = Choices {
+            wine,
+            prefix,
             kind: self.kind,
             desktop: (self.desktop || self.no_desktop).then_some(self.desktop),
             title: self.title,
@@ -435,7 +469,7 @@ enum WineCommand {
     List,
     /// Add a Wine or Proton which is somewhere else than where stuva looks.
     ///
-    /// This does not change which one is used.
+    /// This does not change which one is used. `stuva entry edit --wine` does.
     Add {
         /// The `wine` program of a Wine, or the `proton` script of a Proton.
         path: PathBuf,
@@ -604,7 +638,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
         }
         Command::Info { packages } => {
             let installs = select(&app, &packages).await?;
-            let text = info::describe(&app, &installs).await?;
+            let text = info::describe(&app, env, &installs).await?;
             ui.close();
             ui.print(&text);
             Ok(true)
@@ -629,7 +663,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                 choices,
                 force,
             } => {
-                let (choices, image) = choices.choices(system).await?;
+                let (choices, image) = choices.choices(&app, system).await?;
 
                 let options = AddOptions {
                     name,
@@ -639,7 +673,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                 };
 
                 let _lock = app.lock().await?;
-                app.add_entrypoint(&package, path.as_deref(), options)
+                app.add_entrypoint(env, &package, path.as_deref(), options)
                     .await?;
                 check_path(&app, system);
                 Ok(true)
@@ -650,37 +684,36 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                 new_name,
                 path,
                 choices,
+                no_wine,
+                no_prefix,
                 reset,
                 force,
             } => {
-                let (choices, image) = choices.choices(system).await?;
+                let (choices, image) = choices.choices(&app, system).await?;
 
                 let options = EditOptions {
                     reset,
                     name: new_name,
                     path,
                     choices,
+                    no_wine,
+                    no_prefix,
                     image,
                     force,
                 };
 
-                let nothing = !options.reset
-                    && options.name.is_none()
-                    && options.path.is_none()
-                    && options.choices == Choices::default();
-
-                if nothing {
+                if options.is_empty() {
                     bail!(
                         "tell what to change about {name}, see `stuva entry edit --help` for what there is"
                     );
                 }
 
                 let _lock = app.lock().await?;
-                app.edit_entrypoint(&package, &name, options).await?;
+                app.edit_entrypoint(env, &package, &name, options).await?;
                 Ok(true)
             }
             EntryCommand::Info { package, name } => {
-                let text = info::describe_entry(&app, package.as_deref(), &name).await?;
+                let text = info::describe_entry(&app, env, package.as_deref(), &name).await?;
                 ui.close();
                 ui.print(&text);
                 Ok(true)
@@ -974,8 +1007,8 @@ fn tell_default(wines: &Wines) {
 
             if let Some(other) = other {
                 tracing::info!(
-                    "use another one by setting {VARIABLE} to its path, such as {VARIABLE}={}",
-                    quote_shell(&other.path.to_string_lossy())
+                    "run something with another one by using `stuva entry edit <package> <name> --wine {}`",
+                    argument(&other.name)
                 );
             } else if used.is_none() {
                 tracing::info!(

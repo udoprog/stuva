@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
@@ -23,6 +23,7 @@ use crate::icon::Icon;
 use crate::platform::{Host, Os, Platform};
 use crate::strategy::{Area, Link, LinkKind, Plan};
 use crate::tree::Tree;
+use crate::wine::Runner;
 
 /// How something in an install is run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -85,6 +86,10 @@ pub struct Choices {
     pub title: Option<String>,
     /// Its icon there.
     pub icon: Option<Icon>,
+    /// What to run it with, if it is for Windows.
+    pub wine: Option<Runner>,
+    /// The directory to use as its Wine prefix, which belongs to the user.
+    pub prefix: Option<String>,
 }
 
 impl Choices {
@@ -94,6 +99,8 @@ impl Choices {
         self.desktop = other.desktop.or(self.desktop);
         self.title = other.title.or(self.title.take());
         self.icon = other.icon.or(self.icon);
+        self.wine = other.wine.or(self.wine.take());
+        self.prefix = other.prefix.or(self.prefix.take());
     }
 }
 
@@ -245,8 +252,8 @@ fn program<'a>(links: &'a [Link], name: &str) -> Option<&'a Link> {
         .find(|link| link.area == Area::Bin && link.dest == name)
 }
 
-/// What programs are called because of the user, which is needed to generate
-/// desktop entries for them.
+/// What programs are called because of the user and what they are run with,
+/// which is needed to generate desktop entries and scripts for them.
 #[derive(Debug, Default, Clone)]
 pub struct Names {
     /// What is exposed instead of the commands in the desktop entries of an
@@ -256,6 +263,10 @@ pub struct Names {
     titles: BTreeMap<String, String>,
     /// Icons in the menu, by what is exposed.
     icons: BTreeMap<String, Icon>,
+    /// What to run those for Windows with, by what is exposed.
+    wines: BTreeMap<String, Runner>,
+    /// The Wine prefixes of the user, by what is exposed.
+    prefixes: BTreeMap<String, PathBuf>,
 }
 
 impl Names {
@@ -272,6 +283,16 @@ impl Names {
     /// The icon that the user has chosen for what is exposed as `name`.
     pub fn icon(&self, name: &str) -> Option<&Icon> {
         self.icons.get(name)
+    }
+
+    /// What the user has chosen to run what is exposed as `name` with.
+    pub fn wine(&self, name: &str) -> Option<&Runner> {
+        self.wines.get(name)
+    }
+
+    /// The Wine prefix that the user has chosen for what is exposed as `name`.
+    pub fn prefix(&self, name: &str) -> Option<&Path> {
+        self.prefixes.get(name).map(PathBuf::as_path)
     }
 }
 
@@ -448,11 +469,16 @@ impl Target<'_> {
 }
 
 impl Entrypoints {
+    /// What has been chosen about everything, by what it is run by.
+    pub fn choices(&self) -> impl Iterator<Item = (&str, &Choices)> {
+        let explicit = self.explicit.iter().map(|e| (e.name.as_str(), &e.choices));
+        let modified = self.modified.iter().map(|e| (e.name(), &e.choices));
+        explicit.chain(modified)
+    }
+
     /// The icons that the user has chosen.
     pub fn icons(&self) -> impl Iterator<Item = &Icon> {
-        let explicit = self.explicit.iter().map(|entry| &entry.choices);
-        let modified = self.modified.iter().map(|entry| &entry.choices);
-        explicit.chain(modified).filter_map(|c| c.icon.as_ref())
+        self.choices().filter_map(|(_, c)| c.icon.as_ref())
     }
 
     /// Who came up with what is run by `name`.
@@ -547,9 +573,17 @@ impl Entrypoints {
             .chain(self.modified.iter().map(Modified::name));
 
         for name in decided {
-            let Some(Choices { title, icon, .. }) = in_place(name) else {
+            let Some(choices) = in_place(name) else {
                 continue;
             };
+
+            let Choices {
+                title,
+                icon,
+                wine,
+                prefix,
+                ..
+            } = choices;
 
             if let Some(title) = title {
                 names.titles.insert(name.to_owned(), title.clone());
@@ -557,6 +591,16 @@ impl Entrypoints {
 
             if let Some(icon) = icon {
                 names.icons.insert(name.to_owned(), *icon);
+            }
+
+            if let Some(wine) = wine {
+                names.wines.insert(name.to_owned(), wine.clone());
+            }
+
+            if let Some(prefix) = prefix {
+                names
+                    .prefixes
+                    .insert(name.to_owned(), PathBuf::from(prefix));
             }
         }
 

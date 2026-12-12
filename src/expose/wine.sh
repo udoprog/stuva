@@ -1,12 +1,28 @@
 # Any WINEPREFIX or STEAM_COMPAT_DATA_PATH which already is set is for something
 # else, so only STUVA_PREFIX changes which prefix is used.
 
+# Nothing else is used in place of what was chosen, since that has another prefix
+# without any of what the program has saved.
+gone() {
+    printf '%s\n' "$0: $chosen was chosen to run this with, but $1; choose another one with \`$edit\`" >&2
+    exit 127
+}
+
 # What to run it with is found out every time, since it might be updated or
-# moved. STUVA_WINE is `wine`, `proton`, or the path of either.
-wine=${STUVA_WINE:-}
+# moved. STUVA_WINE is `wine`, `proton`, or the path of either. So is what was
+# chosen for this program, which only is used without it.
+wine=${STUVA_WINE:-$chosen}
 
 if [ -z "$wine" ] && command -v wine >/dev/null 2>&1; then
     wine=wine
+fi
+
+if [ -z "${STUVA_WINE:-}" ]; then
+    case "$chosen" in
+    "" | proton) ;;
+    wine) command -v wine >/dev/null 2>&1 || gone "there is none in your PATH" ;;
+    *) { [ -f "$chosen" ] && [ -x "$chosen" ]; } || gone "there is nothing there that can be run" ;;
+    esac
 fi
 
 case "${wine:-proton}" in
@@ -67,6 +83,7 @@ case "$wine" in
 esac
 
 if [ -z "$proton" ]; then
+    [ -n "${STUVA_WINE:-}" ] || [ -z "$chosen" ] || gone "there is none in Steam"
     echo "$0: this is a program for Windows, which needs Wine, or Proton from Steam, to be installed" >&2
     exit 127
 fi

@@ -1,14 +1,18 @@
 //! Keeping track of what to run programs for Windows with.
 
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Result, bail};
 
 use super::{App, path_text};
 use crate::blocking::run_blocking;
-use crate::expose::quote_shell;
+use crate::entry::Choices;
+use crate::expose::argument;
+use crate::report;
+use crate::strategy::{Link, LinkKind};
 use crate::system::Env;
-use crate::wine::{self, Origin, VARIABLE, Wines};
+use crate::wine::{self, Kind, Origin, RUNNERS, Runner, Used, Wine, Wines};
 
 impl App {
     /// Every Wine and Proton there is.
@@ -16,6 +20,153 @@ impl App {
         let added = self.db.wines().await?;
         let (fs, dirs, env) = (self.fs.clone(), self.dirs.clone(), env.clone());
         run_blocking(move || Ok(Wines::find(&*fs, &env, &dirs, added))).await
+    }
+
+    /// Work out what the user means by what to run something with.
+    pub async fn choose_wine(&self, env: &Env, text: String) -> Result<Runner> {
+        let wines = self.wines(env).await?;
+        let (fs, env) = (self.fs.clone(), env.clone());
+        run_blocking(move || wines.choose(&*fs, &env, &text)).await
+    }
+
+    /// Make sure that a directory can be used as the Wine prefix of something.
+    pub async fn choose_prefix(&self, env: &Env, path: PathBuf) -> Result<String> {
+        let (fs, dirs, env) = (self.fs.clone(), self.dirs.clone(), env.clone());
+        run_blocking(move || path_text(&wine::check_prefix(&*fs, &env, &dirs, &path)?)).await
+    }
+
+    /// What something is run with at the moment, for each of what can have been
+    /// chosen for it.
+    pub async fn used(&self, env: &Env, chosen: Vec<Option<Runner>>) -> Result<Vec<Used>> {
+        let wines = self.wines(env).await?;
+        let fs = self.fs.clone();
+
+        run_blocking(move || {
+            let used = chosen.into_iter().map(|chosen| wines.used(&*fs, chosen));
+            Ok(used.collect())
+        })
+        .await
+    }
+
+    /// Make sure that what was asked for is of use to how something is run.
+    pub(super) fn check_wine(link: &Link, wine: bool, prefix: bool) -> Result<()> {
+        let name = &link.dest;
+
+        let option = match (wine, prefix) {
+            (true, true) => "--wine and --prefix are",
+            (true, false) => "--wine is",
+            (false, true) => "--prefix is",
+            (false, false) => return Ok(()),
+        };
+
+        match link.kind {
+            LinkKind::Wine => Ok(()),
+            LinkKind::WineWrapper if !wine => Ok(()),
+            LinkKind::WineWrapper => bail!(
+                "{name} is a script which chooses what to run with on its own, so --wine makes no difference to it while --prefix does"
+            ),
+            _ => bail!(
+                "{option} for what is run through Wine, while {name} {} {}",
+                report::how(link.kind),
+                link.source
+            ),
+        }
+    }
+
+    /// Tell what follows from something being run with another Wine or Proton,
+    /// or with another prefix. Each prefix has its own saves and settings.
+    pub(super) async fn tell_wine(
+        &self,
+        env: &Env,
+        package: &str,
+        link: &Link,
+        before: Option<&Choices>,
+        after: &Choices,
+    ) -> Result<()> {
+        let unchanged = Choices::default();
+        let was = before.unwrap_or(&unchanged);
+
+        let name = &link.dest;
+
+        if !matches!(link.kind, LinkKind::Wine | LinkKind::WineWrapper) {
+            if after.wine.is_some() || after.prefix.is_some() {
+                tracing::info!(
+                    "{name} is not run through Wine, so what was chosen for that is not used for now"
+                );
+            }
+
+            return Ok(());
+        }
+
+        if was.wine == after.wine && was.prefix == after.prefix {
+            return Ok(());
+        }
+
+        let used = self
+            .used(env, vec![was.wine.clone(), after.wine.clone()])
+            .await?;
+
+        let [used_before, used_after] = used.as_slice() else {
+            return Ok(());
+        };
+
+        if link.kind == LinkKind::Wine
+            && let Some(missing) = used_after.missing()
+        {
+            tracing::warn!("{name} can't be run for now, since {missing}");
+        }
+
+        let prefix = |choices: &Choices, used: &Used| {
+            let chosen = choices.prefix.as_deref().map(Path::new);
+            let prefix = self.dirs.prefix(package).chosen(chosen);
+            prefix.of(link.kind, used.kind).map(Path::to_owned)
+        };
+
+        let old = prefix(was, used_before).filter(|_| before.is_some());
+
+        let Some(new) = prefix(after, used_after) else {
+            return Ok(());
+        };
+
+        // There is no telling what scripts keep in theirs.
+        let kind = used_after.kind.filter(|_| link.kind == LinkKind::Wine);
+
+        let fs = self.fs.clone();
+
+        let (new, old, other) = run_blocking(move || {
+            let old = old
+                .filter(|old| *old != new)
+                .map(|old| (fs.canonicalize(&old).is_ok(), old));
+            let other = kind.and_then(|kind| wine::other_prefix(&*fs, &new, kind));
+            Ok((new, old, other))
+        })
+        .await?;
+
+        let new = new.display();
+
+        match old {
+            Some((true, old)) => tracing::warn!(
+                "{name} uses the prefix in {new} from now on, which does not have what was saved on the C: drive before; that still is in {}",
+                old.display()
+            ),
+            Some((false, old)) => tracing::info!(
+                "{name} uses the prefix in {new} from now on, instead of the one in {}",
+                old.display()
+            ),
+            None => {}
+        }
+
+        match other {
+            Some(Kind::Proton) => tracing::warn!(
+                "{new} has been used with Proton, which keeps its C: drive in `pfx` in it, so {name} does not find what was saved there"
+            ),
+            Some(Kind::Wine) => tracing::warn!(
+                "{new} has been used with Wine, while Proton keeps its C: drive in `pfx` in it, so {name} does not find what was saved with Wine"
+            ),
+            None => {}
+        }
+
+        Ok(())
     }
 
     /// Add a Wine or Proton which is not found otherwise, or give another name
@@ -47,8 +198,8 @@ impl App {
         }
 
         tracing::info!(
-            "run something with it by setting {VARIABLE}={}",
-            quote_shell(&path)
+            "run something with it by using `stuva entry edit <package> <name> --wine {}`",
+            argument(&wine.name)
         );
 
         Ok(())
@@ -68,6 +219,7 @@ impl App {
             );
         }
 
+        let users = self.run_with(wine).await?;
         self.db.delete_wine(wine.name.clone()).await?;
 
         task.done(format!(
@@ -75,6 +227,41 @@ impl App {
             wine.name
         ));
 
+        for (package, name) in users {
+            tracing::info!(
+                "{name} in {package} still is run with {path}, use `stuva entry edit {} {} --wine {RUNNERS}` to change that",
+                argument(&package),
+                argument(&name)
+            );
+        }
+
         Ok(())
+    }
+
+    /// The package and name of everything that a Wine or Proton has been chosen
+    /// for.
+    async fn run_with(&self, wine: &Wine) -> Result<Vec<(String, String)>> {
+        let installs = self.db.installs().await?;
+        let packages = installs.into_iter().map(|install| install.name);
+        let mut chosen = Vec::new();
+
+        for package in packages.collect::<BTreeSet<_>>() {
+            let entrypoints = self.db.entrypoints(&package).await?;
+
+            for (name, choices) in entrypoints.choices() {
+                if let Some(Runner::Path(path)) = &choices.wine {
+                    chosen.push((PathBuf::from(path), package.clone(), name.to_owned()));
+                }
+            }
+        }
+
+        let (fs, wine) = (self.fs.clone(), wine.clone());
+
+        run_blocking(move || {
+            chosen.retain(|(path, ..)| wine.is_at(&*fs, path));
+            let users = chosen.into_iter().map(|(_, package, name)| (package, name));
+            Ok(users.collect())
+        })
+        .await
     }
 }

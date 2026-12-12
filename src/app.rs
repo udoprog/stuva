@@ -44,12 +44,13 @@ use crate::platform::{Host, Platform};
 use crate::recipe::{Choice, Fit, Recipe, Recipes, Subject};
 use crate::report::{self, Inspection};
 use crate::source::{self, Source};
-use crate::strategy::{self, Area, Link, Outcome, Plan};
-use crate::system::System;
+use crate::strategy::{self, Area, Link, LinkKind, Outcome, Plan};
+use crate::system::{Env, System};
 use crate::tree::{NodeKind, Tree, confine};
 use crate::ui::{self, Task, Ui};
 use crate::unpack::{self, Change};
 use crate::version;
+use crate::wine::Used;
 
 /// The directory which archives are unpacked to before they are moved in
 /// place. Names of packages can't start with a dot.
@@ -203,10 +204,37 @@ pub struct EditOptions {
     /// The file to run.
     pub path: Option<String>,
     pub choices: Choices,
+    /// Go back to what is found to run it with.
+    pub no_wine: bool,
+    /// Go back to the Wine prefix of the package.
+    pub no_prefix: bool,
     /// What is in the icon that was chosen.
     pub image: Option<Image>,
     /// Replace what is in the way.
     pub force: bool,
+}
+
+impl EditOptions {
+    /// Whether there is nothing to change.
+    pub fn is_empty(&self) -> bool {
+        !(self.reset || self.no_wine || self.no_prefix)
+            && self.name.is_none()
+            && self.path.is_none()
+            && self.choices == Choices::default()
+    }
+
+    /// Change what has been chosen before.
+    fn apply(&self, choices: &mut Choices) {
+        if self.no_wine {
+            choices.wine = None;
+        }
+
+        if self.no_prefix {
+            choices.prefix = None;
+        }
+
+        choices.apply(self.choices.clone());
+    }
 }
 
 /// Something that a package is run by.
@@ -2860,6 +2888,7 @@ impl App {
     /// Name something to run in a package.
     pub async fn add_entrypoint(
         &self,
+        env: &Env,
         spec: &str,
         path: Option<&str>,
         options: AddOptions,
@@ -2929,11 +2958,23 @@ impl App {
         };
 
         let exposure = self.exposure(&install, entrypoints).await?;
+        let link = exposure.program(&name);
+
+        if let Some(link) = link {
+            let Choices { wine, prefix, .. } = &entry.choices;
+            Self::check_wine(link, wine.is_some(), prefix.is_some())?;
+        }
+
         self.change_entrypoints(&install, &exposure, changes, options.image, options.force)
             .await?;
 
+        if let Some(link) = link {
+            self.tell_wine(env, &install.name, link, None, &entry.choices)
+                .await?;
+        }
+
         let state = self
-            .state(&install, &policy, &exposure, &name, &entry.choices)
+            .state(env, &install, &policy, &exposure, &name, &entry.choices)
             .await?;
 
         let instead = if instead {
@@ -2949,6 +2990,7 @@ impl App {
     /// Change something that a package is run by.
     pub async fn edit_entrypoint(
         &self,
+        env: &Env,
         spec: &str,
         name: &str,
         options: EditOptions,
@@ -2978,6 +3020,8 @@ impl App {
         };
 
         let mut changes = Changes::default();
+        let chooses_wine = options.choices.wine.is_some();
+        let chooses_prefix = options.choices.prefix.is_some();
 
         let (target, choices) =
             if let Some(i) = before.explicit.iter().position(|entry| entry.name == name) {
@@ -2987,9 +3031,9 @@ impl App {
                     entry.choices = Choices::default();
                 }
 
+                options.apply(&mut entry.choices);
                 entry.name = options.name.unwrap_or(entry.name);
                 entry.path = path.unwrap_or(entry.path);
-                entry.choices.apply(options.choices);
 
                 if options.reset {
                     changes.forget.push(name.to_owned());
@@ -3020,6 +3064,8 @@ impl App {
                     .iter()
                     .find(|link| link.area == Area::Bin && link.dest == entry.automatic.as_str());
 
+                options.apply(&mut entry.choices);
+
                 // What is the same as it would be on its own is not a change.
                 if let Some(name) = options.name {
                     entry.name = (name != entry.automatic).then_some(name);
@@ -3028,8 +3074,6 @@ impl App {
                 if let Some(path) = path {
                     entry.path = link.is_none_or(|link| link.source != path).then_some(path);
                 }
-
-                entry.choices.apply(options.choices);
 
                 after.modified.retain(|e| e.automatic != entry.automatic);
                 after.removed.remove(&entry.automatic);
@@ -3077,11 +3121,26 @@ impl App {
             bail!("{target} can't be run, since {}; {hint}", missing.reason);
         }
 
+        let link = exposure.program(&target);
+
+        if let Some(link) = link {
+            Self::check_wine(link, chooses_wine, chooses_prefix)?;
+        }
+
         self.change_entrypoints(&install, &exposure, changes, options.image, options.force)
             .await?;
 
+        if let Some(link) = link {
+            let before = before.get(name, &planned);
+            let before = before.map(|(_, choices)| choices.clone());
+            let before = before.unwrap_or_default();
+
+            self.tell_wine(env, package, link, Some(&before), &choices)
+                .await?;
+        }
+
         let state = self
-            .state(&install, &policy, &exposure, &target, &choices)
+            .state(env, &install, &policy, &exposure, &target, &choices)
             .await?;
 
         let renamed = if target == name {
@@ -3112,6 +3171,7 @@ impl App {
     /// might not be as expected.
     async fn state(
         &self,
+        env: &Env,
         install: &Install,
         policy: &Policy,
         exposure: &Exposure,
@@ -3157,11 +3217,16 @@ impl App {
             }
         };
 
-        Ok(format!(
-            "which {} {}{menu}",
-            report::how(link.kind),
-            link.source
-        ))
+        let runs = match &choices.wine {
+            Some(wine) if link.kind == LinkKind::Wine => {
+                let used = self.used(env, vec![Some(wine.clone())]).await?;
+                let with = used.first().and_then(Used::label);
+                format!("runs {} with {}", link.source, with.unwrap_or_default())
+            }
+            _ => format!("{} {}", report::how(link.kind), link.source),
+        };
+
+        Ok(format!("which {runs}{menu}"))
     }
 
     /// Explain that there is nothing by a name to change.

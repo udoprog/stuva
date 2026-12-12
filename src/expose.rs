@@ -17,6 +17,7 @@ use crate::fs::{Filesystem, Kind, optional};
 use crate::icon;
 use crate::strategy::{Area, Link, LinkKind};
 use crate::unpack::checksum;
+use crate::wine::{RUNNERS, Runner};
 
 /// Starts the line in generated files which tells which package they are for.
 const MARKER: &str = "# stuva-package: ";
@@ -25,7 +26,8 @@ const MARKER: &str = "# stuva-package: ";
 const MAIN_GROUP: &str = "Desktop Entry";
 
 /// Runs `$program` through Wine or Proton, depending on if it is `$graphical`,
-/// with `$wine_prefix` or `$proton_prefix`.
+/// with `$wine_prefix` or `$proton_prefix`. The user might have `$chosen` which of
+/// them to use, and changes that with `$edit`.
 const WINE: &str = include_str!("expose/wine.sh");
 
 /// Sets `WINEPREFIX` to `$wine_prefix`.
@@ -239,7 +241,11 @@ pub fn prepare(
                 executable: true,
             },
             LinkKind::WineWrapper => Content::File {
-                data: wine_wrapper(name, &source, &dirs.prefix(name))?.into_bytes(),
+                data: {
+                    let chosen = names.prefix(link.dest.as_str());
+                    let prefix = dirs.prefix(name).chosen(chosen);
+                    wine_wrapper(name, &source, &prefix)?.into_bytes()
+                },
                 executable: true,
             },
             LinkKind::Wine => {
@@ -250,9 +256,17 @@ pub fn prepare(
                     .and_then(|file| file.take(HEAD as u64).read_to_end(&mut head))
                     .with_context(|| format!("reading {}", path.display()))?;
 
+                let command = link.dest.as_str();
+                let prefix = dirs.prefix(name).chosen(names.prefix(command));
+
+                let with = With {
+                    command,
+                    chosen: names.wine(command),
+                    prefix: &prefix,
+                };
+
                 Content::File {
-                    data: wine(name, &source, is_graphical(&head), &dirs.prefix(name))?
-                        .into_bytes(),
+                    data: wine(name, &source, is_graphical(&head), &with)?.into_bytes(),
                     executable: true,
                 }
             }
@@ -487,15 +501,31 @@ fn wine_wrapper(name: &str, path: &Path, prefix: &Prefix) -> Result<String> {
     ))
 }
 
+/// What to run a program for Windows with.
+struct With<'a> {
+    /// What the program is run by.
+    command: &'a str,
+    /// What the user has chosen, or else it is up to what is found.
+    chosen: Option<&'a Runner>,
+    prefix: &'a Prefix,
+}
+
 /// A script which runs the program for Windows at `path` through Wine.
-fn wine(name: &str, path: &Path, graphical: bool, prefix: &Prefix) -> Result<String> {
+fn wine(name: &str, path: &Path, graphical: bool, with: &With<'_>) -> Result<String> {
     let path = quote_path(path)?;
-    let wine = quote_path(&prefix.wine)?;
-    let proton = quote_path(&prefix.proton)?;
+    let wine = quote_path(&with.prefix.wine)?;
+    let proton = quote_path(&with.prefix.proton)?;
     let graphical = if graphical { "yes" } else { "no" };
+    let chosen = quote_shell(with.chosen.map_or("", Runner::as_str));
+
+    let edit = quote_shell(&format!(
+        "stuva entry edit {} {} --wine {RUNNERS}",
+        argument(name),
+        argument(with.command)
+    ));
 
     Ok(format!(
-        "{}program={path}\ngraphical={graphical}\nwine_prefix={wine}\nproton_prefix={proton}\n\n{WINE}",
+        "{}program={path}\ngraphical={graphical}\nwine_prefix={wine}\nproton_prefix={proton}\nchosen={chosen}\nedit={edit}\n\n{WINE}",
         script(name)
     ))
 }
@@ -826,12 +856,12 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::{commands, desktop, has_icon, launcher, quote_exec, wrapper};
+    use super::{With, commands, desktop, has_icon, launcher, quote_exec, wrapper};
     use crate::config::Config;
     use crate::dirs::{Dirs, Prefix};
     use crate::fs::RealFs;
     use crate::system::Env;
-    use crate::wine::Wines;
+    use crate::wine::{Runner, Wines};
 
     /// Write a script which tells how it was run.
     fn fake(path: &Path, text: &str) {
@@ -916,8 +946,24 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
 
         /// Something to run the script with, in an environment of its own.
         fn command(&self, graphical: bool) -> Command {
+            self.command_with(graphical, None, &self.prefix())
+        }
+
+        /// The same for when the user has chosen what to run with.
+        fn command_with(
+            &self,
+            graphical: bool,
+            chosen: Option<&Runner>,
+            prefix: &Prefix,
+        ) -> Command {
+            let with = With {
+                command: "it's b",
+                chosen,
+                prefix,
+            };
+
             let system = self.path("system");
-            let script = super::wine("a", Path::new("/o'a b/x.exe"), graphical, &self.prefix())
+            let script = super::wine("a", Path::new("/o'a b/x.exe"), graphical, &with)
                 .unwrap()
                 .replace("/usr/share/steam", system.to_str().unwrap());
             let path = self.path("script");
@@ -1101,14 +1147,30 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             dirs.system_steam = scripts.path("system");
 
             let wines = Wines::find(&RealFs, &env, &dirs, vec![]);
-            let listed = wines.list.into_iter().map(|wine| {
+
+            let listed = wines.list.iter().map(|wine| {
                 assert!(!wine.missing);
-                (wine.path, wine.default)
+                (wine.path.clone(), wine.default)
             });
 
             let output = command.output().unwrap();
             let output = String::from_utf8(output.stdout).unwrap();
             let used = output.lines().next().map(PathBuf::from);
+
+            // This goes for what is chosen as well.
+            for chosen in [None, Some(Runner::Wine), Some(Runner::Proton)] {
+                let mut command = scripts.command_with(true, chosen.as_ref(), &scripts.prefix());
+                let vars = vars.iter().filter(|(name, _)| *name != "STUVA_WINE");
+                let output = command.envs(vars.copied()).output().unwrap();
+                let output = String::from_utf8(output.stdout).unwrap();
+                let used = wines.used(&RealFs, chosen);
+
+                match output.lines().next() {
+                    Some(path) => assert!(used.describe().ends_with(&format!(" ({path})"))),
+                    None => assert!(used.missing().is_some(), "{used:?}"),
+                }
+            }
+
             (listed.collect::<Vec<_>>(), used)
         };
 
@@ -1187,6 +1249,90 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
         }
 
         assert!(!scripts.path("other").exists());
+    }
+
+    #[test]
+    fn uses_what_was_chosen() {
+        let scripts = Scripts::new();
+        let own = scripts.prefix();
+        let mine = scripts.path("it's `mine`/$HOME");
+        let chosen = scripts.prefix().chosen(Some(&mine));
+
+        let wine = scripts.path("bin/wine");
+        let proton = scripts.path("system/compatibilitytools.d/A-Proton/proton");
+        let other_wine = scripts.path("it's a `wine`\\n $HOME/wine");
+        let other_proton = scripts.path("other/proton");
+
+        let reset = || {
+            fake(&wine, "wine: $WINEPREFIX");
+            fake(&other_wine, "other wine: $WINEPREFIX");
+            fake_proton(&proton, "proton");
+            fake_proton(&other_proton, "other proton");
+        };
+
+        let at = |path: &Path| Runner::from_text(path.to_str().unwrap()).unwrap();
+
+        let run = |runner: &Runner, prefix: &Prefix, vars: &[(&str, &str)]| {
+            let mut command = scripts.command_with(true, Some(runner), prefix);
+            let output = command.envs(vars.iter().copied()).output().unwrap();
+            let stdout = String::from_utf8(output.stdout).unwrap();
+            let stderr = String::from_utf8(output.stderr).unwrap();
+            assert_eq!(output.status.success(), stderr.is_empty(), "{stderr}");
+            assert!(stdout.is_empty() != stderr.is_empty(), "{stdout}{stderr}");
+            (output.status.code(), stdout + &stderr)
+        };
+
+        let missing = "there is nothing there that can be run";
+
+        for (runner, path, name, reason) in [
+            (Runner::Wine, &wine, "wine", "there is none in your PATH"),
+            (Runner::Proton, &proton, "proton", "there is none in Steam"),
+            (at(&other_wine), &other_wine, "other wine", missing),
+            (at(&other_proton), &other_proton, "other proton", missing),
+        ] {
+            reset();
+
+            let own = if name.ends_with("wine") {
+                &own.wine
+            } else {
+                &own.proton
+            };
+
+            for (prefix, expected) in [(scripts.prefix(), own), (chosen.clone(), &mine)] {
+                let (_, output) = run(&runner, &prefix, &[]);
+                let expected = format!("{name}: {} ", expected.display());
+                assert!(output.starts_with(&expected), "{output}");
+            }
+
+            // Both can be tried once.
+            let once = scripts.path("once");
+            let once = once.to_str().unwrap();
+            let vars = [("STUVA_WINE", "wine"), ("STUVA_PREFIX", once)];
+            let (_, output) = run(&runner, &chosen, &vars);
+            assert!(output.starts_with(&format!("wine: {once} ")), "{output}");
+            let (_, output) = run(&runner, &chosen, &[("STUVA_WINE", "proton")]);
+            assert!(output.starts_with("proton: "), "{output}");
+
+            // Nothing else is used, even though there is.
+            fs::remove_file(path).unwrap();
+            let before = fs::read_dir(scripts.dir.path()).unwrap().count();
+            let (code, output) = run(&runner, &scripts.prefix(), &[]);
+            assert_eq!(code, Some(127));
+
+            let expected = format!(
+                ": {} was chosen to run this with, but {reason}; choose another one with `stuva entry edit a 'it'\\''s b' --wine <wine|proton|NAME|PATH>`\n",
+                runner.as_str()
+            );
+            assert!(output.ends_with(&expected), "{output}");
+            assert_eq!(output.lines().count(), 1);
+            assert_eq!(fs::read_dir(scripts.dir.path()).unwrap().count(), before);
+        }
+
+        // Neither is something which is there but can't be run.
+        reset();
+        fs::set_permissions(&other_wine, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(run(&at(&other_wine), &own, &[]).1.contains(missing));
+        assert!(run(&at(scripts.dir.path()), &own, &[]).1.contains(missing));
     }
 
     #[test]

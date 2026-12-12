@@ -121,9 +121,8 @@ vodka-launcher
   menu      yes
   title     VODKA
   icon      /home/you/.local/share/stuva/icons/vodka-launcher.png
-  prefixes
-    wine      /home/you/.local/share/stuva/prefixes/vodka/wine (not used yet)
-    proton    /home/you/.local/share/stuva/prefixes/vodka/proton (not used yet)
+  wine      wine, as found (/usr/bin/wine)
+  prefix    /home/you/.local/share/stuva/prefixes/vodka/wine (not used yet)
   files
     /home/you/.local/bin/vodka-launcher uses Wine to run vodka-launcher.exe
     /home/you/.local/share/applications/vodka-launcher.desktop starts vodka-launcher.exe
@@ -136,8 +135,8 @@ vodka-launcher
     menu      stuva entry edit vodka vodka-launcher --no-desktop
     title     stuva entry edit vodka vodka-launcher --title <TEXT>
     icon      stuva entry edit vodka vodka-launcher --icon <PATH>
-    prefixes  STUVA_PREFIX=<DIR> vodka-launcher
-    wine      STUVA_WINE=<wine|proton|PATH> vodka-launcher
+    wine      stuva entry edit vodka vodka-launcher --wine <wine|proton|NAME|PATH>
+    prefix    stuva entry edit vodka vodka-launcher --prefix <DIR>
     remove    stuva entry remove vodka vodka-launcher
 ```
 
@@ -183,6 +182,10 @@ next version, `vi` runs it from there, unless you have changed the path as well.
   window of its own, since it is not started in a terminal. If the package has a
   desktop entry for the program, a copy of that one is changed. What you choose
   here goes before `--desktop` and `--no-desktop` for the whole package.
+* **Programs for Windows** can be run with [another Wine or
+  Proton](windows.md#choosing-another-one) with `--wine`, and keep their files in
+  [another prefix](windows.md#using-another-prefix) with `--prefix`. Use
+  `--no-wine` and `--no-prefix` to go back.
 
 ### Icons
 

@@ -1,13 +1,15 @@
 //! The Wine and Proton there are to run programs for Windows with.
 //!
-//! Programs do not use any of this. They look for what to run with on their own
-//! each time that they start, which is done by `src/expose/wine.sh`. The search
-//! in here has to find the same as that one does, and in the same order.
+//! Programs do not use any of this. Unless the user has chosen one, they look for
+//! what to run with on their own each time that they start, which is done by
+//! `src/expose/wine.sh`. The search in here has to find the same as that one
+//! does, and in the same order.
 
 use std::cmp::Ordering;
 use std::ffi::{OsStr, OsString};
+use std::io::ErrorKind;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
@@ -18,8 +20,15 @@ use crate::identify;
 use crate::system::Env;
 use crate::unpack::checksum;
 
-/// What to run with, if it is not up to what is found.
+/// What to run with, if it is not up to what has been chosen or is found.
 pub const VARIABLE: &str = "STUVA_WINE";
+
+/// The Wine prefix to use, if it is not up to what has been chosen or the
+/// package.
+pub const PREFIX_VARIABLE: &str = "STUVA_PREFIX";
+
+/// What can be chosen to run something with.
+pub const RUNNERS: &str = "<wine|proton|NAME|PATH>";
 
 /// Directories which do not tell what is in them.
 const COMMON: &[&str] = &["bin", "dist", "files", "local", "usr"];
@@ -43,6 +52,113 @@ impl Kind {
         match self {
             Self::Wine => "wine",
             Self::Proton => "proton",
+        }
+    }
+}
+
+/// What the user has chosen to run a program with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Runner {
+    /// Wine, even if there only is a Proton.
+    Wine,
+    /// The first Proton that is found, even if there is a Wine.
+    Proton,
+    /// The one at this path, which is absolute.
+    Path(String),
+}
+
+impl Runner {
+    /// This is what [`VARIABLE`] would be set to for the same thing.
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Wine => Kind::Wine.as_str(),
+            Self::Proton => Kind::Proton.as_str(),
+            Self::Path(path) => path,
+        }
+    }
+
+    /// The inverse of [`Self::as_str`].
+    pub fn from_text(text: &str) -> Option<Self> {
+        match text {
+            "wine" => Some(Self::Wine),
+            "proton" => Some(Self::Proton),
+            path if path.starts_with('/') => Some(Self::Path(path.to_owned())),
+            _ => None,
+        }
+    }
+
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Wine => Kind::Wine,
+            Self::Proton => Kind::Proton,
+            Self::Path(path) => Kind::of(Path::new(path)),
+        }
+    }
+}
+
+/// What a program is run with at the moment.
+#[derive(Debug, Clone)]
+pub struct Used {
+    /// What the user has chosen, which otherwise is up to what is found.
+    pub chosen: Option<Runner>,
+    /// `None` if nothing was chosen or found.
+    pub kind: Option<Kind>,
+    /// What it is listed as.
+    name: Option<String>,
+    /// `None` if there is nothing that can be run.
+    path: Option<PathBuf>,
+}
+
+impl Used {
+    /// What to call it, which is how it can be chosen.
+    pub fn label(&self) -> Option<&str> {
+        match &self.chosen {
+            Some(Runner::Path(path)) => Some(self.name.as_deref().unwrap_or(path)),
+            Some(runner) => Some(runner.as_str()),
+            None => self.name.as_deref(),
+        }
+    }
+
+    /// Why it can't be used at the moment, if that is the case.
+    pub fn missing(&self) -> Option<String> {
+        if self.path.is_some() {
+            return None;
+        }
+
+        Some(match &self.chosen {
+            Some(Runner::Wine) => String::from("there is none in your PATH"),
+            Some(Runner::Proton) => String::from("there is none in Steam"),
+            Some(Runner::Path(path)) => format!("there is nothing at {path} that can be run"),
+            None => String::from("there is no Wine in your PATH nor any Proton in Steam"),
+        })
+    }
+
+    /// Describe it, along with if it was chosen or found.
+    pub fn describe(&self) -> String {
+        let Some(label) = self.label() else {
+            return String::from(
+                "none, since there is no Wine in your PATH nor any Proton in Steam",
+            );
+        };
+
+        if let Some(missing) = self.missing() {
+            return match (&self.chosen, &self.name) {
+                (Some(Runner::Path(..)), None) => {
+                    format!("{label}, as chosen, but there is nothing there that can be run")
+                }
+                _ => format!("{label}, as chosen, but {missing}"),
+            };
+        }
+
+        let path = self.path.as_deref().unwrap_or(Path::new("")).display();
+
+        match (&self.chosen, &self.name) {
+            (None, _) => format!("{label}, as found ({path})"),
+            (Some(Runner::Proton), Some(name)) => {
+                format!("{label}, as chosen, which finds {name} ({path})")
+            }
+            (Some(Runner::Path(..)), None) => format!("{label}, as chosen"),
+            (Some(..), _) => format!("{label}, as chosen ({path})"),
         }
     }
 }
@@ -96,6 +212,15 @@ impl Wine {
         }
     }
 
+    /// Whether this is what a path leads to, which can be another one than it is
+    /// listed with.
+    pub fn is_at(&self, fs: &dyn Filesystem, path: &Path) -> bool {
+        match fs.canonicalize(path) {
+            Ok(resolved) => resolved == self.resolved,
+            Err(..) => path == self.path,
+        }
+    }
+
     /// Whether something else is called the same.
     ///
     /// One that is there because of a variable makes no difference to others, as
@@ -126,6 +251,8 @@ pub struct Wines {
     pub list: Vec<Wine>,
     /// What [`VARIABLE`] is set to.
     pub variable: Option<OsString>,
+    /// How many of them are found.
+    found: usize,
 }
 
 impl Wines {
@@ -151,6 +278,8 @@ impl Wines {
         {
             first.base = String::from("wine");
         }
+
+        let found = list.len();
 
         let default = match &variable {
             None => list.first().cloned(),
@@ -209,7 +338,67 @@ impl Wines {
             wine.name = name;
         }
 
-        Self { list, variable }
+        Self {
+            list,
+            variable,
+            found,
+        }
+    }
+
+    /// What a program is run with if this is what was chosen for it, and
+    /// [`VARIABLE`] is not set.
+    pub fn used(&self, fs: &dyn Filesystem, chosen: Option<Runner>) -> Used {
+        let found = self.list.iter().take(self.found);
+        let first = |kind| found.clone().find(|wine| wine.kind == kind);
+
+        let wine = match &chosen {
+            None => found.clone().next(),
+            Some(Runner::Wine) => first(Kind::Wine),
+            Some(Runner::Proton) => first(Kind::Proton),
+            Some(Runner::Path(path)) => {
+                let path = Path::new(path);
+                let there = target(fs, path).is_some_and(|metadata| metadata.executable);
+
+                return Used {
+                    kind: Some(Kind::of(path)),
+                    name: self
+                        .list
+                        .iter()
+                        .find(|wine| wine.is_at(fs, path))
+                        .map(|wine| wine.name.clone()),
+                    path: there.then(|| path.to_owned()),
+                    chosen,
+                };
+            }
+        };
+
+        Used {
+            kind: chosen.as_ref().map(Runner::kind).or(wine.map(|w| w.kind)),
+            name: wine.map(|wine| wine.name.clone()),
+            path: wine.map(|wine| wine.path.clone()),
+            chosen,
+        }
+    }
+
+    /// Work out what the user means by the text for what to run something with.
+    pub fn choose(&self, fs: &dyn Filesystem, env: &Env, text: &str) -> Result<Runner> {
+        let lower = text.to_ascii_lowercase();
+
+        if let Some(runner) = Runner::from_text(&lower).filter(|_| is_reserved(&lower)) {
+            return Ok(runner);
+        }
+
+        let path = if text.contains('/') {
+            check(fs, env, Path::new(text))?
+        } else {
+            let wine = self.get(text)?;
+            check(fs, env, &wine.path).with_context(|| format!("{} can't be used", wine.name))?
+        };
+
+        match path.to_str() {
+            Some(path) => Ok(Runner::Path(path.to_owned())),
+            None => bail!("{} is not valid unicode", path.display()),
+        }
     }
 
     /// Look one up by its name.
@@ -304,11 +493,95 @@ pub fn check(fs: &dyn Filesystem, env: &Env, path: &Path) -> Result<PathBuf> {
 
     match metadata.kind {
         fs::Kind::Dir => bail!(
-            "{} is a directory, add the `wine` or `proton` in it instead",
+            "{} is a directory, use the `wine` or `proton` in it instead",
             path.display()
         ),
         fs::Kind::File if metadata.executable => Ok(path),
         _ => bail!("{} is not something that can be run", path.display()),
+    }
+}
+
+/// Make sure that a directory can be used as a Wine prefix of the user. Returns
+/// its full path.
+///
+/// It does not have to be there. What is in the directory of stuva is removed
+/// along with packages, so that is refused.
+pub fn check_prefix(fs: &dyn Filesystem, env: &Env, dirs: &Dirs, path: &Path) -> Result<PathBuf> {
+    let mut path = absolute(env, path);
+
+    if !path.is_absolute() {
+        bail!("{} is not an absolute path", path.display());
+    }
+
+    let resolved = resolve(fs, &path);
+
+    if resolved.starts_with(resolve(fs, &dirs.own)) {
+        bail!(
+            "{} is in the directory of stuva, where things are removed along with packages; use one that is somewhere else, or --no-prefix for the one that belongs to the package",
+            path.display()
+        );
+    }
+
+    // This is what it means now, while what leads up to it can change.
+    if path.components().any(|c| c == Component::ParentDir) {
+        path.clone_from(&resolved);
+    }
+
+    match optional(fs.metadata(&resolved)) {
+        Ok(Some(metadata)) if metadata.kind != fs::Kind::Dir => {
+            bail!("{} is not a directory", path.display())
+        }
+        Ok(..) => Ok(path),
+        // Something that leads up to it is a file.
+        Err(e) if e.kind() == ErrorKind::NotADirectory => {
+            bail!("{} can't be a directory", path.display())
+        }
+        Err(e) => Err(e).with_context(|| format!("looking for {}", path.display())),
+    }
+}
+
+/// Follow every link in an absolute path, including those which lead to something
+/// that is not there.
+fn resolve(fs: &dyn Filesystem, path: &Path) -> PathBuf {
+    /// There can be no end to them if they lead to each other.
+    const LINKS: usize = 40;
+
+    fn push(fs: &dyn Filesystem, out: &mut PathBuf, path: &Path, links: &mut usize) {
+        for component in path.components() {
+            if component == Component::ParentDir {
+                out.pop();
+                continue;
+            }
+
+            let parent = out.clone();
+            out.push(component);
+
+            if let Ok(real) = fs.canonicalize(out) {
+                *out = real;
+            } else if let Ok(target) = fs.read_link(out)
+                && let Some(left) = links.checked_sub(1)
+            {
+                *links = left;
+                *out = parent;
+                push(fs, out, &target, links);
+            }
+        }
+    }
+
+    let mut out = PathBuf::new();
+    push(fs, &mut out, path, &mut { LINKS });
+    out
+}
+
+/// The kind of prefix that there already is in a directory which is to be used
+/// with `kind`, if it only is of use to the other one.
+pub fn other_prefix(fs: &dyn Filesystem, dir: &Path, kind: Kind) -> Option<Kind> {
+    let has = |name: &str| fs.canonicalize(&dir.join(name)).is_ok();
+
+    match kind {
+        Kind::Wine if has("pfx") => Some(Kind::Proton),
+        Kind::Proton if has("drive_c") => Some(Kind::Wine),
+        _ => None,
     }
 }
 

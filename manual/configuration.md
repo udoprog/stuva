@@ -66,11 +66,11 @@ stuva cache clear
   allows for more of them. It is not used for downloads, so installing from
   private repositories is not supported.
 * `STUVA_WINE` is what to run [programs for
-  Windows](windows.md#what-they-are-run-with) with: `wine`, `proton`, or the path
-  of either. [`stuva wine list`](windows.md#seeing-what-there-is) shows those
-  there are.
-* `STUVA_PREFIX` is the Wine prefix to run them with, [instead of their
-  own](windows.md#using-another-one).
+  Windows](windows.md#trying-something-once) with: `wine`, `proton`, or the path
+  of either. It goes before what you have [chosen for
+  them](windows.md#choosing-another-one).
+* `STUVA_PREFIX` is the Wine prefix to run them with, and goes before the one
+  that you have [chosen](windows.md#using-another-prefix) as well.
 * `RUST_LOG` changes what is logged, such as `RUST_LOG=stuva=debug`. This takes
   precedence over `-v`.
 * `NO_COLOR` turns off colors.

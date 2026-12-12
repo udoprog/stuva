@@ -17,11 +17,13 @@ use crate::hint::{self, Hints};
 use crate::kept::{self, Group};
 use crate::report::how;
 use crate::strategy::{Area, LinkKind, is_chore};
+use crate::system::Env;
 use crate::ui::sanitize;
+use crate::wine::{PREFIX_VARIABLE, VARIABLE};
 
 /// Describe the given installs, grouped by the package they are of. Text which
 /// did not come from stuva is made safe to print.
-pub async fn describe(app: &App, installs: &[Install]) -> Result<String> {
+pub async fn describe(app: &App, env: &Env, installs: &[Install]) -> Result<String> {
     let mut names = Vec::<&str>::new();
 
     for install in installs {
@@ -131,8 +133,21 @@ pub async fn describe(app: &App, installs: &[Install]) -> Result<String> {
             field(&mut out, "  ", "ignores", &rules.ignore.join(", "))?;
         }
 
-        let [uses_wine, scripts_use_wine] =
-            prefixes(&mut out, app, name, [uses_wine, scripts_use_wine], true).await?;
+        let programs = active.iter().flat_map(|(_, exposed)| exposed);
+
+        let programs = programs
+            .filter(|placed| placed.link.area == Area::Bin)
+            .map(|placed| {
+                let name = placed.link.dest.as_str();
+                let choices = entrypoints.get(name, &[]);
+                let choices = choices.map(|(_, choices)| choices.clone());
+                (name, placed.link.kind, choices.unwrap_or_default())
+            })
+            .filter(|(_, kind, _)| matches!(kind, LinkKind::Wine | LinkKind::WineWrapper))
+            .collect::<Vec<_>>();
+
+        run_with(&mut out, app, env, name, &programs).await?;
+        prefixes(&mut out, app, name, [uses_wine, scripts_use_wine], true).await?;
 
         let mut others = Vec::new();
         let mut undecided_in_any = Vec::new();
@@ -185,20 +200,7 @@ pub async fn describe(app: &App, installs: &[Install]) -> Result<String> {
 
             in_use.hints(app, &mut hints, in_menu, replaceable).await?;
 
-            if uses_wine || scripts_use_wine {
-                let kind = if uses_wine {
-                    LinkKind::Wine
-                } else {
-                    LinkKind::WineWrapper
-                };
-
-                let programs = exposed
-                    .iter()
-                    .filter(|placed| placed.link.kind == kind)
-                    .map(|placed| placed.link.dest.as_str());
-
-                hints.wine(&hint::only(programs), uses_wine);
-            }
+            hints.wine(name, &programs);
         }
 
         let package = argument(name);
@@ -337,14 +339,14 @@ fn menu_option(in_menu: bool) -> &'static str {
 
 /// Describe the Wine prefixes of a package, for what uses Wine and for its own
 /// scripts. With `all`, this includes those which are there without anything
-/// using them anymore. Returns which of the two were described.
+/// using them anymore.
 async fn prefixes(
     out: &mut String,
     app: &App,
     name: &str,
     [uses_wine, scripts_use_wine]: [bool; 2],
     all: bool,
-) -> Result<[bool; 2]> {
+) -> Result<()> {
     let (prefix, [wine, proton, scripts]) = app.prefix(name).await?;
 
     // These stay for as long as anything is installed, even if it has something
@@ -368,7 +370,98 @@ async fn prefixes(
         }
     }
 
-    Ok([uses_wine, scripts_use_wine])
+    Ok(())
+}
+
+/// Describe what programs of the install in use are run with, where those which
+/// are run the same way go together.
+async fn run_with(
+    out: &mut String,
+    app: &App,
+    env: &Env,
+    package: &str,
+    programs: &[(&str, LinkKind, Choices)],
+) -> Result<()> {
+    let described = wine(app, env, package, "      ", programs).await?;
+    let mut groups = Vec::<(Vec<&str>, &str)>::new();
+
+    for ((name, ..), (text, _)) in programs.iter().zip(&described) {
+        match groups.iter_mut().find(|(_, other)| other == text) {
+            Some((names, _)) => names.push(name),
+            None => groups.push((vec![name], text)),
+        }
+    }
+
+    if !groups.is_empty() {
+        writeln!(out, "  run with")?;
+    }
+
+    for (names, text) in groups {
+        writeln!(out, "    {}", sanitize(&names.join(", ")))?;
+        out.push_str(text);
+    }
+
+    Ok(())
+}
+
+/// Describe the Wine or Proton and the prefix of programs, which are for the
+/// same install. Also returns whether it is known which prefix it is.
+async fn wine(
+    app: &App,
+    env: &Env,
+    package: &str,
+    indent: &str,
+    programs: &[(&str, LinkKind, Choices)],
+) -> Result<Vec<(String, bool)>> {
+    if programs.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let uses_wine = programs.iter().any(|(_, kind, _)| *kind == LinkKind::Wine);
+
+    for (name, what) in [
+        (VARIABLE, uses_wine.then_some("Wine or Proton")),
+        (PREFIX_VARIABLE, Some("prefix")),
+    ] {
+        if let (Some(value), Some(what)) = (env.var(name), what) {
+            tracing::info!(
+                "{name} is set to {}, which goes before the {what} that is shown",
+                value.display()
+            );
+        }
+    }
+
+    let chosen = programs.iter().map(|(.., choices)| choices.wine.clone());
+    let used = app.used(env, chosen.collect()).await?;
+    let mut described = Vec::new();
+
+    for ((_, link, choices), used) in programs.iter().zip(used) {
+        let chosen = choices.prefix.as_deref().map(Path::new);
+        let prefix = app.dirs.prefix(package).chosen(chosen);
+        let mut text = String::new();
+
+        let with = match link {
+            LinkKind::Wine => used.describe(),
+            _ => String::from("up to the script"),
+        };
+
+        field(&mut text, indent, "wine", &with)?;
+        let path = prefix.of(*link, used.kind).map(Path::to_owned);
+        let known = path.is_some();
+
+        if let Some(path) = path {
+            let (fs, there) = (app.fs.clone(), path.clone());
+            let there = run_blocking(move || Ok(fs.canonicalize(&there).is_ok())).await?;
+            let chosen = if chosen.is_some() { ", as chosen" } else { "" };
+            let state = if there { "" } else { " (not used yet)" };
+            let value = format!("{}{chosen}{state}", path.display());
+            field(&mut text, indent, "prefix", &value)?;
+        }
+
+        described.push((text, known));
+    }
+
+    Ok(described)
 }
 
 /// Find what is run by `name`, in the package `spec` if there is one.
@@ -421,7 +514,12 @@ async fn find_entry(app: &App, spec: Option<&str>, name: &str) -> Result<Listed>
 
 /// Describe something that a package is run by, which is looked for in all of
 /// them unless `spec` is one.
-pub async fn describe_entry(app: &App, spec: Option<&str>, name: &str) -> Result<String> {
+pub async fn describe_entry(
+    app: &App,
+    env: &Env,
+    spec: Option<&str>,
+    name: &str,
+) -> Result<String> {
     let Listed {
         package,
         path,
@@ -542,7 +640,10 @@ pub async fn describe_entry(app: &App, spec: Option<&str>, name: &str) -> Result
         put("title", &format!("{title}{chosen}"))?;
     }
 
-    let own_icon = choices.icon.map(|icon| app.dirs.icon(&package, &icon));
+    let own_icon = choices
+        .icon
+        .as_ref()
+        .map(|icon| app.dirs.icon(&package, icon));
 
     if let Some(icon) = own_icon
         .as_deref()
@@ -557,14 +658,23 @@ pub async fn describe_entry(app: &App, spec: Option<&str>, name: &str) -> Result
     let uses_wine = uses(LinkKind::Wine) || (files.is_empty() && kind == Some(Kind::Wine));
     let scripts_use_wine = uses(LinkKind::WineWrapper);
 
-    prefixes(
-        &mut out,
-        app,
-        &package,
-        [uses_wine, scripts_use_wine],
-        false,
-    )
-    .await?;
+    let uses = match (uses_wine, scripts_use_wine) {
+        (true, _) => Some(LinkKind::Wine),
+        (false, true) => Some(LinkKind::WineWrapper),
+        (false, false) => None,
+    };
+
+    let program = uses.map(|kind| (name, kind, choices.clone()));
+    let program = program.as_slice();
+
+    for (text, known) in wine(app, env, &package, "  ", program).await? {
+        out.push_str(&text);
+
+        if !known {
+            let uses = [uses_wine, scripts_use_wine];
+            prefixes(&mut out, app, &package, uses, false).await?;
+        }
+    }
 
     if !files.is_empty() {
         writeln!(out, "  files")?;
@@ -575,7 +685,8 @@ pub async fn describe_entry(app: &App, spec: Option<&str>, name: &str) -> Result
     }
 
     let mut hints = Hints::default();
-    let (package, entry) = (argument(&package), argument(name));
+    let of = package.as_str();
+    let (package, entry) = (argument(of), argument(name));
 
     if install.is_none() {
         let versions = installs.iter().map(|install| install.version.as_str());
@@ -594,10 +705,7 @@ pub async fn describe_entry(app: &App, spec: Option<&str>, name: &str) -> Result
             hints.add("menu", edit(menu_option(menu.is_some())));
             hints.add("title", edit("--title <TEXT>"));
             hints.add("icon", edit("--icon <PATH>"));
-        }
-
-        if uses_wine || scripts_use_wine {
-            hints.wine(&entry, uses_wine);
+            hints.wine(of, program);
         }
 
         if missing.is_none()

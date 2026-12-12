@@ -18,6 +18,7 @@ use crate::icon::Icon;
 use crate::identify;
 use crate::platform::Platform;
 use crate::recipe::Choice;
+use crate::wine::Runner;
 
 /// What something is stored by, along with the type that it has.
 pub struct ConfigKey<T> {
@@ -79,6 +80,11 @@ pub const TITLE: ConfigKey<String> = key("title");
 /// The icon of an entrypoint in the menu, as the name of a file among the
 /// assets of the package.
 pub const ICON: ConfigKey<Icon> = key("icon");
+/// What to run an entrypoint for Windows with, instead of what is found.
+pub const WINE: ConfigKey<Runner> = key("wine");
+/// The directory to use as the Wine prefix of an entrypoint, instead of one that
+/// belongs to the package.
+pub const PREFIX: ConfigKey<String> = key("prefix");
 /// What an automatic entrypoint is run by instead of its name.
 pub const RENAME: ConfigKey<String> = key("rename");
 /// Whether an automatic entrypoint is not exposed.
@@ -160,6 +166,7 @@ text! {
     Choice { |choice| choice.as_str().to_owned(), |text| Some(Self::from(text)) }
     Kind { |kind| kind.as_str().to_owned(), Self::from_text }
     Icon { Self::to_string, Self::from_text }
+    Runner { |runner| runner.as_str().to_owned(), Self::from_text }
     How { |how| how.as_str().to_owned(), Self::from_text }
 }
 
