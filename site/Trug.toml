@@ -6,9 +6,6 @@ dist = "dist"
 classes = "src/style.rs"
 prefix = "site-"
 
-[watch]
-ignore = ["target", "dist"]
-
 [[module]]
 package = "reinstallme-trug"
 version = "0.1.1"
