@@ -1,5 +1,7 @@
 # Installing stuva
 
+One command gets you going, and everything after that is `stuva install`.
+
 Prebuilt binaries are published for x86\_64 Linux and aarch64 macOS on every
 [release](https://github.com/udoprog/stuva/releases), along with `.rpm` and
 `.deb` packages for x86\_64 Linux.
@@ -50,4 +52,10 @@ stuva.
 
 ## Next
 
-* [Managing packages](packages.md)
+Now for the fun part. Install something with it:
+
+```sh
+stuva install sharkdp/fd
+```
+
+* [Managing packages](packages.md) has the rest of what you can do.

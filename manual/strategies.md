@@ -4,8 +4,8 @@ Programs in an archive often look for their libraries and data relative to
 where they are themselves. Spreading the contents of an archive over `bin`,
 `lib` and `share` is a good way to break that, so stuva does not.
 
-Every archive is instead unpacked as it is into a directory of its own. Only
-what the rest of the system needs to find is then exposed:
+Every archive gets a home of its own instead: a directory where it is unpacked
+just as it is. Only what the rest of the system needs to find is then exposed:
 
 ```text
 ~/.local/share/stuva/packages/fd/10.5.2/    the archive

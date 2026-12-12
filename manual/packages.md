@@ -1,9 +1,12 @@
 # Managing packages
 
+This is what you do with stuva from day to day. Most of it is two commands:
+`stuva install` to get something, and `stuva update` to keep all of it fresh.
+
 ## Installing
 
-`stuva install` takes any number of sources, which are worked on at the same
-time:
+Tell `stuva install` what you want. It takes any number of sources, and works on
+them at the same time:
 
 ```sh
 # The latest release of a GitHub repository
@@ -81,6 +84,8 @@ The versions in use are marked with a `*`.
 
 ## Updating
 
+See what has a newer release, and then install all of them in one go:
+
 ```text
 > stuva outdated
 ripgrep  14.1.0  ->  16.0.0
@@ -99,7 +104,8 @@ newest one that does.
 
 ## Switching between versions
 
-The previous version is kept when something is updated:
+Did the new version not work out? The previous one is kept when something is
+updated, so you can go right back to it:
 
 ```text
 > stuva use ripgrep@14.1.0
@@ -183,4 +189,4 @@ and includes what is logged by the libraries which stuva uses.
 
 ## Next
 
-* [How archives are installed](strategies.md)
+* [How archives are installed](strategies.md) explains what goes where, and why.

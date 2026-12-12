@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 520" role="img" font-family="ui-monospace, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', monospace" aria-label="A red cottage, cut open to show its rooms. Boxes labelled fd, ripgrep, bat, nvim, hyperfine and zoxide stand on its floors, an older ripgrep is in the attic, and a tar.gz is being delivered.">
+<rect width="600" height="520" rx="12" style="fill:var(--house-sky, #d9ebf3)"/>
+<rect x="100" y="490" width="8" height="16" style="fill:var(--house-wood-dark, #95612f)"/>
+<path d="M104 372.6L173.0 489.9H35.0z" style="fill:var(--house-tree-dark, #3f684d)"/>
+<path d="M104 322.0L159.2 432.4H48.8z" style="fill:var(--house-tree-dark, #3f684d)"/>
+<path d="M104 276.0L142.6 372.6H65.4z" style="fill:var(--house-tree-dark, #3f684d)"/>
+<rect x="46" y="492" width="8" height="16" style="fill:var(--house-wood-dark, #95612f)"/>
+<path d="M50 412.3L99.5 496.5H0.5z" style="fill:var(--house-tree, #4d7a5c)"/>
+<path d="M50 376.0L89.6 455.2H10.4z" style="fill:var(--house-tree, #4d7a5c)"/>
+<path d="M50 343.0L77.7 412.3H22.3z" style="fill:var(--house-tree, #4d7a5c)"/>
+<rect x="558" y="492" width="8" height="16" style="fill:var(--house-wood-dark, #95612f)"/>
+<path d="M562 400.7L617.5 495.1H506.5z" style="fill:var(--house-tree, #4d7a5c)"/>
+<path d="M562 360.0L606.4 448.8H517.6z" style="fill:var(--house-tree, #4d7a5c)"/>
+<path d="M562 323.0L593.1 400.7H530.9z" style="fill:var(--house-tree, #4d7a5c)"/>
+<rect x="586" y="494" width="8" height="16" style="fill:var(--house-wood-dark, #95612f)"/>
+<path d="M590 440.4L626.0 501.6H554.0z" style="fill:var(--house-tree-dark, #3f684d)"/>
+<path d="M590 414.0L618.8 471.6H561.2z" style="fill:var(--house-tree-dark, #3f684d)"/>
+<path d="M590 390.0L610.2 440.4H569.8z" style="fill:var(--house-tree-dark, #3f684d)"/>
+<path d="M528 506V96" style="stroke:var(--house-trim, #fffaf2);stroke-width:5;stroke-linecap:round"/>
+<path data-pennant="" d="M531 104C552 98 566 116 596 112C570 124 552 120 531 130z" style="fill:#2f6f9f"/>
+<path data-pennant="" d="M531 113C552 108 566 117 596 112C570 120 552 115 531 121z" style="fill:#f3c64b"/>
+<rect x="404" y="78" width="36" height="84" style="fill:var(--house-red-dark, #8c3122)"/><rect x="399" y="70" width="46" height="12" rx="2" style="fill:var(--house-roof-dark, #2d363c)"/>
+<path d="M320 72L508 222V496H132V222z" style="fill:var(--house-red, #a63d2c)"/>
+<path d="M144 216V496M160 204V496M176 191V496M192 178V496M208 165V496M224 153V496M240 140V496M256 127V496M272 114V496M288 102V496M304 89V496M320 76V496M336 89V496M352 102V496M368 114V496M384 127V496M400 140V496M416 153V496M432 165V496M448 178V496M464 191V496M480 204V496M496 216V496" style="stroke:var(--house-red-dark, #8c3122);stroke-width:1.5"/>
+<path d="M320 108L464 218H176z" style="fill:var(--house-room-dark, #f2d08f)"/><path d="M320 108L464 218H176z" style="fill:none;stroke:var(--house-trim, #fffaf2);stroke-width:8;stroke-linejoin:round"/>
+<path d="M96 246L320 66L544 246" style="fill:none;stroke:var(--house-roof-dark, #2d363c);stroke-width:22;stroke-linejoin:round"/>
+<path d="M96 240L320 60L544 240" style="fill:none;stroke:var(--house-roof, #3b454c);stroke-width:16;stroke-linejoin:round"/>
+<rect x="132" y="250" width="12" height="246" style="fill:var(--house-trim, #fffaf2)"/><rect x="496" y="250" width="12" height="246" style="fill:var(--house-trim, #fffaf2)"/>
+<rect x="158" y="246" width="324" height="242" style="fill:var(--house-room, #fbe3b4);stroke:var(--house-trim, #fffaf2);stroke-width:8"/>
+<rect x="162" y="364" width="316" height="120" style="fill:var(--house-room-dark, #f2d08f)"/>
+<rect x="158" y="354" width="324" height="10" style="fill:var(--house-wood, #b97f4b)"/><rect x="158" y="364" width="324" height="4" style="fill:var(--house-wood-dark, #95612f)"/>
+<rect x="126" y="490" width="388" height="16" rx="2" style="fill:var(--house-stone, #8d979b)"/>
+<rect x="290" y="216" width="60" height="30" rx="4" style="fill:#2b5f8a;stroke:#fffaf2;stroke-width:3"/>
+<text x="320" y="237.5" text-anchor="middle" font-size="19" font-weight="700" style="fill:#fffaf2">~/</text>
+<g data-box="" style="--i:6">
+<rect x="276" y="162" width="88" height="50" rx="3" style="fill:#c4a888"/>
+<path d="M276 165a3 3 0 0 1 3-3h82a3 3 0 0 1 3 3v6h-88z" style="fill:#ab8f70"/>
+<rect x="313.0" y="162" width="14" height="12" style="fill:#fff;opacity:.45"/>
+<rect x="288.4" y="174.0" width="63.2" height="32" rx="2" style="fill:#fffdf8"/>
+<text x="320.0" y="187.0" text-anchor="middle" font-size="12" font-weight="700" style="fill:#26333a">ripgrep</text>
+<text x="320.0" y="200.0" text-anchor="middle" font-size="10" style="fill:#5b6870">14.1.0</text>
+</g>
+<g data-box="" style="--i:3">
+<rect x="172" y="290" width="76" height="64" rx="3" style="fill:#3f948a"/>
+<path d="M172 293a3 3 0 0 1 3-3h70a3 3 0 0 1 3 3v6h-76z" style="fill:#317a71"/>
+<rect x="203.0" y="290" width="14" height="18.5" style="fill:#fff;opacity:.45"/>
+<rect x="185.7" y="308.5" width="48.6" height="33" rx="2" style="fill:#fffdf8"/>
+<text x="210.0" y="322.5" text-anchor="middle" font-size="13" font-weight="700" style="fill:#26333a">fd</text>
+<text x="210.0" y="335.5" text-anchor="middle" font-size="10" style="fill:#5b6870">10.5.2</text>
+</g>
+<g data-box="" style="--i:4">
+<rect x="262" y="276" width="110" height="78" rx="3" style="fill:#e8b548"/>
+<path d="M262 279a3 3 0 0 1 3-3h104a3 3 0 0 1 3 3v6h-110z" style="fill:#cf9b30"/>
+<rect x="310.0" y="276" width="14" height="24.5" style="fill:#fff;opacity:.45"/>
+<rect x="279.0" y="300.5" width="76.0" height="35" rx="2" style="fill:#fffdf8"/>
+<text x="317.0" y="316.5" text-anchor="middle" font-size="15" font-weight="700" style="fill:#26333a">ripgrep</text>
+<text x="317.0" y="329.5" text-anchor="middle" font-size="10" style="fill:#5b6870">16.0.0</text>
+</g>
+<g data-box="" style="--i:5">
+<rect x="386" y="298" width="80" height="56" rx="3" style="fill:#d97a5c"/>
+<path d="M386 301a3 3 0 0 1 3-3h74a3 3 0 0 1 3 3v6h-80z" style="fill:#bf6346"/>
+<rect x="419.0" y="298" width="14" height="14.5" style="fill:#fff;opacity:.45"/>
+<rect x="401.7" y="312.5" width="48.6" height="33" rx="2" style="fill:#fffdf8"/>
+<text x="426.0" y="326.5" text-anchor="middle" font-size="13" font-weight="700" style="fill:#26333a">bat</text>
+<text x="426.0" y="339.5" text-anchor="middle" font-size="10" style="fill:#5b6870">0.27.0</text>
+</g>
+<g data-box="" style="--i:0">
+<rect x="172" y="386" width="124" height="98" rx="3" style="fill:#6ea3c4"/>
+<path d="M172 389a3 3 0 0 1 3-3h118a3 3 0 0 1 3 3v6h-124z" style="fill:#568bab"/>
+<rect x="227.0" y="386" width="14" height="33.5" style="fill:#fff;opacity:.45"/>
+<rect x="207.3" y="419.5" width="53.5" height="37" rx="2" style="fill:#fffdf8"/>
+<text x="234.0" y="437.5" text-anchor="middle" font-size="17" font-weight="700" style="fill:#26333a">nvim</text>
+<text x="234.0" y="450.5" text-anchor="middle" font-size="10" style="fill:#5b6870">0.13.0</text>
+</g>
+<g data-box="" style="--i:1">
+<rect x="308" y="432" width="98" height="52" rx="3" style="fill:#d6a169"/>
+<path d="M308 435a3 3 0 0 1 3-3h92a3 3 0 0 1 3 3v6h-98z" style="fill:#bd8750"/>
+<rect x="350.0" y="432" width="14" height="12.5" style="fill:#fff;opacity:.45"/>
+<rect x="315.3" y="444.5" width="83.4" height="33" rx="2" style="fill:#fffdf8"/>
+<text x="357.0" y="458.5" text-anchor="middle" font-size="13" font-weight="700" style="fill:#26333a">hyperfine</text>
+<text x="357.0" y="471.5" text-anchor="middle" font-size="10" style="fill:#5b6870">2.0.0</text>
+</g>
+<g data-box="" style="--i:2">
+<rect x="316" y="386" width="80" height="46" rx="3" style="fill:#3f948a"/>
+<path d="M316 389a3 3 0 0 1 3-3h74a3 3 0 0 1 3 3v6h-80z" style="fill:#317a71"/>
+<rect x="349.0" y="386" width="14" height="9.5" style="fill:#fff;opacity:.45"/>
+<rect x="326.2" y="395.5" width="59.6" height="33" rx="2" style="fill:#fffdf8"/>
+<text x="356.0" y="409.5" text-anchor="middle" font-size="13" font-weight="700" style="fill:#26333a">zoxide</text>
+<text x="356.0" y="422.5" text-anchor="middle" font-size="10" style="fill:#5b6870">0.11.0</text>
+</g>
+<path d="M442 456C430 440 424 424 428 410C440 418 446 434 444 456zM443 456C442 432 448 412 460 402C466 420 458 440 446 456zM445 458C452 444 462 436 474 436C472 448 460 456 446 460z" style="fill:#4f8a5f"/>
+<path d="M430 456H460L456 484H434z" style="fill:#c9684a"/><rect x="427" y="453" width="36" height="8" rx="2" style="fill:#b35638"/>
+<g data-delivery="">
+<path d="M104 488L126 440" style="stroke:var(--house-wood-dark, #95612f);stroke-width:5;stroke-linecap:round"/>
+<rect x="12" y="484" width="96" height="8" rx="2" style="fill:var(--house-wood-dark, #95612f)"/>
+<g data-box="" style="--i:7">
+<rect x="20" y="426" width="78" height="58" rx="3" style="fill:#d6a169"/>
+<path d="M20 429a3 3 0 0 1 3-3h72a3 3 0 0 1 3 3v6h-78z" style="fill:#bd8750"/>
+<rect x="52.0" y="426" width="14" height="15.5" style="fill:#fff;opacity:.45"/>
+<rect x="25.2" y="441.5" width="67.5" height="33" rx="2" style="fill:#fffdf8"/>
+<text x="59.0" y="455.5" text-anchor="middle" font-size="13" font-weight="700" style="fill:#26333a">.tar.gz</text>
+<text x="59.0" y="468.5" text-anchor="middle" font-size="10" style="fill:#5b6870">delivery</text>
+</g>
+<circle cx="30" cy="498" r="10" style="fill:#26333a"/><circle cx="30" cy="498" r="4" style="fill:var(--house-stone, #8d979b)"/>
+<circle cx="88" cy="498" r="10" style="fill:#26333a"/><circle cx="88" cy="498" r="4" style="fill:var(--house-stone, #8d979b)"/>
+</g>
+<path d="M-120 520C-40 506 100 505 300 505S640 506 720 520z" style="fill:var(--house-grass, #7fa66a)"/>
+</svg>

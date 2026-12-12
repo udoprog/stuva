@@ -11,6 +11,8 @@ mod class;
 
 pub const GITHUB: &str = "https://github.com/udoprog/stuva";
 
+const ICON: &str = include_str!("../art/icon.svg");
+
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use yew::prelude::*;
@@ -93,7 +95,10 @@ fn App() -> Html {
         <>
             <header class={class::BAR}>
                 <Cluster justify={Justify::Between} class={class::BAR_INNER}>
-                    <a href="#/" class={class::BRAND}>{ "stuva" }</a>
+                    <a href="#/" class={class::BRAND}>
+                        { Html::from_html_unchecked(AttrValue::Static(ICON)) }
+                        { "stuva" }
+                    </a>
                     <Cluster tag="nav" gap={Gap::Loose}>
                         <a href="#/manual/" class={class::BAR_LINK}
                             aria-current={in_manual.then_some("page")}>{ "Manual" }</a>
@@ -104,6 +109,7 @@ fn App() -> Html {
             </header>
             { page }
             <footer class={class::FOOTER}>
+                <p><b>{ "stuva" }</b>{ ", Swedish: to stow, to pack things away neatly." }</p>
                 <Cluster gap={Gap::Loose} justify={Justify::Center}>
                     <a href="#/manual/">{ "Manual" }</a>
                     <a href={GITHUB}>{ "GitHub" }</a>

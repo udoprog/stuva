@@ -1,42 +1,65 @@
 // The site's own styles, after sockel's (`_sockel.scss`): the colours
 // sockel reads (light and dark), the page frame, the landing page's sections
 // and the manual. Every class starts `site-`.
+//
+// The colours are those of the cottage in `art/house.svg`: falu red, white
+// trim, and the sky and grass around it. At night its rooms are lit.
 
 @use "sockel" as p;
 
 @mixin light {
-    --bg: #fafaf8;
+    --bg: #fbfdfd;
     --surface: #ffffff;
-    --text: #1d1f21;
-    --muted: #5c6370;
-    --border: #d8d8d2;
-    --accent: #0f766e;
+    --text: #1e2d35;
+    --muted: #50626c;
+    --border: #d3e0e5;
+    --accent: #0f6f67;
     --on-accent: #ffffff;
-    --terminal-bg: #1d1f21;
-    --terminal-text: #f2f2ee;
-    --shadow-1: 0 1px 2px rgb(20 20 20 / 0.08), 0 1px 3px rgb(20 20 20 / 0.06);
+    --shadow-1: 0 1px 2px rgb(20 35 45 / 0.08), 0 1px 3px rgb(20 35 45 / 0.06);
+    --site-sky: #d9ebf3;
+    --site-sky-low: #eef6f5;
+    --site-grass: #7fa66a;
+    --site-mist: #edf5f7;
     color-scheme: light;
 }
 
 @mixin dark {
-    --bg: #17181a;
-    --surface: #1f2023;
-    --text: #ece8e6;
-    --muted: #a0a6b0;
-    --border: #34363a;
-    --accent: #2dd4bf;
-    --on-accent: #17181a;
-    --terminal-bg: #0d0e0f;
-    --terminal-text: #f2f2ee;
+    --bg: #111b22;
+    --surface: #1a2730;
+    --text: #e7eef0;
+    --muted: #a2b3bb;
+    --border: #2c3d47;
+    --accent: #6fcfc0;
+    --on-accent: #10201f;
     --shadow-1: 0 1px 2px rgb(0 0 0 / 0.5);
+    --site-sky: #0d1a2b;
+    --site-sky-low: #1d3444;
+    --site-grass: #2c4a38;
+    --site-mist: #1a2932;
+    --site-red: #7d2e23;
+    --terminal-bg: #090f13;
+    --house-red: #7d2e23;
+    --house-red-dark: #66241b;
+    --house-trim: #d9d4c8;
+    --house-roof: #28333b;
+    --house-roof-dark: #1d262c;
+    --house-tree: #264838;
+    --house-tree-dark: #1f3b30;
+    --house-stone: #5b676c;
     color-scheme: dark;
 }
 
 :root {
     @include light;
-    --site-width: 68rem;
+    --site-width: 72rem;
     // What an anchored heading keeps clear of the sticky bar.
     --site-anchor-room: 4.5rem;
+    --site-red: #98382a;
+    // Terminals are dark in either theme.
+    --terminal-bg: #18242b;
+    --terminal-text: #e6eeee;
+    --house-sky: transparent;
+    --house-grass: var(--site-grass);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -55,11 +78,12 @@ body {
     margin: 0;
     background: var(--bg);
     color: var(--text);
-    font: var(--text-base) / 1.6 system-ui, sans-serif;
+    font: 1.0625rem / 1.6 system-ui, sans-serif;
 }
 
 a {
     color: var(--accent);
+    text-underline-offset: 0.2em;
 }
 
 // The bar across the top of every page.
@@ -78,10 +102,19 @@ a {
 }
 
 .site-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
     color: var(--text);
-    font-size: var(--text-lg);
-    font-weight: 700;
+    font-size: 1.375rem;
+    font-weight: 800;
+    letter-spacing: -0.02em;
     text-decoration: none;
+
+    svg {
+        width: 1.75rem;
+        height: 1.75rem;
+    }
 }
 
 .site-bar-link {
@@ -95,67 +128,334 @@ a {
 }
 
 .site-footer {
-    margin-top: var(--space-9);
-    padding: var(--space-6) var(--space-5);
+    padding: var(--space-7) var(--space-5);
     border-top: 1px solid var(--border);
     color: var(--muted);
     font-size: var(--text-sm);
+    text-align: center;
+
+    p {
+        margin: 0 0 var(--space-3);
+    }
 }
 
-.site-muted {
-    margin: 0;
-    color: var(--muted);
+// The pitch beside the cottage, which stands on the section's grass.
+.site-hero {
+    overflow: hidden;
+    background: linear-gradient(var(--site-sky), var(--site-sky-low));
+    border-bottom: 1rem solid var(--site-grass);
 }
 
-// The landing page: the pitch, then sections of the same width.
-.site-home {
+.site-hero-inner {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+    gap: var(--space-7);
+    align-items: center;
     max-width: var(--site-width);
     margin: 0 auto;
-    padding: 0 var(--space-5);
+    padding: var(--space-6) var(--space-5) 0;
+
+    @include p.below("large") {
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--space-5);
+    }
 }
 
-.site-hero {
-    padding: var(--space-9) 0 var(--space-7);
-    max-width: 48rem;
+.site-pitch {
+    display: grid;
+    gap: var(--space-5);
+    padding-block: var(--space-5);
+
+    h1 {
+        margin: 0;
+        font-size: clamp(2rem, 1.4rem + 2.9vw, 3.25rem);
+        font-weight: 800;
+        letter-spacing: -0.03em;
+        line-height: 1.05;
+        text-wrap: balance;
+
+        span {
+            white-space: nowrap;
+        }
+    }
+
+    p {
+        margin: 0;
+        max-width: 34rem;
+        font-size: 1.1875rem;
+    }
+
+    small {
+        color: var(--muted);
+        font-size: var(--text-sm);
+    }
 }
 
-.site-hero-title {
+.site-house {
+    align-self: end;
+
+    // The grass and the trees go on past its edges.
+    svg {
+        display: block;
+        overflow: visible;
+        width: 100%;
+        max-width: 38rem;
+        margin: 0 auto;
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+        [data-box] {
+            animation: site-stow 0.5s cubic-bezier(0.3, 1.3, 0.5, 1) backwards;
+            animation-delay: calc(0.15s + var(--i, 0) * 0.09s);
+        }
+    }
+}
+
+// Boxes are set down one after the other, once.
+@keyframes site-stow {
+    from {
+        opacity: 0;
+        transform: translateY(-1.5rem);
+    }
+}
+
+// A command to run, and the button that copies it.
+.site-command {
+    display: flex;
+    align-items: stretch;
+    overflow: hidden;
+    background: var(--terminal-bg);
+    border-radius: 0.625rem;
+    color: var(--terminal-text);
+}
+
+.site-command-text {
+    flex: 1;
+    min-width: 0;
+    padding: 0.875rem var(--space-4);
+    font-family: var(--code-font);
+    font-size: 0.875rem;
+    overflow-wrap: anywhere;
+}
+
+.site-command-copy {
+    flex: none;
+    min-width: 5rem;
+    padding: 0 var(--space-4);
+    border: 0;
+    border-inline-start: 1px solid rgb(255 255 255 / 0.15);
+    background: rgb(255 255 255 / 0.08);
+    color: inherit;
+    font: inherit;
+    font-size: 0.875rem;
+    font-weight: 600;
+    cursor: pointer;
+
+    &:hover {
+        background: rgb(255 255 255 / 0.16);
+    }
+}
+
+.site-command-copy,
+.site-terminal {
+    &:focus-visible {
+        outline: 2px solid #ffd479;
+        outline-offset: -2px;
+    }
+}
+
+// A shell session, coloured as stuva colours it.
+.site-terminal {
     margin: 0;
-    font-size: clamp(2rem, 5vw, 3.25rem);
-    line-height: 1.15;
+    min-width: 0;
+    overflow-x: auto;
+    padding: var(--space-4) var(--space-5);
+    background: var(--terminal-bg);
+    border-radius: 0.625rem;
+    color: var(--terminal-text);
+    font-family: var(--code-font);
+    font-size: 0.875rem;
+    line-height: 1.7;
 }
 
-.site-lead {
-    margin: 0;
-    color: var(--muted);
-    font-size: var(--text-lg);
+.site-prompt {
+    color: #ffd479;
+}
+
+.site-done {
+    color: #8fd694;
+}
+
+.site-info {
+    color: #7cc7e8;
 }
 
 .site-section {
-    padding: var(--space-7) 0;
-    scroll-margin-top: var(--site-anchor-room);
+    max-width: var(--site-width);
+    margin: 0 auto;
+    padding: var(--space-9) var(--space-5) 0;
+    scroll-margin-top: calc(var(--site-anchor-room) - var(--space-7));
 }
 
-// The demos side by side, one column on a phone.
-.site-demos {
+.site-section,
+.site-install {
+    h2 {
+        margin: 0 0 var(--space-6);
+        font-size: clamp(1.75rem, 1.3rem + 1.8vw, 2.5rem);
+        font-weight: 800;
+        letter-spacing: -0.025em;
+        line-height: 1.15;
+        text-wrap: balance;
+    }
+
+    h3 {
+        margin: 0 0 var(--space-2);
+        font-size: 1.1875rem;
+        line-height: 1.3;
+    }
+
+    p {
+        margin: 0 0 var(--space-4);
+    }
+}
+
+// The sessions, one at a time.
+.site-demo {
+    padding: var(--space-5);
+    background: var(--site-mist);
+    border-radius: 1rem;
+
+    @include p.below("phone") {
+        margin-inline: calc(-1 * var(--space-3));
+        padding: var(--space-3);
+    }
+}
+
+.site-demo-tabs {
+    margin-bottom: var(--space-5);
+}
+
+.site-demo-body {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
-    gap: var(--space-4);
+    grid-template-columns: minmax(0, 18rem) minmax(0, 1fr);
+    gap: var(--space-6);
+
+    // As high as the longest session, so that the page stays still.
+    @include p.above("large") {
+        min-height: 17.5rem;
+    }
+
+    @include p.below("large") {
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--space-4);
+    }
 }
 
-// A shell session or command: light text on a dark ground in either theme.
-.site-terminal {
+.site-demo-about p {
+    color: var(--muted);
+}
+
+// The chore, and what is left of it.
+.site-compare {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-8);
+
+    @include p.below("medium") {
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--space-6);
+    }
+}
+
+.site-by-hand {
+    ol {
+        margin: 0;
+        padding-inline-start: 1.5rem;
+        color: var(--muted);
+    }
+
+    li {
+        padding-block: var(--space-1);
+        padding-inline-start: var(--space-2);
+    }
+}
+
+.site-with-stuva p {
+    margin-block: var(--space-4);
+}
+
+.site-stowed {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+    gap: var(--space-8);
+    align-items: start;
+
+    @include p.below("medium") {
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--space-5);
+    }
+}
+
+.site-exposed {
     margin: 0;
-    padding: var(--space-3) var(--space-4);
-    background: var(--terminal-bg);
-    color: var(--terminal-text);
-    border-radius: var(--radius-sm);
-    font-size: var(--text-sm);
+
+    div {
+        padding-block: var(--space-3);
+        border-top: 1px solid var(--border);
+    }
+
+    div:last-child {
+        border-bottom: 1px solid var(--border);
+    }
+
+    dt {
+        font-weight: 650;
+    }
+
+    dd {
+        margin: 0;
+        color: var(--muted);
+        font-family: var(--code-font);
+        font-size: 0.875rem;
+        overflow-wrap: anywhere;
+    }
 }
 
-// A command beside the button that copies it.
-.site-command {
-    max-width: 48rem;
+.site-promises {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+    gap: var(--space-6) var(--space-7);
+
+    p {
+        margin: 0;
+        color: var(--muted);
+    }
+}
+
+// The way in, as red as the cottage.
+.site-install {
+    margin-top: var(--space-9);
+    padding: var(--space-8) var(--space-5);
+    background: var(--site-red);
+    color: #fff8ef;
+    scroll-margin-top: calc(var(--site-anchor-room) - var(--space-3));
+
+    a {
+        color: inherit;
+    }
+}
+
+.site-install-inner {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+    gap: var(--space-8);
+    max-width: calc(var(--site-width) - 2 * var(--space-5));
+    margin: 0 auto;
+
+    @include p.below("medium") {
+        grid-template-columns: minmax(0, 1fr);
+        gap: var(--space-5);
+    }
 }
 
 // The manual (sockel's `Manual`), in the page frame: its columns and
@@ -166,5 +466,5 @@ a {
     --markdown-pre-text: var(--terminal-text);
     max-width: var(--site-width);
     margin: 0 auto;
-    padding: var(--space-6) var(--space-5);
+    padding: var(--space-7) var(--space-5) var(--space-9);
 }

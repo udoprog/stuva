@@ -47,9 +47,7 @@ impl Route {
 
     pub fn title(&self) -> String {
         match self {
-            Route::Home { .. } => {
-                String::from("stuva: install release archives into your home directory")
-            }
+            Route::Home { .. } => String::from("stuva: a tidy home for your command-line tools"),
             Route::Manual { page, .. } => match manual::get().page(page) {
                 Some(page) => format!("{} · stuva manual", page.title),
                 None => String::from("Not found · stuva manual"),

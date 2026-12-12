@@ -3,13 +3,14 @@
 //! [<img alt="docs.rs" src="https://img.shields.io/badge/docs.rs-stuva-66c2a5?style=for-the-badge&logoColor=white&logo=data:image/svg+xml;base64,PHN2ZyByb2xlPSJpbWciIHhtbG5zPSJodHRwOi8vd3d3LnczLm9yZy8yMDAwL3N2ZyIgdmlld0JveD0iMCAwIDUxMiA1MTIiPjxwYXRoIGZpbGw9IiNmNWY1ZjUiIGQ9Ik00ODguNiAyNTAuMkwzOTIgMjE0VjEwNS41YzAtMTUtOS4zLTI4LjQtMjMuNC0zMy43bC0xMDAtMzcuNWMtOC4xLTMuMS0xNy4xLTMuMS0yNS4zIDBsLTEwMCAzNy41Yy0xNC4xIDUuMy0yMy40IDE4LjctMjMuNCAzMy43VjIxNGwtOTYuNiAzNi4yQzkuMyAyNTUuNSAwIDI2OC45IDAgMjgzLjlWMzk0YzAgMTMuNiA3LjcgMjYuMSAxOS45IDMyLjJsMTAwIDUwYzEwLjEgNS4xIDIyLjEgNS4xIDMyLjIgMGwxMDMuOS01MiAxMDMuOSA1MmMxMC4xIDUuMSAyMi4xIDUuMSAzMi4yIDBsMTAwLTUwYzEyLjItNi4xIDE5LjktMTguNiAxOS45LTMyLjJWMjgzLjljMC0xNS05LjMtMjguNC0yMy40LTMzLjd6TTM1OCAyMTQuOGwtODUgMzEuOXYtNjguMmw4NS0zN3Y3My4zek0xNTQgMTA0LjFsMTAyLTM4LjIgMTAyIDM4LjJ2LjZsLTEwMiA0MS40LTEwMi00MS40di0uNnptODQgMjkxLjFsLTg1IDQyLjV2LTc5LjFsODUtMzguOHY3NS40em0wLTExMmwtMTAyIDQxLjQtMTAyLTQxLjR2LS42bDEwMi0zOC4yIDEwMiAzOC4ydi42em0yNDAgMTEybC04NSA0Mi41di03OS4xbDg1LTM4Ljh2NzUuNHptMC0xMTJsLTEwMiA0MS40LTEwMi00MS40di0uNmwxMDItMzguMiAxMDIgMzguMnYuNnoiPjwvcGF0aD48L3N2Zz4K" height="20">](https://docs.rs/stuva)
 //! [<img alt="manual" src="https://img.shields.io/badge/manual-stuva-0f766e?style=for-the-badge&logo=mdbook&logoColor=white" height="20">](https://udoprog.github.io/stuva/#/manual/)
 //!
-//! Install prebuilt release archives into your home directory, and keep track of
-//! them.
+//! <img alt="A red cottage, cut open to show its rooms, with packages neatly stowed on every floor" src="https://raw.githubusercontent.com/udoprog/stuva/main/site/art/house.svg" width="480">
 //!
-//! Many projects publish a `.tar.gz`, `.zip`, `.tar.xz` or `.tar.zst` with
-//! everything they need in it, and leave it up to you to unpack it somewhere,
-//! add it to your `PATH`, and remember to do it again for the next release.
-//! **stuva** does that for you. The name is Swedish for *to stow*.
+//! **A tidy home for your command-line tools.**
+//!
+//! The program you want is already out there, packed in a `.tar.gz` on a release
+//! page. **stuva** picks the right one, stows it in your home directory and keeps
+//! it up to date. One command, no root, and nothing that the project has to do
+//! first. The name is Swedish for *to stow*.
 //!
 //! ```text
 //! > stuva install BurntSushi/ripgrep@14.1.0 sharkdp/fd
@@ -23,52 +24,57 @@
 //! ✓ Installed ripgrep 16.0.0, up from 14.1.0 (rg)
 //! ```
 //!
-//! * **Works with what is already there.** Projects do not have to do anything
-//!   to be supported. stuva takes GitHub repositories, URLs and local archives,
-//!   and figures out the name, the version and what to install from them.
-//! * **Does not break what it installs.** Archives are unpacked as they are into
-//!   a directory of their own, so programs still find their libraries and data.
-//!   Programs, manual pages, shell completions, icons and desktop entries are
-//!   then exposed in the [XDG directories] where everything else looks for them.
-//! * **Explains itself.** If stuva can't tell how to install an archive it
-//!   changes nothing, and shows what is in it along with what it could and could
-//!   not figure out.
-//! * **Keeps versions side by side.** Updating keeps the previous version, and
-//!   `stuva use` switches between them.
-//! * **Notices changes.** The size and checksum of every file is stored when it
-//!   is installed, so `stuva verify` can tell if anything is no longer what was
-//!   in the archive.
-//! * **Cleans up after itself.** Downloaded archives are only kept for what is
-//!   installed and the last few installations.
-//!
-//! **[Read the manual][manual]** for how all of it works.
+//! **[Visit the site][site]** for a tour, or **[read the manual][manual]** for how
+//! all of it works.
 //!
 //! <br>
 //!
-//! ## Getting started
+//! ## Try it
 //!
-//! Install a prebuilt binary on Linux or macOS (see [Installing
-//! stuva][installing] for other ways):
+//! On Linux or macOS:
 //!
 //! ```sh
 //! curl -fsSL https://udoprog.github.io/stuva/install.sh | sh
 //! ```
 //!
-//! Or install from crates.io with Cargo:
+//! Or with Cargo:
 //!
 //! ```sh
 //! cargo install --locked stuva
 //! ```
 //!
-//! Then install something with it, and make sure that `~/.local/bin` is in your
-//! `PATH`:
+//! Then install something, and make sure that `~/.local/bin` is in your `PATH`:
 //!
 //! ```sh
 //! stuva install sharkdp/fd
 //! ```
 //!
-//! Later on, `stuva update` updates everything that was installed from GitHub,
-//! and `stuva self-update` updates stuva itself.
+//! From then on, `stuva update` updates everything that you installed from GitHub,
+//! and `stuva self-update` updates stuva itself. There are also `.rpm` and `.deb`
+//! packages, see [Installing stuva][installing].
+//!
+//! <br>
+//!
+//! ## Why you'll like having it around
+//!
+//! * **It works with what is already there.** Point it at a GitHub repository, a
+//!   URL or a file that you have: `.tar.gz`, `.zip`, `.tar.xz` or `.tar.zst`. It
+//!   figures out the name, the version and what to install.
+//! * **Programs keep working.** Every archive stays together in a directory of its
+//!   own, so programs still find their libraries and data. Only what the rest of
+//!   your system looks for is exposed, in the [XDG directories]: programs, manual
+//!   pages, shell completions, icons and desktop entries.
+//! * **There is a way back.** Updating keeps the previous version, and `stuva use`
+//!   switches between them.
+//! * **It says so when it doesn't know.** If stuva can't tell how to install an
+//!   archive it changes nothing, and shows what is in it along with what it could
+//!   and could not figure out.
+//! * **It notices changes.** The size and checksum of every file is stored when it
+//!   is installed, so `stuva verify` can tell if anything is no longer what was in
+//!   the archive.
+//! * **It cleans up after itself.** Old versions are removed once an update is in
+//!   place, and downloads are only kept for what is installed and the last few
+//!   installations.
 //!
 //! <br>
 //!
@@ -81,6 +87,7 @@
 //!
 //! [installing]: https://udoprog.github.io/stuva/#/manual/installing
 //! [manual]: https://udoprog.github.io/stuva/#/manual/
+//! [site]: https://udoprog.github.io/stuva/
 //! [XDG directories]: https://specifications.freedesktop.org/basedir-spec/latest/
 
 #[cfg(not(unix))]

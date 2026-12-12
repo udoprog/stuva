@@ -12,11 +12,38 @@ pub const BAR_LINK: &str = "site-bar-link";
 /// `.site-brand`
 pub const BRAND: &str = "site-brand";
 
+/// `.site-by-hand`
+pub const BY_HAND: &str = "site-by-hand";
+
 /// `.site-command`
 pub const COMMAND: &str = "site-command";
 
-/// `.site-demos`
-pub const DEMOS: &str = "site-demos";
+/// `.site-command-copy`
+pub const COMMAND_COPY: &str = "site-command-copy";
+
+/// `.site-command-text`
+pub const COMMAND_TEXT: &str = "site-command-text";
+
+/// `.site-compare`
+pub const COMPARE: &str = "site-compare";
+
+/// `.site-demo`
+pub const DEMO: &str = "site-demo";
+
+/// `.site-demo-about`
+pub const DEMO_ABOUT: &str = "site-demo-about";
+
+/// `.site-demo-body`
+pub const DEMO_BODY: &str = "site-demo-body";
+
+/// `.site-demo-tabs`
+pub const DEMO_TABS: &str = "site-demo-tabs";
+
+/// `.site-done`
+pub const DONE: &str = "site-done";
+
+/// `.site-exposed`
+pub const EXPOSED: &str = "site-exposed";
 
 /// `.site-footer`
 pub const FOOTER: &str = "site-footer";
@@ -24,23 +51,41 @@ pub const FOOTER: &str = "site-footer";
 /// `.site-hero`
 pub const HERO: &str = "site-hero";
 
-/// `.site-hero-title`
-pub const HERO_TITLE: &str = "site-hero-title";
+/// `.site-hero-inner`
+pub const HERO_INNER: &str = "site-hero-inner";
 
-/// `.site-home`
-pub const HOME: &str = "site-home";
+/// `.site-house`
+pub const HOUSE: &str = "site-house";
 
-/// `.site-lead`
-pub const LEAD: &str = "site-lead";
+/// `.site-info`
+pub const INFO: &str = "site-info";
+
+/// `.site-install`
+pub const INSTALL: &str = "site-install";
+
+/// `.site-install-inner`
+pub const INSTALL_INNER: &str = "site-install-inner";
 
 /// `.site-manual`
 pub const MANUAL: &str = "site-manual";
 
-/// `.site-muted`
-pub const MUTED: &str = "site-muted";
+/// `.site-pitch`
+pub const PITCH: &str = "site-pitch";
+
+/// `.site-promises`
+pub const PROMISES: &str = "site-promises";
+
+/// `.site-prompt`
+pub const PROMPT: &str = "site-prompt";
 
 /// `.site-section`
 pub const SECTION: &str = "site-section";
 
+/// `.site-stowed`
+pub const STOWED: &str = "site-stowed";
+
 /// `.site-terminal`
 pub const TERMINAL: &str = "site-terminal";
+
+/// `.site-with-stuva`
+pub const WITH_STUVA: &str = "site-with-stuva";

@@ -1,7 +1,7 @@
 # Configuration
 
-Everything has a default, so there does not have to be a configuration. If
-there is one it is in `~/.config/stuva/config.toml`:
+stuva works without any configuration, since everything has a default. If you
+want to change something, do so in `~/.config/stuva/config.toml`:
 
 ```toml
 # How many versions of each package to keep when old ones are removed, including

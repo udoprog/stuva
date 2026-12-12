@@ -1,9 +1,11 @@
 # The stuva manual
 
-Many projects publish prebuilt archives with their releases. **stuva** installs
-those into your home directory, keeps track of what came from where, and
-updates it when there is a new release. It does not need root, and projects do
-not have to do anything to be supported.
+Welcome! **stuva** gives your command-line tools a tidy home. It takes the
+archives that projects already publish with their releases, stows them in your
+home directory, and updates them when there is a new release. It does not need
+root, and projects do not have to do anything to be supported.
+
+This is all it takes:
 
 ```text
 > stuva install sharkdp/fd
@@ -13,14 +15,14 @@ not have to do anything to be supported.
 
 ## Getting started
 
-1. [Installing stuva](installing.md): with the install script, from a release,
-   or with Cargo.
-2. [Managing packages](packages.md): install, update, switch between versions,
-   verify and remove.
+1. [Installing stuva](installing.md): one command with the install script, or
+   with a package or Cargo if you prefer.
+2. [Managing packages](packages.md): everything you do from day to day, such as
+   installing, updating, going back to an earlier version and removing.
 
-## How it works
+## Getting to know it
 
-3. [How archives are installed](strategies.md): where things end up, what is
-   exposed, and what to do when stuva does not know how to install something.
-4. [Configuration](configuration.md): directories, the cache and environment
-   variables.
+3. [How archives are installed](strategies.md): where things end up and why,
+   and what happens when stuva does not know how to install something.
+4. [Configuration](configuration.md): you don't need any, but here is what you
+   can change.
