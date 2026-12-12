@@ -128,6 +128,7 @@ your settings with it:
 
 ```text
 > stuva remove game
+· game 1.2 was left as it is, since 1.3 can't be removed
 error: game 1.3 has changed since it was installed, use --force to remove it anyway:
   game.ini (modified, kept)
   mods/hats.dat (added, kept)
@@ -135,7 +136,10 @@ error: game 1.3 has changed since it was installed, use --force to remove it any
 this is the only copy of what is kept
 ```
 
-`--force` removes it along with everything in it. Reinstalling a version with
+If `stuva remove` is refused for one version of a package, none of the versions
+that you asked for are removed. Other packages in the same command still are.
+
+`--force` removes them along with everything in them. Reinstalling a version with
 `stuva install --force` also goes past what is undecided, but brings along what
 is kept.
 

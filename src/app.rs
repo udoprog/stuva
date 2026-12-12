@@ -4,6 +4,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::slice;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -3096,18 +3097,50 @@ impl App {
         Ok(package.clone())
     }
 
-    /// Remove something that is installed. Returns how large it was.
-    pub async fn remove(&self, package: &Package, force: bool) -> Result<u64> {
-        let Package { name, version, .. } = package;
-        let task = self.ui.task("Checking", format!("{name} {version}"));
+    /// Remove versions of one package. Nothing is removed if any of them is
+    /// refused.
+    pub async fn remove(&self, packages: &[Package], force: bool) -> Vec<Result<()>> {
         let _guard = self.commit.lock().await;
 
-        let dir = self.dirs.package(name, version);
+        let mut removable = Vec::new();
+        let mut refused = Vec::new();
+        let mut errors = Vec::new();
 
-        if !force {
-            self.check_removable(package, &task).await?;
+        for package in packages {
+            match self.check_removable(package, packages, force).await {
+                Ok(task) => removable.push((package, task)),
+                Err(e) => {
+                    refused.push(package.version.as_str());
+                    errors.push(Err(e));
+                }
+            }
         }
 
+        if !refused.is_empty() {
+            for (Package { name, version, .. }, _) in removable {
+                tracing::info!(
+                    "{name} {version} was left as it is, since {} can't be removed",
+                    refused.join(", ")
+                );
+            }
+
+            return errors;
+        }
+
+        let mut results = Vec::new();
+
+        for (package, task) in removable {
+            results.push(self.remove_version(package, task).await.map(drop));
+        }
+
+        results
+    }
+
+    /// Remove a version without looking at what is in it. Returns how large it
+    /// was.
+    async fn remove_version(&self, package: &Package, task: Task) -> Result<u64> {
+        let Package { name, version, .. } = package;
+        let dir = self.dirs.package(name, version);
         task.phase("Removing");
 
         let exposed = self.db.exposed(package.id).await?;
@@ -3154,17 +3187,30 @@ impl App {
         Ok(size)
     }
 
-    /// Make sure that there is nothing in a version that would be lost with it.
-    async fn check_removable(&self, package: &Package, task: &Task) -> Result<()> {
+    /// Make sure that there is nothing in a version that would be lost with it,
+    /// unless forced to. `removing` is every version which is about to be
+    /// removed, including this one.
+    async fn check_removable(
+        &self,
+        package: &Package,
+        removing: &[Package],
+        force: bool,
+    ) -> Result<Task> {
         let Package { name, version, .. } = package;
+        let task = self.ui.task("Checking", format!("{name} {version}"));
+
+        if force {
+            return Ok(task);
+        }
 
         let rules = self.db.rules(name).await?;
-        let (files, differences) = self.compare(package, rules, task).await?;
+        let (files, differences) = self.compare(package, rules, &task).await?;
         let versions = self.db.versions(name).await?;
         let active = versions.iter().find(|p| p.active && p.version != *version);
 
         // Something which was moved along without getting to remove it from here
-        // is not the only one.
+        // is not the only one. If the version in use is being removed as well,
+        // then that is what is refused.
         let elsewhere = active.map(|active| self.dirs.package(name, &active.version));
         let (fs, dir) = (self.fs.clone(), self.dirs.package(name, version));
 
@@ -3188,7 +3234,7 @@ impl App {
         .await?;
 
         if precious.is_empty() {
-            return Ok(());
+            return Ok(task);
         }
 
         let more = precious.len().saturating_sub(10);
@@ -3231,7 +3277,7 @@ impl App {
 
             let other = versions
                 .iter()
-                .filter(|p| p.version != *version)
+                .filter(|p| !removing.iter().any(|r| r.id == p.id))
                 .max_by_key(|p| p.activated);
 
             list.push_str(&match (current, other) {
@@ -3271,7 +3317,7 @@ impl App {
         let mut pruned = Pruned::default();
 
         for package in superseded(packages, self.config.keep_versions) {
-            match self.remove(&package, force).await {
+            match self.remove_old(&package, force).await {
                 Ok(size) => {
                     pruned.versions += 1;
                     pruned.unpacked = pruned.unpacked.saturating_add(size);
@@ -3286,6 +3332,17 @@ impl App {
         }
 
         pruned
+    }
+
+    /// Remove an old version, regardless of if others can be.
+    async fn remove_old(&self, package: &Package, force: bool) -> Result<u64> {
+        let _guard = self.commit.lock().await;
+
+        let task = self
+            .check_removable(package, slice::from_ref(package), force)
+            .await?;
+
+        self.remove_version(package, task).await
     }
 
     /// Remove old versions of what was just updated. The updates are in place,

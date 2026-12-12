@@ -233,8 +233,9 @@ stuva remove ripgrep@14.1.0
 ```
 
 If anything has been modified or added since it was installed, it is listed and
-the package is left alone unless you use `--force`. This does not go for what you
-have decided to ignore, but does for [the only copy of what you
+the package is left alone unless you use `--force`. That includes every version
+which you asked to remove, even if only one of them has changed. This does not go
+for what you have decided to ignore, but does for [the only copy of what you
 keep](files.md#when-removing).
 
 Removing the last version of something for Windows also removes [its Wine

@@ -660,19 +660,23 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
         }
         Command::Remove { packages, force } => {
             let _lock = app.lock().await?;
-            let packages = select(&app, &packages).await?;
+            let mut packages = select(&app, &packages).await?;
+            packages.sort_by(|a, b| a.name.cmp(&b.name));
             let mut results = Vec::new();
 
-            for package in &packages {
-                results.push(app.remove(package, force).await.map(drop));
+            for versions in packages.chunk_by(|a, b| a.name == b.name) {
+                results.extend(app.remove(versions, force).await);
 
-                let left = app.db.versions(&package.name).await?;
+                let Some(active) = versions.iter().find(|p| p.active) else {
+                    continue;
+                };
 
-                if package.active
-                    && !left.iter().any(|p| p.active)
+                let left = app.db.versions(&active.name).await?;
+
+                if !left.iter().any(|p| p.active)
                     && let Some(other) = left
                         .iter()
-                        .rfind(|p| !packages.iter().any(|other| other.id == p.id))
+                        .rfind(|p| !versions.iter().any(|other| other.id == p.id))
                 {
                     tracing::info!(
                         "{name} {other} is still installed, use it with `stuva use {name}@{other}`",

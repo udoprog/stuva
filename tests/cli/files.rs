@@ -322,6 +322,97 @@ async fn removing_the_only_copy() {
 }
 
 #[tokio::test]
+async fn removing_every_version_or_none() {
+    let env = Env::new().await;
+    env.install_app().await;
+    env.ok(&["files", "keep", "app", "notes"]).await;
+    env.ok(&["update"]).await;
+    env.release_app("3.0", COMMON);
+    env.ok(&["install", "owner/app"]).await;
+    env.ok(&["use", "app@2.0"]).await;
+    env.save("2.0/notes", "x");
+    let all = ["1.0", "2.0", "3.0"];
+
+    // There is nowhere to move it to if every version is to be removed.
+    let output = env
+        .fails(
+            &["remove", "app"],
+            "\nthis is the only copy of what is kept\n",
+        )
+        .await;
+    assert!(!output.stderr.contains("stuva use"), "{output:#?}");
+    assert!(!output.stderr.contains("Removed"), "{output:#?}");
+    for version in ["1.0", "3.0"] {
+        let expected = format!("· app {version} was left as it is, since 2.0 can't be removed\n");
+        assert!(output.stderr.contains(&expected), "{output:#?}");
+    }
+    assert_eq!(env.versions("app").await, all);
+    assert!(env.bin().contains(&pairs(&[("app", "app/2.0/app")])[0]));
+
+    // Only what stays is suggested, in whichever order they are named. The last
+    // one to have been in use is 3.0.
+    for (args, other) in [
+        (["remove", "app@2.0", "app@3.0"], "1.0"),
+        (["remove", "app@3.0", "app@2.0"], "1.0"),
+        (["remove", "app@1.0", "app@2.0"], "3.0"),
+    ] {
+        let expected = format!("use `stuva use app@{other}` first to move it there");
+        let output = env.fails(&args, &expected).await;
+        assert!(!output.stderr.contains("Removed"), "{output:#?}");
+        assert_eq!(env.versions("app").await, all);
+    }
+
+    // Which is something that works.
+    env.ok(&["use", "app@3.0"]).await;
+    env.ok(&["remove", "app@1.0", "app@2.0"]).await;
+    assert_eq!(env.versions("app").await, ["3.0"]);
+    assert_eq!(env.content("3.0/notes").as_deref(), Some("x"));
+}
+
+#[tokio::test]
+async fn undecided_in_one_version_holds_up_the_others() {
+    let env = Env::new().await;
+    env.install_app().await;
+    env.save("1.0/log", "x");
+    env.ok(&["update"]).await;
+    env.install_versions("tool", &["1.0", "2.0"]).await;
+
+    // Each package is on its own.
+    for args in [
+        &["remove", "app", "tool"][..],
+        &["remove", "tool@1.0", "app@2.0", "tool@2.0", "app@1.0"],
+    ] {
+        let output = env.fails(args, "app 1.0 has changed").await;
+        for expected in [
+            "log (added)",
+            "`stuva files ignore app log`",
+            "app 2.0 was left as it is, since 1.0 can't be removed",
+            "Removed tool 1.0",
+            "Removed tool 2.0",
+        ] {
+            assert!(output.stderr.contains(expected), "{output:#?}");
+        }
+        assert!(!output.stderr.contains("Removed app"), "{output:#?}");
+        assert!(!output.stderr.contains("still installed"), "{output:#?}");
+        assert_eq!(env.versions("app").await, ["1.0", "2.0"]);
+        assert!(!env.exists(env.package("tool")));
+        env.install_versions("tool", &["1.0", "2.0"]).await;
+    }
+
+    // Every one that is refused is told about.
+    env.save("2.0/log", "y");
+    let output = env.fails(&["remove", "app"], "app 1.0 has changed").await;
+    assert!(output.stderr.contains("app 2.0 has changed"));
+    assert!(!output.stderr.contains("left as it is"), "{output:#?}");
+
+    let output = env.ok(&["remove", "app", "--force"]).await;
+    assert!(output.stderr.contains("Removed app 1.0"), "{output:#?}");
+    assert!(output.stderr.contains("Removed app 2.0"), "{output:#?}");
+    assert!(!env.exists(env.package("app")));
+    assert_eq!(env.versions("tool").await, ["1.0", "2.0"]);
+}
+
+#[tokio::test]
 async fn shows_what_was_decided() {
     let env = Env::new().await;
     env.install_app().await;
