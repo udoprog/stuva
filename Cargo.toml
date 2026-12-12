@@ -1,0 +1,50 @@
+[package]
+name = "stuva"
+version = "0.0.0"
+authors = ["John-John Tedro <udoprog@tedro.se>"]
+edition = "2024"
+rust-version = "1.95"
+description = "Install prebuilt release archives into your home directory, and keep track of them"
+documentation = "https://docs.rs/stuva"
+readme = "README.md"
+repository = "https://github.com/udoprog/stuva"
+license = "MIT OR Apache-2.0"
+keywords = ["archive", "cli", "install", "package-manager", "xdg"]
+categories = ["command-line-utilities"]
+exclude = ["/site", "/.github"]
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive", "unicode", "wrap_help"] }
+flate2 = "1.1.11"
+percent-encoding = "2.3.2"
+ratatui = { version = "0.30.2", default-features = false, features = ["crossterm", "scrolling-regions"] }
+reinstallme = { version = "0.1.4", features = ["reinstall"] }
+relative-path = "2.0.4"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "http2", "charset", "system-proxy"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.11.3"
+sqll = { version = "0.15.3", features = ["bundled"] }
+tar = { version = "0.4.46", default-features = false }
+tokio = { version = "1.54.2", features = ["fs", "macros", "rt-multi-thread", "signal", "sync", "time"] }
+toml = "1.2.3"
+tracing = "0.1.44"
+tracing-log = "0.2.0"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+unicode-width = "0.2"
+xxhash-rust = { version = "0.8.21", features = ["xxh3"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+string_slice = "deny"
+unreachable = "deny"
+todo = "deny"
+unimplemented = "deny"

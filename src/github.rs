@@ -1,0 +1,463 @@
+//! Reading releases from GitHub, and picking what to download from them.
+
+use core::cmp::Ordering;
+
+use anyhow::{Context, Result, bail};
+use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use reqwest::{Client, StatusCode};
+use serde::Deserialize;
+
+use crate::archive::Archive;
+use crate::db::Sha256;
+use crate::identify::{self, Tag};
+use crate::platform::{Host, Libc};
+use crate::version;
+
+/// The environment variables which might have a token, in order of preference.
+const TOKENS: &[&str] = &["GITHUB_TOKEN", "GH_TOKEN"];
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Release {
+    pub tag_name: String,
+    #[serde(default)]
+    pub draft: bool,
+    #[serde(default)]
+    pub prerelease: bool,
+    #[serde(default)]
+    pub assets: Vec<Asset>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Asset {
+    pub name: String,
+    pub browser_download_url: String,
+    /// Only there for what was uploaded since GitHub started calculating it.
+    #[serde(default)]
+    digest: Option<String>,
+}
+
+impl Asset {
+    /// The digest of the file, if GitHub knows it.
+    pub fn sha256(&self) -> Option<Sha256> {
+        let hex = self.digest.as_deref()?.strip_prefix("sha256:")?;
+        crate::hex::decode(hex)
+    }
+}
+
+impl Release {
+    /// Find an asset by its exact name.
+    pub fn asset(&self, name: &str) -> Option<&Asset> {
+        self.assets.iter().find(|asset| asset.name == name)
+    }
+}
+
+#[derive(Clone)]
+pub struct Github {
+    client: Client,
+    api: String,
+    token: Option<String>,
+}
+
+impl Github {
+    pub fn new(client: Client, api: &str) -> Self {
+        let token = TOKENS
+            .iter()
+            .filter_map(|name| std::env::var(name).ok())
+            .find(|token| !token.is_empty());
+
+        Self {
+            client,
+            api: api.trim_end_matches('/').to_owned(),
+            token,
+        }
+    }
+
+    /// The release which is marked as the latest one.
+    pub async fn latest(&self, repo: &str) -> Result<Release> {
+        self.get(&format!("repos/{repo}/releases/latest"))
+            .await?
+            .with_context(|| format!("{repo} does not exist or has no releases"))
+    }
+
+    /// The release of a tag.
+    pub async fn tagged(&self, repo: &str, tag: &str) -> Result<Release> {
+        let encoded = utf8_percent_encode(tag, NON_ALPHANUMERIC);
+        self.get(&format!("repos/{repo}/releases/tags/{encoded}"))
+            .await?
+            .with_context(|| format!("{repo} has no release tagged {tag}"))
+    }
+
+    /// The most recent releases.
+    pub async fn releases(&self, repo: &str) -> Result<Vec<Release>> {
+        self.get(&format!("repos/{repo}/releases?per_page=100"))
+            .await?
+            .with_context(|| format!("{repo} does not exist"))
+    }
+
+    /// Request something, with `None` being that it does not exist.
+    async fn get<T>(&self, path: &str) -> Result<Option<T>>
+    where
+        T: for<'de> Deserialize<'de>,
+    {
+        let url = format!("{}/{path}", self.api);
+        tracing::debug!("requesting {url}");
+
+        let mut request = self
+            .client
+            .get(&url)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28");
+
+        if let Some(token) = &self.token {
+            request = request.bearer_auth(token);
+        }
+
+        let response = request
+            .send()
+            .await
+            .with_context(|| format!("requesting {url}"))?;
+
+        let status = response.status();
+
+        let limited = response
+            .headers()
+            .get("x-ratelimit-remaining")
+            .is_some_and(|remaining| remaining == "0");
+
+        if limited
+            && matches!(
+                status,
+                StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
+            )
+        {
+            bail!(
+                "GitHub does not allow any more requests for now, {}",
+                if self.token.is_some() {
+                    "try again later"
+                } else {
+                    "try again later or set GITHUB_TOKEN"
+                }
+            );
+        }
+
+        match status {
+            StatusCode::NOT_FOUND => return Ok(None),
+            StatusCode::UNAUTHORIZED if self.token.is_some() => {
+                bail!("GitHub rejected the token in GITHUB_TOKEN or GH_TOKEN")
+            }
+            status if !status.is_success() => bail!("requesting {url}: {status}"),
+            _ => {}
+        }
+
+        let body = response
+            .bytes()
+            .await
+            .with_context(|| format!("requesting {url}"))?;
+
+        serde_json::from_slice(&body)
+            .map(Some)
+            .with_context(|| format!("reading the response from {url}"))
+    }
+}
+
+/// What to look for among the assets of a release.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Pick<'a> {
+    /// Part of the name that the asset has to have.
+    pub filter: Option<&'a str>,
+    /// The asset of another version that was used, and that version.
+    pub previous: Option<(&'a str, &'a str)>,
+}
+
+/// Pick the asset to install from a release.
+pub fn pick<'a>(release: &'a Release, host: &Host, pick: Pick<'_>) -> Result<&'a Asset> {
+    let version = Tag::parse(&release.tag_name).version;
+
+    // Stay with the same variant as before.
+    if pick.filter.is_none()
+        && let Some((asset, previous)) = pick.previous
+        && let Some(asset) = release.asset(&asset.replace(previous, &version))
+    {
+        return Ok(asset);
+    }
+
+    let mut candidates = release
+        .assets
+        .iter()
+        .filter(|asset| pick.filter.is_none_or(|filter| asset.name.contains(filter)))
+        .filter_map(|asset| Some((score(&asset.name, host)?, asset)))
+        .collect::<Vec<_>>();
+
+    candidates.sort_by_key(|(score, _)| *score);
+
+    match candidates.as_slice() {
+        [] => bail!(
+            "none of the files in {} are a .tar.gz or .zip for {host}{}{}",
+            release.tag_name,
+            match pick.filter {
+                Some(filter) => format!(" with {filter:?} in its name"),
+                None => String::new(),
+            },
+            list(release.assets.iter().map(|asset| asset.name.as_str()))
+        ),
+        [(_, asset)] => Ok(asset),
+        [(first, asset), (second, _), ..] if first < second => Ok(asset),
+        [(first, _), ..] => bail!(
+            "several files in {} could be the one for {host}, use --asset to tell which one{}",
+            release.tag_name,
+            list(
+                candidates
+                    .iter()
+                    .take_while(|(score, _)| score == first)
+                    .map(|(_, asset)| asset.name.as_str())
+            )
+        ),
+    }
+}
+
+fn list<'a>(names: impl Iterator<Item = &'a str>) -> String {
+    names.fold(String::new(), |mut out, name| {
+        out.push_str("\n  ");
+        out.push_str(name);
+        out
+    })
+}
+
+/// How far from ideal an asset is, or `None` if it can't be used at all.
+fn score(name: &str, host: &Host) -> Option<(usize, u8, u8)> {
+    let (stem, archive) = Archive::split_name(name)?;
+    let parsed = identify::parse(stem);
+    let platform = parsed.platform;
+
+    if platform.os.is_some_and(|os| os != host.os) {
+        return None;
+    }
+
+    if platform.arch.is_some_and(|arch| !host.runs(arch)) {
+        return None;
+    }
+
+    // Anything beyond what is needed is a sign of it being a special variant.
+    let mut unknown = parsed.extra.len() * 2;
+
+    // Not saying what it is for can mean that it is for everything, but also
+    // that it is the source code.
+    unknown += usize::from(platform.os.is_none()) * 4;
+    unknown += usize::from(platform.arch.is_none());
+    unknown += usize::from(platform.arch.is_some_and(|arch| arch != host.arch));
+
+    let libc = match (platform.libc, host.libc) {
+        (Some(a), b) if a == b => 0,
+        (None, _) => 1,
+        // Binaries for musl are nearly always static.
+        (Some(Libc::Musl), _) => 2,
+        (Some(Libc::Gnu), _) => 3,
+    };
+
+    let archive = match archive {
+        Archive::TarGz => 0,
+        Archive::Zip => 1,
+    };
+
+    Some((unknown, libc, archive))
+}
+
+/// Find releases which are newer than the version that is installed, with the
+/// newest one first.
+///
+/// Repositories can have releases for more than one project, so only those with
+/// the same prefix before their version are considered.
+pub fn newer<'a>(
+    releases: &'a [Release],
+    tag: &str,
+    installed: &str,
+    prereleases: bool,
+) -> Vec<&'a Release> {
+    let prefix = Tag::parse(tag).prefix.to_owned();
+
+    let mut found = releases
+        .iter()
+        .filter(|release| !release.draft)
+        .filter_map(|release| {
+            let tag = Tag::parse(&release.tag_name);
+
+            if !tag.versioned || tag.prefix != prefix {
+                return None;
+            }
+
+            if !prereleases && (release.prerelease || version::is_prerelease(&tag.version)) {
+                return None;
+            }
+
+            (version::compare(&tag.version, installed)? == Ordering::Greater)
+                .then_some((tag.version, release))
+        })
+        .collect::<Vec<_>>();
+
+    found.sort_by(|(a, _), (b, _)| version::compare(b, a).unwrap_or(Ordering::Equal));
+    found.into_iter().map(|(_, release)| release).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Asset, Pick, Release, newer, pick};
+    use crate::platform::{Arch, Host, Libc, Os};
+
+    const HOST: Host = Host {
+        os: Os::Linux,
+        arch: Arch::X86_64,
+        libc: Libc::Gnu,
+    };
+
+    const MAC: Host = Host {
+        os: Os::Macos,
+        arch: Arch::Aarch64,
+        libc: Libc::Gnu,
+    };
+
+    fn release(tag: &str, assets: &[&str]) -> Release {
+        Release {
+            tag_name: tag.to_owned(),
+            draft: false,
+            prerelease: false,
+            assets: assets
+                .iter()
+                .map(|name| Asset {
+                    name: (*name).to_owned(),
+                    browser_download_url: String::new(),
+                    digest: None,
+                })
+                .collect(),
+        }
+    }
+
+    const FD: &[&str] = &[
+        "fd-musl_10.2.0_amd64.deb",
+        "fd-v10.2.0-aarch64-apple-darwin.tar.gz",
+        "fd-v10.2.0-aarch64-unknown-linux-gnu.tar.gz",
+        "fd-v10.2.0-i686-unknown-linux-gnu.tar.gz",
+        "fd-v10.2.0-x86_64-pc-windows-msvc.zip",
+        "fd-v10.2.0-x86_64-unknown-linux-gnu.tar.gz",
+        "fd-v10.2.0-x86_64-unknown-linux-musl.tar.gz",
+    ];
+
+    const BUN: &[&str] = &[
+        "bun-darwin-aarch64-profile.zip",
+        "bun-darwin-aarch64.zip",
+        "bun-linux-aarch64.zip",
+        "bun-linux-x64-baseline.zip",
+        "bun-linux-x64-musl-baseline.zip",
+        "bun-linux-x64-musl.zip",
+        "bun-linux-x64-profile.zip",
+        "bun-linux-x64.zip",
+        "bun-windows-x64.zip",
+    ];
+
+    #[track_caller]
+    fn picked(host: &Host, tag: &str, assets: &[&str], p: Pick<'_>) -> Result<String, String> {
+        pick(&release(tag, assets), host, p)
+            .map(|asset| asset.name.clone())
+            .map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn picks() {
+        for (host, assets, expected) in [
+            (&HOST, FD, "fd-v10.2.0-x86_64-unknown-linux-gnu.tar.gz"),
+            (&MAC, FD, "fd-v10.2.0-aarch64-apple-darwin.tar.gz"),
+            (&HOST, BUN, "bun-linux-x64.zip"),
+            (&MAC, BUN, "bun-darwin-aarch64.zip"),
+            (
+                &HOST,
+                &["a-linux.tar.gz", "a-src.tar.gz", "a-linux.zip"][..],
+                "a-linux.tar.gz",
+            ),
+            // Only ever released for musl.
+            (
+                &HOST,
+                &["rg-x86_64-unknown-linux-musl.tar.gz", "rg.deb"][..],
+                "rg-x86_64-unknown-linux-musl.tar.gz",
+            ),
+        ] {
+            assert_eq!(
+                picked(host, "v10.2.0", assets, Pick::default()).as_deref(),
+                Ok(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn picks_what_is_asked_for() {
+        let filter = Pick {
+            filter: Some("linux-musl"),
+            ..Pick::default()
+        };
+        assert_eq!(
+            picked(&HOST, "v10.2.0", FD, filter).as_deref(),
+            Ok("fd-v10.2.0-x86_64-unknown-linux-musl.tar.gz")
+        );
+
+        let previous = Pick {
+            previous: Some(("fd-v9.0.0-x86_64-unknown-linux-musl.tar.gz", "9.0.0")),
+            ..Pick::default()
+        };
+        assert_eq!(
+            picked(&HOST, "v10.2.0", FD, previous).as_deref(),
+            Ok("fd-v10.2.0-x86_64-unknown-linux-musl.tar.gz")
+        );
+
+        // Falls back to picking if it is now called something else.
+        let previous = Pick {
+            previous: Some(("fd-static.zip", "9.0.0")),
+            ..Pick::default()
+        };
+        assert_eq!(
+            picked(&HOST, "v10.2.0", FD, previous).as_deref(),
+            Ok("fd-v10.2.0-x86_64-unknown-linux-gnu.tar.gz")
+        );
+    }
+
+    #[test]
+    fn does_not_guess() {
+        let assets = ["a-linux-x64.tar.gz", "b-linux-x64.tar.gz"];
+        let error = picked(&HOST, "v1", &assets, Pick::default()).unwrap_err();
+        assert!(error.contains("--asset"), "{error}");
+
+        let error = picked(&HOST, "v1", &["a-windows.zip"], Pick::default()).unwrap_err();
+        assert!(error.contains("a-windows.zip"), "{error}");
+    }
+
+    #[test]
+    fn finds_newer() {
+        let mut releases = [
+            "v1.0.0",
+            "v1.2.0",
+            "v1.10.0",
+            "v1.11.0-rc.1",
+            "nightly",
+            "other-v9.0.0",
+            "v2.0.0",
+            "v3.0.0",
+        ]
+        .map(|tag| release(tag, &[]));
+
+        releases[6].prerelease = true;
+        releases[7].draft = true;
+
+        let tags = |tag, installed, pre| {
+            newer(&releases, tag, installed, pre)
+                .iter()
+                .map(|r| r.tag_name.as_str())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(tags("v1.0.0", "1.0.0", false), ["v1.10.0", "v1.2.0"]);
+        assert_eq!(
+            tags("v1.2.0", "1.2.0", true),
+            ["v2.0.0", "v1.11.0-rc.1", "v1.10.0"]
+        );
+        assert_eq!(tags("other-v1", "1", false), ["other-v9.0.0"]);
+        assert!(tags("v1.10.0", "1.10.0", false).is_empty());
+        assert!(tags("nightly", "nightly", true).is_empty());
+    }
+}

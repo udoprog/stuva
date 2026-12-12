@@ -1,0 +1,490 @@
+//! The local cache of downloaded archives.
+
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use anyhow::{Context, Result, anyhow, bail};
+use reqwest::header::{
+    CONTENT_DISPOSITION, ETAG, HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED,
+};
+use reqwest::{Client, StatusCode, Url};
+use sha2::{Digest, Sha256 as Hasher};
+use tokio::fs::File;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::Mutex;
+use xxhash_rust::xxh3::xxh3_64;
+
+use crate::archive::Archive;
+use crate::db::{ArchiveRow, Db, Sha256};
+use crate::ui::{self, Task};
+
+/// The extension of files which are being downloaded.
+const PARTIAL: &str = "part";
+
+/// An archive in the cache.
+#[derive(Debug, Clone)]
+pub struct Cached {
+    pub path: PathBuf,
+    pub row: ArchiveRow,
+}
+
+#[derive(Clone)]
+pub struct Cache {
+    client: Client,
+    db: Db,
+    dir: PathBuf,
+    partial: Arc<AtomicU64>,
+    /// Held while something is downloaded, by its URL.
+    busy: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+}
+
+impl Cache {
+    pub fn new(client: Client, db: Db, dir: PathBuf) -> Self {
+        Self {
+            client,
+            db,
+            dir,
+            partial: Arc::default(),
+            busy: Arc::default(),
+        }
+    }
+
+    /// Get an archive, which is only downloaded if it is not in the cache or
+    /// has changed since. `sha256` is what it should be, if that is known.
+    pub async fn fetch(&self, url: &Url, sha256: Option<Sha256>, task: &Task) -> Result<Cached> {
+        // The same thing might be asked for more than once at the same time.
+        let busy = self
+            .busy
+            .lock()
+            .await
+            .entry(url.as_str().to_owned())
+            .or_default()
+            .clone();
+
+        let _guard = busy.lock().await;
+
+        let cached = self.lookup(url.as_str()).await?;
+
+        if let Some(cached) = &cached
+            && sha256.is_some_and(|sha256| sha256 == cached.row.sha256)
+        {
+            tracing::debug!("{url} is already in the cache");
+            return Ok(cached.clone());
+        }
+
+        task.phase("Requesting");
+
+        let mut request = self.client.get(url.clone());
+
+        if let Some(cached) = &cached {
+            if let Some(etag) = &cached.row.etag {
+                request = request.header(IF_NONE_MATCH, etag);
+            } else if let Some(modified) = &cached.row.last_modified {
+                request = request.header(IF_MODIFIED_SINCE, modified);
+            }
+        }
+
+        let mut response = match request.send().await {
+            Ok(response) => response,
+            Err(e) => {
+                // Not being able to tell if it has changed is no reason not to
+                // use what is there.
+                if let Some(cached) = cached
+                    && sha256.is_none()
+                    && (e.is_connect() || e.is_timeout())
+                {
+                    tracing::warn!("could not reach {url}, using the archive in the cache");
+                    return Ok(cached);
+                }
+
+                return Err(e).with_context(|| format!("downloading {url}"));
+            }
+        };
+
+        if response.status() == StatusCode::NOT_MODIFIED
+            && let Some(cached) = cached
+        {
+            if sha256.is_some_and(|sha256| sha256 != cached.row.sha256) {
+                bail!("{url} is not what GitHub says it should be, its checksum differs");
+            }
+
+            tracing::debug!("{url} has not changed since it was downloaded");
+            return Ok(cached);
+        }
+
+        if !response.status().is_success() {
+            bail!("downloading {url}: {}", response.status());
+        }
+
+        let name = file_name(url, response.url(), response.headers());
+        let length = response.content_length();
+
+        task.subject(&name);
+        task.bytes("Downloading", length.unwrap_or_default());
+
+        let mut partial = self.partial().await?;
+        let mut hasher = Hasher::new();
+        let mut size = 0;
+
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .with_context(|| format!("downloading {url}"))?
+        {
+            partial.write(&chunk).await?;
+            hasher.update(&chunk);
+            size += chunk.len() as u64;
+            task.advance(chunk.len() as u64);
+        }
+
+        if length.is_some_and(|length| length != size) {
+            bail!("downloading {url}: the connection was closed before everything arrived");
+        }
+
+        let digest = Sha256::from(hasher.finalize());
+
+        if sha256.is_some_and(|sha256| sha256 != digest) {
+            bail!("{url} is not what GitHub says it should be, its checksum differs");
+        }
+
+        let header = |name| {
+            response
+                .headers()
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        };
+
+        task.done(format!(
+            "Downloaded {name} ({} in {})",
+            ui::bytes(size),
+            ui::duration(task.elapsed())
+        ));
+
+        let row = ArchiveRow {
+            url: url.as_str().to_owned(),
+            file: cache_name(url.as_str(), &name),
+            name,
+            final_url: response.url().as_str().to_owned(),
+            size: i64::try_from(size)?,
+            sha256: digest,
+            etag: header(ETAG),
+            last_modified: header(LAST_MODIFIED),
+        };
+
+        self.store(partial, row, cached).await
+    }
+
+    /// Copy a local archive into the cache.
+    pub async fn import(&self, path: &Path, task: &Task) -> Result<Cached> {
+        let url = Url::from_file_path(path)
+            .map_err(|()| anyhow!("{} is not an absolute path", path.display()))?;
+
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+
+        let context = || format!("reading {}", path.display());
+
+        let mut file = File::open(path).await.with_context(context)?;
+        let total = file.metadata().await.with_context(context)?.len();
+
+        task.subject(&name);
+        task.bytes("Copying", total);
+
+        let mut partial = self.partial().await?;
+        let mut hasher = Hasher::new();
+        let mut size = 0;
+        let mut buf = vec![0; 1 << 18];
+
+        loop {
+            let n = file.read(&mut buf).await.with_context(context)?;
+
+            let Some(chunk) = buf.get(..n).filter(|chunk| !chunk.is_empty()) else {
+                break;
+            };
+
+            partial.write(chunk).await?;
+            hasher.update(chunk);
+            size += n as u64;
+            task.advance(n as u64);
+        }
+
+        let cached = self.lookup(url.as_str()).await?;
+
+        let row = ArchiveRow {
+            url: url.as_str().to_owned(),
+            file: cache_name(url.as_str(), &name),
+            name,
+            final_url: url.as_str().to_owned(),
+            size: i64::try_from(size)?,
+            sha256: hasher.finalize().into(),
+            etag: None,
+            last_modified: None,
+        };
+
+        self.store(partial, row, cached).await
+    }
+
+    async fn lookup(&self, url: &str) -> Result<Option<Cached>> {
+        let Some(row) = self.db.archive(url.to_owned()).await? else {
+            return Ok(None);
+        };
+
+        let path = self.dir.join(&row.file);
+
+        // Caches are for users to clear as they please.
+        match tokio::fs::metadata(&path).await {
+            Ok(m) if m.is_file() && i64::try_from(m.len()) == Ok(row.size) => {
+                Ok(Some(Cached { path, row }))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    async fn partial(&self) -> Result<Partial> {
+        tokio::fs::create_dir_all(&self.dir)
+            .await
+            .with_context(|| format!("creating {}", self.dir.display()))?;
+
+        let n = self.partial.fetch_add(1, Ordering::Relaxed);
+        let path = self
+            .dir
+            .join(format!("{}-{n}.{PARTIAL}", std::process::id()));
+
+        let file = File::create(&path)
+            .await
+            .with_context(|| format!("creating {}", path.display()))?;
+
+        Ok(Partial { path, file })
+    }
+
+    async fn store(
+        &self,
+        mut partial: Partial,
+        row: ArchiveRow,
+        replaces: Option<Cached>,
+    ) -> Result<Cached> {
+        partial
+            .file
+            .flush()
+            .await
+            .with_context(|| format!("writing {}", partial.path.display()))?;
+
+        let path = self.dir.join(&row.file);
+
+        tokio::fs::rename(&partial.path, &path)
+            .await
+            .with_context(|| format!("creating {}", path.display()))?;
+
+        self.db.put_archive(row.clone()).await?;
+
+        if let Some(replaces) = replaces
+            && replaces.path != path
+        {
+            _ = tokio::fs::remove_file(&replaces.path).await;
+        }
+
+        Ok(Cached { path, row })
+    }
+
+    /// Remove archives which there is no longer any reason to keep, along with
+    /// anything else that was left behind. Must only be called while holding
+    /// the lock on stuva's data, with nothing being downloaded.
+    ///
+    /// Returns the number of files that were removed, and how large they were.
+    pub async fn prune(&self, keep: u32, also: &[String]) -> Result<(usize, u64)> {
+        let retained = self
+            .db
+            .retained(keep)
+            .await?
+            .into_iter()
+            .chain(also.iter().cloned())
+            .collect::<HashSet<_>>();
+
+        let (keep, remove) = self
+            .db
+            .archives()
+            .await?
+            .into_iter()
+            .partition::<Vec<_>, _>(|row| retained.contains(&row.url));
+
+        let keep = keep.into_iter().map(|row| row.file).collect::<HashSet<_>>();
+        let dir = self.dir.clone();
+
+        let removed = tokio::task::spawn_blocking(move || sweep(&dir, &keep)).await??;
+
+        if !remove.is_empty() {
+            let urls = remove.into_iter().map(|row| row.url).collect();
+            self.db.delete_archives(urls).await?;
+        }
+
+        Ok(removed)
+    }
+
+    /// Remove everything from the cache. The same goes for this as for
+    /// [`Cache::prune`].
+    pub async fn clear(&self) -> Result<(usize, u64)> {
+        let urls = self.db.archives().await?.into_iter().map(|row| row.url);
+        let urls = urls.collect();
+        let dir = self.dir.clone();
+
+        let removed = tokio::task::spawn_blocking(move || sweep(&dir, &HashSet::new())).await??;
+        self.db.delete_archives(urls).await?;
+        Ok(removed)
+    }
+}
+
+/// Remove every file in the cache except for those in `keep`.
+fn sweep(dir: &Path, keep: &HashSet<String>) -> Result<(usize, u64)> {
+    let mut count = 0;
+    let mut size = 0;
+
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok((0, 0)),
+        Err(e) => return Err(e).with_context(|| format!("reading {}", dir.display())),
+    };
+
+    for entry in entries {
+        let entry = entry.with_context(|| format!("reading {}", dir.display()))?;
+        let name = entry.file_name();
+
+        if name.to_str().is_some_and(|name| keep.contains(name)) {
+            continue;
+        }
+
+        let path = entry.path();
+        let metadata = entry
+            .metadata()
+            .with_context(|| format!("reading {}", path.display()))?;
+
+        // Nothing that stuva puts there.
+        if !metadata.is_file() {
+            continue;
+        }
+
+        fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
+        tracing::debug!("removed {} from the cache", path.display());
+
+        count += 1;
+        size += metadata.len();
+    }
+
+    Ok((count, size))
+}
+
+/// A file being written, which is removed unless it is renamed.
+struct Partial {
+    path: PathBuf,
+    file: File,
+}
+
+impl Partial {
+    async fn write(&mut self, chunk: &[u8]) -> Result<()> {
+        self.file
+            .write_all(chunk)
+            .await
+            .with_context(|| format!("writing {}", self.path.display()))
+    }
+}
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        _ = fs::remove_file(&self.path);
+    }
+}
+
+/// What to call an archive in the cache. Different archives are often called
+/// the same, so what tells them apart is where they are from.
+fn cache_name(url: &str, name: &str) -> String {
+    let name = crate::identify::clean(name).unwrap_or_else(|| String::from("archive"));
+    format!("{:016x}-{name}", xxh3_64(url.as_bytes()))
+}
+
+/// Determine what an archive is called, which is not always clear from the URL.
+fn file_name(url: &Url, last: &Url, headers: &HeaderMap) -> String {
+    let disposition = headers
+        .get(CONTENT_DISPOSITION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(disposition_name);
+
+    let last_segment = |url: &Url| crate::source::segments(url).pop();
+
+    let names = [last_segment(url), disposition, last_segment(last)];
+
+    names
+        .iter()
+        .flatten()
+        .find(|name| Archive::split_name(name).is_some())
+        .or(names.iter().flatten().next())
+        .cloned()
+        .unwrap_or_else(|| url.host_str().unwrap_or("archive").to_owned())
+}
+
+/// The file name in a `Content-Disposition` header.
+fn disposition_name(value: &str) -> Option<String> {
+    let name = value
+        .split(';')
+        .filter_map(|part| part.trim().split_once('='))
+        .find(|(key, _)| key.trim().eq_ignore_ascii_case("filename"))
+        .map(|(_, name)| name.trim().trim_matches('"'))?;
+
+    // Never trust it to be more than a name.
+    let name = name.rsplit(['/', '\\']).next()?;
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use reqwest::Url;
+    use reqwest::header::{CONTENT_DISPOSITION, HeaderMap};
+
+    use super::{cache_name, disposition_name, file_name};
+
+    #[test]
+    fn names() {
+        let url = |s: &str| Url::parse(s).unwrap();
+        let none = HeaderMap::new();
+
+        let a = url("https://example.com/a-1%2B2.tar.gz?x=y");
+        assert_eq!(file_name(&a, &a, &none), "a-1+2.tar.gz");
+
+        let latest = url("https://example.com/download/latest");
+        assert_eq!(file_name(&latest, &a, &none), "a-1+2.tar.gz");
+        assert_eq!(file_name(&latest, &latest, &none), "latest");
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            CONTENT_DISPOSITION,
+            "attachment; filename=\"b-1.zip\"".parse().unwrap(),
+        );
+        assert_eq!(file_name(&latest, &latest, &headers), "b-1.zip");
+
+        let host = url("https://example.com");
+        assert_eq!(file_name(&host, &host, &none), "example.com");
+    }
+
+    #[test]
+    fn dispositions() {
+        assert_eq!(
+            disposition_name("attachment; filename=../../a.zip").as_deref(),
+            Some("a.zip")
+        );
+        assert_eq!(disposition_name("inline"), None);
+    }
+
+    #[test]
+    fn cache_names_differ_by_url() {
+        let a = cache_name("https://a/x.zip", "x.zip");
+        let b = cache_name("https://b/x.zip", "x.zip");
+        assert_ne!(a, b);
+        assert!(a.ends_with("-x.zip"), "{a}");
+        assert!(!cache_name("a", "../x").contains('/'));
+    }
+}

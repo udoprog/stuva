@@ -1,0 +1,403 @@
+//! Feedback while work is in progress.
+//!
+//! Everything which wants to tell the user something goes through a [`Ui`],
+//! which owns the terminal on a thread of its own. Work is represented by a
+//! [`Task`], and what is logged through [`tracing`] arrives here as well (see
+//! [`crate::logging`]), so nothing ever writes over anything else.
+//!
+//! When the output is a terminal, tasks are shown with spinners and progress
+//! bars at the bottom of it, while what is done and logged scrolls by above
+//! them. Otherwise only the latter is written, one line at a time.
+
+mod render;
+mod term;
+
+use std::collections::VecDeque;
+use std::io::{self, IsTerminal, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use self::term::Term;
+
+/// How often what is shown is updated.
+const TICK: Duration = Duration::from_millis(80);
+
+/// What a line that is written tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tone {
+    Done,
+    Failed,
+    Error,
+    Warn,
+    Info,
+    Debug,
+    Trace,
+}
+
+/// A line which stays on the terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub tone: Tone,
+    /// Where it comes from, if it is not from stuva itself.
+    pub origin: Option<String>,
+    pub text: String,
+}
+
+enum Event {
+    Line(Line),
+    Start(Arc<State>),
+    End(u64),
+    Close,
+}
+
+/// How far along a task is.
+struct Phase {
+    /// What is being done, such as `Downloading`.
+    verb: &'static str,
+    started: Instant,
+    /// Whether what is counted are bytes, for which a rate makes sense.
+    bytes: bool,
+}
+
+/// The state of a task, shared with the thread which shows it.
+struct State {
+    id: u64,
+    subject: Mutex<String>,
+    phase: Mutex<Phase>,
+    done: AtomicU64,
+    /// Zero if it is not known.
+    total: AtomicU64,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A handle to what is shown to the user.
+#[derive(Clone)]
+pub struct Ui {
+    shared: Arc<Shared>,
+}
+
+struct Shared {
+    tx: Sender<Event>,
+    ids: AtomicU64,
+    thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Ui {
+    /// Construct a new ui. Unless `plain` is set it is interactive if it has a
+    /// terminal to itself.
+    pub fn new(plain: bool) -> Self {
+        // Both have to be the terminal: the ui is drawn to standard error, but
+        // asking the terminal where the cursor is goes over standard output.
+        let interactive = !plain
+            && io::stdout().is_terminal()
+            && io::stderr().is_terminal()
+            && std::env::var_os("TERM").is_none_or(|term| term != "dumb");
+
+        let (tx, rx) = mpsc::channel();
+
+        // Failing to start the thread leaves nothing to receive what is sent,
+        // in which case lines are written directly.
+        let thread = thread::Builder::new()
+            .name(String::from("ui"))
+            .spawn(move || run(&rx, interactive))
+            .ok();
+
+        Self {
+            shared: Arc::new(Shared {
+                tx,
+                ids: AtomicU64::new(0),
+                thread: Mutex::new(thread),
+            }),
+        }
+    }
+
+    /// Write a line.
+    pub fn line(&self, line: Line) {
+        if let Err(mpsc::SendError(Event::Line(line))) = self.shared.tx.send(Event::Line(line)) {
+            write_line(&line);
+        }
+    }
+
+    /// Start a task, which is shown for as long as it is kept around.
+    pub fn task(&self, verb: &'static str, subject: impl Into<String>) -> Task {
+        let state = Arc::new(State {
+            id: self.shared.ids.fetch_add(1, Ordering::Relaxed),
+            subject: Mutex::new(subject.into()),
+            phase: Mutex::new(Phase {
+                verb,
+                started: Instant::now(),
+                bytes: false,
+            }),
+            done: AtomicU64::new(0),
+            total: AtomicU64::new(0),
+        });
+
+        _ = self.shared.tx.send(Event::Start(state.clone()));
+
+        Task {
+            ui: self.clone(),
+            state,
+        }
+    }
+
+    /// Stop showing things, leaving the terminal as it was found. Lines are
+    /// written directly from here on.
+    pub fn close(&self) {
+        _ = self.shared.tx.send(Event::Close);
+
+        if let Some(thread) = lock(&self.shared.thread).take() {
+            _ = thread.join();
+        }
+    }
+}
+
+/// Something that takes a while.
+pub struct Task {
+    ui: Ui,
+    state: Arc<State>,
+}
+
+impl Task {
+    /// Change who or what the task is about.
+    pub fn subject(&self, subject: impl Into<String>) {
+        *lock(&self.state.subject) = subject.into();
+    }
+
+    /// Move on to something else, the extent of which is not known.
+    pub fn phase(&self, verb: &'static str) {
+        self.enter(verb, 0, false);
+    }
+
+    /// Move on to something that deals with a number of bytes, which is zero
+    /// if it is not known.
+    pub fn bytes(&self, verb: &'static str, total: u64) {
+        self.enter(verb, total, true);
+    }
+
+    fn enter(&self, verb: &'static str, total: u64, bytes: bool) {
+        let mut phase = lock(&self.state.phase);
+        self.state.done.store(0, Ordering::Relaxed);
+        self.state.total.store(total, Ordering::Relaxed);
+        *phase = Phase {
+            verb,
+            started: Instant::now(),
+            bytes,
+        };
+    }
+
+    /// Count some progress.
+    pub fn advance(&self, amount: u64) {
+        self.state.done.fetch_add(amount, Ordering::Relaxed);
+    }
+
+    /// A handle to count progress with from another thread.
+    pub fn counter(&self) -> Counter {
+        Counter {
+            state: self.state.clone(),
+        }
+    }
+
+    /// Set the progress, for when it is counted elsewhere.
+    pub fn set(&self, done: u64) {
+        self.state.done.store(done, Ordering::Relaxed);
+    }
+
+    /// The time since the current phase started.
+    pub fn elapsed(&self) -> Duration {
+        lock(&self.state.phase).started.elapsed()
+    }
+
+    /// Tell that a part of the task is done.
+    pub fn done(&self, text: impl Into<String>) {
+        self.ui.line(Line {
+            tone: Tone::Done,
+            origin: None,
+            text: text.into(),
+        });
+    }
+
+    /// Tell that the task failed.
+    pub fn failed(&self, text: impl Into<String>) {
+        self.ui.line(Line {
+            tone: Tone::Failed,
+            origin: None,
+            text: text.into(),
+        });
+    }
+}
+
+/// Counts the progress of a [`Task`].
+pub struct Counter {
+    state: Arc<State>,
+}
+
+impl Counter {
+    /// Count some progress.
+    pub fn advance(&self, amount: u64) {
+        self.state.done.fetch_add(amount, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        _ = self.ui.shared.tx.send(Event::End(self.state.id));
+    }
+}
+
+/// The main loop of the thread which owns the terminal.
+fn run(rx: &Receiver<Event>, interactive: bool) {
+    let mut tasks = Vec::<Arc<State>>::new();
+    let mut lines = VecDeque::new();
+    let mut interactive = interactive;
+    let mut term = None::<Term>;
+    let started = Instant::now();
+    let mut drawn = None::<Instant>;
+
+    loop {
+        let event = if term.is_some() {
+            let wait = drawn.map_or(Duration::ZERO, |at| TICK.saturating_sub(at.elapsed()));
+
+            match rx.recv_timeout(wait) {
+                Ok(event) => Some(event),
+                Err(RecvTimeoutError::Timeout) => None,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else {
+            match rx.recv() {
+                Ok(event) => Some(event),
+                Err(..) => break,
+            }
+        };
+
+        let due = event.is_none();
+
+        match event {
+            Some(Event::Line(line)) => lines.push_back(line),
+            Some(Event::Start(task)) => {
+                tasks.push(task);
+
+                if interactive && term.is_none() {
+                    // Not being able to is not worth failing over, or telling
+                    // anyone about.
+                    term = Term::open().ok();
+                    interactive = term.is_some();
+                }
+            }
+            Some(Event::End(id)) => tasks.retain(|task| task.id != id),
+            Some(Event::Close) => break,
+            None => {}
+        }
+
+        let Some(open) = &mut term else {
+            flush(&mut lines);
+            continue;
+        };
+
+        // Lines are held back until it is time to draw, so that a flood of them
+        // does not make the terminal fall behind.
+        if !due && drawn.is_some_and(|at| at.elapsed() < TICK) {
+            continue;
+        }
+
+        let result = open.update(&mut lines, &tasks, started.elapsed());
+        drawn = Some(Instant::now());
+
+        if result.is_err() {
+            // The terminal is gone, or does something unexpected.
+            term = None;
+            interactive = false;
+            flush(&mut lines);
+        }
+    }
+
+    if let Some(mut term) = term {
+        _ = term.insert(&mut lines);
+        _ = term.close();
+    }
+
+    flush(&mut lines);
+}
+
+fn flush(lines: &mut VecDeque<Line>) {
+    for line in lines.drain(..) {
+        write_line(&line);
+    }
+}
+
+fn write_line(line: &Line) {
+    // There is nowhere left to report it if this fails.
+    _ = writeln!(io::stderr().lock(), "{}", render::plain(line));
+}
+
+/// Make text from elsewhere safe to write to a terminal.
+pub fn sanitize(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' | '\t' => ' ',
+            c if c.is_control() => '\u{fffd}',
+            c => c,
+        })
+        .collect()
+}
+
+/// Format a number of bytes.
+pub fn bytes(n: u64) -> String {
+    const UNITS: &[&str] = &["KiB", "MiB", "GiB", "TiB"];
+
+    let mut value = n as f64;
+    let mut unit = "B";
+
+    for next in UNITS {
+        // What would be rounded up to 1024.
+        if value < 1023.95 {
+            break;
+        }
+
+        value /= 1024.0;
+        unit = next;
+    }
+
+    if unit == "B" {
+        format!("{n} B")
+    } else {
+        format!("{value:.1} {unit}")
+    }
+}
+
+/// Format how long something took.
+pub fn duration(d: Duration) -> String {
+    let secs = d.as_secs();
+
+    match secs {
+        0 => format!("{}ms", d.as_millis()),
+        1..60 => format!("{:.1}s", d.as_secs_f64()),
+        _ => format!("{}m{:02}s", secs / 60, secs % 60),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{bytes, duration, sanitize};
+
+    #[test]
+    fn formats() {
+        assert_eq!(bytes(0), "0 B");
+        assert_eq!(bytes(1023), "1023 B");
+        assert_eq!(bytes(1024), "1.0 KiB");
+        assert_eq!(bytes(1024 * 1024 - 1), "1.0 MiB");
+        assert_eq!(bytes(5 * 1024 * 1024 / 2), "2.5 MiB");
+        assert_eq!(bytes(u64::MAX), "16777216.0 TiB");
+        assert_eq!(duration(Duration::from_millis(340)), "340ms");
+        assert_eq!(duration(Duration::from_millis(1340)), "1.3s");
+        assert_eq!(duration(Duration::from_secs(61)), "1m01s");
+        assert_eq!(sanitize("a\x1b[31mb"), "a\u{fffd}[31mb");
+    }
+}

@@ -1,0 +1,241 @@
+//! Describing archives, and what could and could not be determined about them.
+
+use std::collections::BTreeMap;
+use std::fmt::Write;
+
+use crate::dirs::Dirs;
+use crate::format::Format;
+use crate::identify::{Found, Identity};
+use crate::platform::Host;
+use crate::strategy::{self, Context, LinkKind, Outcome};
+use crate::tree::{Node, NodeKind, Tree};
+use crate::ui::{bytes, sanitize};
+
+/// How many lines of the structure to show.
+const MAX_LINES: usize = 60;
+/// Directories with more than this in them are summarized, unless they are at
+/// the root.
+const MAX_CHILDREN: usize = 12;
+/// How many levels of directories are shown.
+const MAX_DEPTH: usize = 4;
+
+/// Everything there is to know about an archive before installing it.
+pub struct Inspection {
+    pub file: String,
+    pub tree: Tree,
+    pub identity: Identity,
+    pub outcome: Outcome,
+}
+
+impl Inspection {
+    /// Whether everything needed to install the archive is known.
+    pub fn is_installable(&self) -> bool {
+        self.identity.name.is_some()
+            && self.identity.version.is_some()
+            && self.tree.rejected.is_empty()
+            && matches!(self.outcome, Outcome::Planned(..))
+    }
+
+    /// Describe the archive to the user. Text from the archive is made safe to
+    /// print.
+    pub fn describe(&self, dirs: &Dirs, host: &Host) -> String {
+        let mut out = String::new();
+        // Writing to a string does not fail.
+        _ = self.write(&mut out, dirs, host);
+        out
+    }
+
+    fn write(&self, out: &mut String, dirs: &Dirs, host: &Host) -> core::fmt::Result {
+        writeln!(out, "{}", sanitize(&self.file))?;
+
+        let found = |out: &mut String, what: &str, found: &Option<Found>| match found {
+            Some(found) => writeln!(out, "  {what:<10}{} (from {})", found.value, found.from),
+            None => writeln!(out, "  {what:<10}could not be determined"),
+        };
+
+        found(out, "name", &self.identity.name)?;
+        found(out, "version", &self.identity.version)?;
+
+        if self.identity.platform.is_empty() {
+            writeln!(out, "  {:<10}not mentioned", "platform")?;
+        } else {
+            writeln!(out, "  {:<10}{}", "platform", self.identity.platform)?;
+        }
+
+        match &self.outcome {
+            Outcome::Planned(strategy, plan) => {
+                writeln!(out, "  {:<10}{strategy}", "strategy")?;
+                writeln!(out, "\nexposes:")?;
+
+                for link in &plan.links {
+                    let path = link.dest.to_path(dirs.area(link.area));
+
+                    let how = match link.kind {
+                        LinkKind::Symlink => "links to",
+                        LinkKind::Wrapper => "runs",
+                        LinkKind::Desktop => "adapted from",
+                    };
+
+                    writeln!(
+                        out,
+                        "  {} {how} {}",
+                        sanitize(&path.to_string_lossy()),
+                        sanitize(link.source.as_str())
+                    )?;
+                }
+
+                if !plan.notes.is_empty() {
+                    writeln!(out, "\nnotes:")?;
+
+                    for note in &plan.notes {
+                        writeln!(out, "  {}", sanitize(note))?;
+                    }
+                }
+            }
+            Outcome::Rejected(reasons) => {
+                writeln!(out, "  {:<10}none of them apply", "strategy")?;
+                writeln!(out, "\nstrategies which were tried:")?;
+
+                for (strategy, reason) in reasons {
+                    writeln!(out, "  {strategy:<8}{}", sanitize(reason))?;
+                }
+
+                let name = self.identity.name.as_ref().map(|name| name.value.as_str());
+
+                let remarks = strategy::remarks(&Context {
+                    tree: &self.tree,
+                    host,
+                    name: name.unwrap_or_default(),
+                });
+
+                if !remarks.is_empty() {
+                    writeln!(out, "\nremarks:")?;
+
+                    for remark in remarks {
+                        writeln!(out, "  {}", sanitize(&remark))?;
+                    }
+                }
+            }
+        }
+
+        if !self.tree.rejected.is_empty() {
+            writeln!(out, "\nentries which can't be unpacked:")?;
+
+            for (name, reason) in self.tree.rejected.iter().take(MAX_CHILDREN) {
+                writeln!(out, "  {}: {reason}", sanitize(name))?;
+            }
+
+            if let Some(more @ 1..) = self.tree.rejected.len().checked_sub(MAX_CHILDREN) {
+                writeln!(out, "  … and {more} more")?;
+            }
+        }
+
+        write!(
+            out,
+            "\nstructure, {} entries of {}",
+            self.tree.len(),
+            bytes(self.tree.size())
+        )?;
+
+        if self.tree.root.as_str().is_empty() {
+            writeln!(out, ":")?;
+        } else {
+            writeln!(out, " inside of {}:", sanitize(self.tree.root.as_str()))?;
+        }
+
+        for line in structure(&self.tree) {
+            writeln!(out, "  {line}")?;
+        }
+
+        if self.identity.name.is_none() || self.identity.version.is_none() {
+            let name = self.identity.name.as_ref();
+            let name = name.map_or("<name>", |name| name.value.as_str());
+            writeln!(
+                out,
+                "\nuse --as {name}@<version> to tell what could not be determined"
+            )?;
+        }
+
+        Ok(())
+    }
+}
+
+/// A directory, with its parts by name.
+#[derive(Default)]
+struct Dir<'a> {
+    parts: BTreeMap<&'a str, Dir<'a>>,
+    node: Option<&'a Node>,
+    /// The number of files in it, including those in other directories.
+    files: usize,
+    size: u64,
+}
+
+fn structure(tree: &Tree) -> Vec<String> {
+    let mut root = Dir::default();
+
+    for (path, node) in tree.iter() {
+        let mut dir = &mut root;
+        let file = node.kind != NodeKind::Dir;
+
+        for part in path.iter() {
+            dir.files += usize::from(file);
+            dir.size += node.size;
+            dir = dir.parts.entry(part).or_default();
+        }
+
+        dir.node = Some(node);
+    }
+
+    let mut lines = Vec::new();
+    walk(&root, 0, &mut lines);
+
+    if let Some(more @ 1..) = lines.len().checked_sub(MAX_LINES) {
+        lines.truncate(MAX_LINES);
+        lines.push(format!("… and {more} more lines"));
+    }
+
+    lines
+}
+
+fn walk(dir: &Dir<'_>, depth: usize, lines: &mut Vec<String>) {
+    let indent = "  ".repeat(depth);
+
+    for (name, part) in &dir.parts {
+        let name = sanitize(name);
+
+        match part.node.map(|node| &node.kind) {
+            Some(NodeKind::Dir) | None => {
+                let open = depth + 1 < MAX_DEPTH && part.parts.len() <= MAX_CHILDREN;
+
+                if open && !part.parts.is_empty() {
+                    lines.push(format!("{indent}{name}/"));
+                    walk(part, depth + 1, lines);
+                } else {
+                    lines.push(format!(
+                        "{indent}{name}/ ({} files, {})",
+                        part.files,
+                        bytes(part.size)
+                    ));
+                }
+            }
+            Some(NodeKind::Symlink(target)) => {
+                lines.push(format!("{indent}{name} -> {}", sanitize(target)));
+            }
+            Some(NodeKind::Hardlink(target)) => {
+                lines.push(format!("{indent}{name} = {}", sanitize(target.as_str())));
+            }
+            Some(NodeKind::File(format)) => {
+                let what = match format {
+                    Format::Program(os, arch) => format!("program for {arch}-{os}, "),
+                    Format::Library => String::from("native code, "),
+                    Format::Script => String::from("script, "),
+                    Format::Man => String::from("manual page, "),
+                    Format::Gzip | Format::Other => String::new(),
+                };
+
+                let size = part.node.map(|node| node.size).unwrap_or_default();
+                lines.push(format!("{indent}{name} ({what}{})", bytes(size)));
+            }
+        }
+    }
+}

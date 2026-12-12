@@ -1,0 +1,82 @@
+use core::fmt;
+
+use std::io;
+use std::path::Path;
+
+/// An error raised when reading an archive.
+#[derive(Debug)]
+pub struct Error {
+    kind: Kind,
+    path: Option<Box<Path>>,
+}
+
+impl Error {
+    /// Attach the archive path, unless the error already names one.
+    #[inline]
+    pub(super) fn with_path(mut self, path: &Path) -> Self {
+        if self.path.is_none() {
+            self.path = Some(path.into());
+        }
+
+        self
+    }
+}
+
+impl core::error::Error for Error {
+    #[inline]
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
+        match &self.kind {
+            Kind::Open(e) | Kind::TarRead(e) | Kind::ZipLink(e) => Some(e),
+            Kind::ZipOpen(e) | Kind::ZipByIndex(e, _) => Some(e),
+            Kind::Unsupported(..) | Kind::Stopped => None,
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(path) = &self.path {
+            write!(f, "{}: ", path.display())?;
+        }
+
+        self.kind.fmt(f)
+    }
+}
+
+impl From<Kind> for Error {
+    #[inline]
+    fn from(kind: Kind) -> Self {
+        Self { kind, path: None }
+    }
+}
+
+#[derive(Debug)]
+pub(super) enum Kind {
+    Open(io::Error),
+    Unsupported(&'static str),
+    TarRead(io::Error),
+    ZipOpen(zip::result::ZipError),
+    ZipByIndex(zip::result::ZipError, usize),
+    ZipLink(io::Error),
+    Stopped,
+}
+
+impl fmt::Display for Kind {
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Kind::Open(..) => write!(f, "failed to open archive"),
+            Kind::Unsupported(found) => {
+                write!(f, "expected a .tar.gz or .zip archive, but this is {found}")
+            }
+            Kind::TarRead(..) => write!(f, "failed to read tar.gz archive"),
+            Kind::ZipOpen(..) => write!(f, "failed to read zip archive"),
+            Kind::ZipByIndex(_, index) => {
+                write!(f, "failed to access file at index {index} in zip archive")
+            }
+            Kind::ZipLink(..) => write!(f, "failed to read symbolic link in zip archive"),
+            Kind::Stopped => write!(f, "reading the archive was stopped"),
+        }
+    }
+}

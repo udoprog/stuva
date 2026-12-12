@@ -1,0 +1,545 @@
+//! The database, which knows what is installed and what is in the cache.
+
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use relative_path::RelativePathBuf;
+use sqll::{
+    Error, JournalMode, Migrations, OpenOptions, Pool, PoolBuilder, Row, Statements, TypedStatement,
+};
+use std::time::Duration;
+
+use crate::strategy::{Area, Link, LinkKind};
+
+const MIGRATIONS: &[(&str, &str)] = &[("0001_init", include_str!("db/0001_init.sql"))];
+
+/// How many reads can happen at the same time.
+const READERS: usize = 4;
+
+/// The digest of an archive.
+pub type Sha256 = [u8; 32];
+/// The checksum of an installed file.
+pub type Checksum = [u8; 16];
+
+/// A version of a project which is unpacked.
+#[derive(Debug, Clone, Row)]
+pub struct Package {
+    pub id: i64,
+    pub name: String,
+    pub version: String,
+    pub active: bool,
+    pub url: String,
+    pub sha256: Sha256,
+    pub repo: Option<String>,
+    pub tag: Option<String>,
+    pub asset: Option<String>,
+}
+
+/// Something unpacked from an archive.
+#[derive(Debug, Clone, PartialEq, Eq, Row)]
+pub struct FileRow {
+    pub path: String,
+    pub size: i64,
+    pub executable: bool,
+    /// Set for files.
+    pub checksum: Option<Checksum>,
+    /// Set for symbolic links.
+    pub target: Option<String>,
+}
+
+#[derive(Debug, Clone, Row)]
+struct LinkRow {
+    area: String,
+    dest: String,
+    source: String,
+    kind: String,
+    path: Option<String>,
+    checksum: Option<Checksum>,
+}
+
+/// Something which a package exposes, and where it is if it is active.
+#[derive(Debug, Clone)]
+pub struct Placed {
+    pub link: Link,
+    pub path: Option<String>,
+    pub checksum: Option<Checksum>,
+}
+
+/// An archive in the cache.
+#[derive(Debug, Clone, PartialEq, Eq, Row)]
+pub struct ArchiveRow {
+    pub url: String,
+    pub file: String,
+    pub name: String,
+    pub final_url: String,
+    pub size: i64,
+    pub sha256: Sha256,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+}
+
+/// A package to add to the database.
+pub struct NewPackage {
+    pub name: String,
+    pub version: String,
+    pub strategy: &'static str,
+    pub url: String,
+    pub sha256: Sha256,
+    pub repo: Option<String>,
+    pub tag: Option<String>,
+    pub asset: Option<String>,
+    pub files: Vec<FileRow>,
+    pub links: Vec<Link>,
+}
+
+#[derive(Statements)]
+#[sql(read_only)]
+struct Read {
+    #[sql = "SELECT id, name, version, active, url, sha256, repo, tag, asset FROM packages ORDER BY name, id"]
+    packages: TypedStatement<(), Package>,
+    #[sql = "SELECT path, size, executable, checksum, target FROM files WHERE package_id = ? ORDER BY path"]
+    files: TypedStatement<(i64,), FileRow>,
+    #[sql = "SELECT area, dest, source, kind, path, checksum FROM links WHERE package_id = ? ORDER BY area, dest"]
+    links: TypedStatement<(i64,), LinkRow>,
+    #[sql = "SELECT p.name, p.version FROM links AS l JOIN packages AS p ON p.id = l.package_id WHERE l.path = ?"]
+    owner: TypedStatement<(String,), (String, String)>,
+    #[sql = "SELECT url, file, name, final_url, size, sha256, etag, last_modified FROM archives WHERE url = ?"]
+    archive: TypedStatement<(String,), ArchiveRow>,
+    #[sql = "SELECT url, file, name, final_url, size, sha256, etag, last_modified FROM archives ORDER BY url"]
+    archives: TypedStatement<(), ArchiveRow>,
+    #[sql = "SELECT url FROM packages UNION SELECT url FROM (SELECT url FROM installations ORDER BY id DESC LIMIT ?)"]
+    retained: TypedStatement<(i64,), (String,)>,
+}
+
+#[derive(Statements)]
+#[allow(clippy::type_complexity)]
+struct Write {
+    #[sql = "INSERT INTO packages (name, version, strategy, url, sha256, repo, tag, asset, installed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, unixepoch()) RETURNING id"]
+    insert_package: TypedStatement<
+        (
+            String,
+            String,
+            String,
+            String,
+            Sha256,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        ),
+        (i64,),
+    >,
+    #[sql = "DELETE FROM packages WHERE name = ? AND version = ?"]
+    delete_package: TypedStatement<(String, String), ()>,
+    #[sql = "INSERT INTO files (package_id, path, size, executable, checksum, target) VALUES (?, ?, ?, ?, ?, ?)"]
+    insert_file: TypedStatement<(i64, String, i64, bool, Option<Checksum>, Option<String>), ()>,
+    #[sql = "INSERT INTO links (package_id, area, dest, source, kind) VALUES (?, ?, ?, ?, ?)"]
+    insert_link: TypedStatement<(i64, String, String, String, String), ()>,
+    #[sql = "INSERT INTO installations (name, version, url, installed_at) VALUES (?, ?, ?, unixepoch())"]
+    insert_installation: TypedStatement<(String, String, String), ()>,
+    #[sql = "UPDATE links SET path = NULL, checksum = NULL WHERE package_id IN (SELECT id FROM packages WHERE name = ?)"]
+    unplace: TypedStatement<(String,), ()>,
+    #[sql = "UPDATE packages SET active = 0 WHERE name = ?"]
+    deactivate: TypedStatement<(String,), ()>,
+    #[sql = "UPDATE packages SET active = 1 WHERE id = ?"]
+    activate: TypedStatement<(i64,), ()>,
+    #[sql = "UPDATE links SET path = ?, checksum = ? WHERE package_id = ? AND area = ? AND dest = ?"]
+    place: TypedStatement<(String, Option<Checksum>, i64, String, String), ()>,
+    #[sql = "INSERT OR REPLACE INTO archives (url, file, name, final_url, size, sha256, etag, last_modified) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"]
+    put_archive: TypedStatement<
+        (
+            String,
+            String,
+            String,
+            String,
+            i64,
+            Sha256,
+            Option<String>,
+            Option<String>,
+        ),
+        (),
+    >,
+    #[sql = "DELETE FROM archives WHERE url = ?"]
+    delete_archive: TypedStatement<(String,), ()>,
+}
+
+/// A handle to the database.
+#[derive(Clone)]
+pub struct Db {
+    pool: Arc<Pool<Read, Write>>,
+}
+
+impl Db {
+    /// Open the database, creating or migrating it as necessary.
+    pub async fn open(path: &Path) -> Result<Self> {
+        let path = path.to_owned();
+
+        let pool = tokio::task::spawn_blocking(move || {
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent)
+                    .with_context(|| format!("creating {}", parent.display()))?;
+            }
+
+            let mut options = OpenOptions::new();
+
+            options
+                .create()
+                .journal_mode(JournalMode::Wal)
+                .foreign_keys(true)
+                .busy_timeout(Duration::from_secs(10));
+
+            PoolBuilder::new(options, READERS)
+                .with_write_setup(|c| {
+                    Migrations::new()
+                        .run(c, MIGRATIONS.iter().copied())
+                        .map(|_| ())
+                })
+                .open::<Read, Write>(&path)
+                .with_context(|| format!("opening the database {}", path.display()))
+        })
+        .await??;
+
+        Ok(Self {
+            pool: Arc::new(pool),
+        })
+    }
+
+    async fn read<T>(
+        &self,
+        f: impl FnOnce(&mut Read) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+    {
+        self.pool
+            .read(move |read| f(read))
+            .await?
+            .context("reading from the database")
+    }
+
+    async fn write<T>(
+        &self,
+        f: impl FnOnce(&mut Write) -> Result<T, Error> + Send + 'static,
+    ) -> Result<T>
+    where
+        T: Send + 'static,
+    {
+        self.pool
+            .write(move |write| write.transaction(|write, _| f(write)))
+            .await?
+            .context("writing to the database")
+    }
+
+    /// Everything which is installed, ordered by name and then by when they
+    /// were.
+    pub async fn packages(&self) -> Result<Vec<Package>> {
+        self.read(|r| r.packages.query()?.collect()).await
+    }
+
+    /// Every version of a project which is installed.
+    pub async fn versions(&self, name: &str) -> Result<Vec<Package>> {
+        let mut packages = self.packages().await?;
+        packages.retain(|p| p.name == name);
+        Ok(packages)
+    }
+
+    /// What was unpacked for a package.
+    pub async fn files(&self, id: i64) -> Result<Vec<FileRow>> {
+        self.read(move |r| r.files.bind((id,))?.collect()).await
+    }
+
+    /// What a package exposes.
+    pub async fn links(&self, id: i64) -> Result<Vec<Placed>> {
+        let rows = self
+            .read(move |r| r.links.bind((id,))?.collect::<Result<Vec<_>, _>>())
+            .await?;
+
+        rows.into_iter()
+            .map(|row| {
+                let area = Area::from_text(&row.area);
+                let kind = LinkKind::from_text(&row.kind);
+
+                let (Some(area), Some(kind)) = (area, kind) else {
+                    anyhow::bail!(
+                        "the database has a link of an unknown type ({}, {}), was it written by a newer version of stuva?",
+                        row.area,
+                        row.kind
+                    );
+                };
+
+                Ok(Placed {
+                    link: Link {
+                        area,
+                        dest: RelativePathBuf::from(row.dest),
+                        source: RelativePathBuf::from(row.source),
+                        kind,
+                    },
+                    path: row.path,
+                    checksum: row.checksum,
+                })
+            })
+            .collect()
+    }
+
+    /// The name and version of the package which exposes something at `path`.
+    pub async fn owner(&self, path: String) -> Result<Option<(String, String)>> {
+        self.read(move |r| r.owner.bind((path,))?.next().transpose())
+            .await
+    }
+
+    /// Add a package, replacing the same version of it.
+    pub async fn insert_package(&self, package: NewPackage) -> Result<i64> {
+        self.write(move |w| {
+            let p = &package;
+
+            w.delete_package.execute((&p.name, &p.version))?;
+
+            let (id,) = w
+                .insert_package
+                .bind((
+                    &p.name, &p.version, p.strategy, &p.url, &p.sha256, &p.repo, &p.tag, &p.asset,
+                ))?
+                .next()
+                .transpose()?
+                .ok_or_else(|| Error::custom("no id for the inserted package"))?;
+
+            for file in &p.files {
+                w.insert_file.execute((
+                    id,
+                    &file.path,
+                    file.size,
+                    file.executable,
+                    &file.checksum,
+                    &file.target,
+                ))?;
+            }
+
+            for link in &p.links {
+                w.insert_link.execute((
+                    id,
+                    link.area.as_str(),
+                    link.dest.as_str(),
+                    link.source.as_str(),
+                    link.kind.as_str(),
+                ))?;
+            }
+
+            w.insert_installation
+                .execute((&p.name, &p.version, &p.url))?;
+            Ok(id)
+        })
+        .await
+    }
+
+    /// Make a version the active one of its project, which exposes what it
+    /// does at the given paths.
+    pub async fn activate(
+        &self,
+        name: String,
+        id: i64,
+        placed: Vec<(Link, String, Option<Checksum>)>,
+    ) -> Result<()> {
+        self.write(move |w| {
+            w.unplace.execute((&name,))?;
+            w.deactivate.execute((&name,))?;
+            w.activate.execute((id,))?;
+
+            for (link, path, checksum) in &placed {
+                w.place
+                    .execute((path, checksum, id, link.area.as_str(), link.dest.as_str()))?;
+            }
+
+            Ok(())
+        })
+        .await
+    }
+
+    /// Forget about a package.
+    pub async fn delete_package(&self, name: String, version: String) -> Result<()> {
+        self.write(move |w| w.delete_package.execute((name, version)).map(|_| ()))
+            .await
+    }
+
+    /// Look up an archive in the cache.
+    pub async fn archive(&self, url: String) -> Result<Option<ArchiveRow>> {
+        self.read(move |r| r.archive.bind((url,))?.next().transpose())
+            .await
+    }
+
+    /// Every archive in the cache.
+    pub async fn archives(&self) -> Result<Vec<ArchiveRow>> {
+        self.read(|r| r.archives.query()?.collect()).await
+    }
+
+    /// Add an archive to the cache, replacing any from the same URL.
+    pub async fn put_archive(&self, archive: ArchiveRow) -> Result<()> {
+        self.write(move |w| {
+            let a = &archive;
+            w.put_archive.execute((
+                &a.url,
+                &a.file,
+                &a.name,
+                &a.final_url,
+                a.size,
+                &a.sha256,
+                &a.etag,
+                &a.last_modified,
+            ))?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Forget about archives.
+    pub async fn delete_archives(&self, urls: Vec<String>) -> Result<()> {
+        self.write(move |w| {
+            for url in &urls {
+                w.delete_archive.execute((url,))?;
+            }
+
+            Ok(())
+        })
+        .await
+    }
+
+    /// The URLs of archives to keep: those of everything that is installed,
+    /// and of the last `keep` installations.
+    pub async fn retained(&self, keep: u32) -> Result<Vec<String>> {
+        let rows = self
+            .read(move |r| {
+                r.retained
+                    .bind((i64::from(keep),))?
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .await?;
+
+        Ok(rows.into_iter().map(|(url,)| url).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use relative_path::RelativePathBuf;
+
+    use super::{ArchiveRow, Db, FileRow, NewPackage};
+    use crate::strategy::{Area, Link, LinkKind};
+
+    fn package(name: &str, version: &str) -> NewPackage {
+        NewPackage {
+            name: name.to_owned(),
+            version: version.to_owned(),
+            strategy: "flat",
+            url: format!("https://example.com/{name}-{version}.tar.gz"),
+            sha256: [1; 32],
+            repo: None,
+            tag: None,
+            asset: None,
+            files: vec![
+                FileRow {
+                    path: String::from("a"),
+                    size: 1,
+                    executable: true,
+                    checksum: Some([2; 16]),
+                    target: None,
+                },
+                FileRow {
+                    path: String::from("b"),
+                    size: 0,
+                    executable: false,
+                    checksum: None,
+                    target: Some(String::from("a")),
+                },
+            ],
+            links: vec![link()],
+        }
+    }
+
+    fn link() -> Link {
+        Link {
+            area: Area::Bin,
+            dest: RelativePathBuf::from("a"),
+            source: RelativePathBuf::from("a"),
+            kind: LinkKind::Symlink,
+        }
+    }
+
+    #[tokio::test]
+    async fn packages() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("x/stuva.db")).await.unwrap();
+
+        let a1 = db.insert_package(package("a", "1")).await.unwrap();
+        let a2 = db.insert_package(package("a", "2")).await.unwrap();
+        assert_eq!(db.files(a1).await.unwrap(), package("a", "1").files);
+
+        let path = || String::from("/bin/a");
+        let activate = |id| db.activate(String::from("a"), id, vec![(link(), path(), None)]);
+
+        activate(a1).await.unwrap();
+        assert_eq!(db.owner(path()).await.unwrap().unwrap().1, "1");
+
+        activate(a2).await.unwrap();
+        assert_eq!(db.owner(path()).await.unwrap().unwrap().1, "2");
+
+        let versions = db.versions("a").await.unwrap();
+        assert_eq!(
+            versions.iter().map(|p| p.active).collect::<Vec<_>>(),
+            [false, true]
+        );
+
+        // Replaces the same version, along with everything that belongs to it.
+        let again = db.insert_package(package("a", "2")).await.unwrap();
+        assert_eq!(db.versions("a").await.unwrap().len(), 2);
+        assert_eq!(db.owner(path()).await.unwrap(), None);
+        assert_eq!(db.files(again).await.unwrap().len(), 2);
+
+        db.delete_package(String::from("a"), String::from("2"))
+            .await
+            .unwrap();
+        assert!(db.files(again).await.unwrap().is_empty());
+        assert!(db.links(again).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn retention() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Db::open(&dir.path().join("stuva.db")).await.unwrap();
+
+        for name in ["a", "b", "c", "d"] {
+            let p = package(name, "1");
+
+            db.put_archive(ArchiveRow {
+                url: p.url.clone(),
+                file: name.to_owned(),
+                name: name.to_owned(),
+                final_url: p.url.clone(),
+                size: 1,
+                sha256: [0; 32],
+                etag: None,
+                last_modified: None,
+            })
+            .await
+            .unwrap();
+
+            db.insert_package(p).await.unwrap();
+
+            // Leave only `a` installed.
+            if name != "a" {
+                db.delete_package(name.to_owned(), String::from("1"))
+                    .await
+                    .unwrap();
+            }
+        }
+
+        let names = |urls: Vec<String>| {
+            urls.iter()
+                .map(|url| url.chars().nth(20).unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(names(db.retained(0).await.unwrap()), ["a"]);
+        assert_eq!(names(db.retained(1).await.unwrap()), ["a", "d"]);
+        assert_eq!(names(db.retained(2).await.unwrap()), ["a", "c", "d"]);
+    }
+}

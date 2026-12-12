@@ -1,0 +1,342 @@
+//! What tasks and lines look like.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use ratatui::Frame;
+use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line as Text, Span};
+use ratatui::widgets::{LineGauge, Paragraph};
+use unicode_width::UnicodeWidthChar;
+
+use super::{Line, State, Tone, bytes, lock};
+
+const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+
+/// The width of the widest verb, which are aligned to each other.
+const VERB: u16 = 12;
+/// The width of progress bars, including the percentage before them.
+const BAR: u16 = 32;
+/// The width of what is written after progress bars.
+const STATS: u16 = 34;
+
+impl Tone {
+    fn symbol(self) -> &'static str {
+        match self {
+            Self::Done => "✓",
+            Self::Failed => "✗",
+            Self::Error => "error:",
+            Self::Warn => "warning:",
+            Self::Info => "·",
+            Self::Debug => "debug:",
+            Self::Trace => "trace:",
+        }
+    }
+
+    fn style(self) -> Style {
+        let color = match self {
+            Self::Done => Color::Green,
+            Self::Failed | Self::Error => Color::Red,
+            Self::Warn => Color::Yellow,
+            Self::Info => Color::Cyan,
+            Self::Debug | Self::Trace => Color::DarkGray,
+        };
+
+        Style::new().fg(color).add_modifier(Modifier::BOLD)
+    }
+}
+
+/// Write a line without any styling.
+pub fn plain(line: &Line) -> String {
+    let symbol = line.tone.symbol();
+
+    match &line.origin {
+        Some(origin) => format!("{symbol} {origin}: {}", super::sanitize(&line.text)),
+        None => format!("{symbol} {}", super::sanitize(&line.text)),
+    }
+}
+
+/// Split a line over as many rows as it needs, with those past the first being
+/// indented.
+pub fn wrap(line: &Line, width: u16, color: bool) -> Vec<Text<'static>> {
+    const INDENT: usize = 2;
+
+    let width = usize::from(width).max(INDENT + 2);
+    let style = |style: Style| if color { style } else { Style::new() };
+    let dim = style(Style::new().fg(Color::DarkGray));
+
+    let body = match line.tone {
+        Tone::Debug | Tone::Trace => dim,
+        _ => Style::new(),
+    };
+
+    let mut parts = vec![(format!("{} ", line.tone.symbol()), style(line.tone.style()))];
+
+    if let Some(origin) = &line.origin {
+        parts.push((format!("{origin}: "), dim));
+    }
+
+    parts.push((super::sanitize(&line.text), body));
+
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut used = 0;
+
+    for (text, style) in parts {
+        let mut span = String::new();
+
+        for c in text.chars() {
+            let w = c.width().unwrap_or(0);
+
+            if used + w > width {
+                row.push(Span::styled(core::mem::take(&mut span), style));
+                rows.push(Text::from(core::mem::take(&mut row)));
+                row.push(Span::raw(" ".repeat(INDENT)));
+                used = INDENT;
+            }
+
+            used += w;
+            span.push(c);
+        }
+
+        if !span.is_empty() {
+            row.push(Span::styled(span, style));
+        }
+    }
+
+    rows.push(Text::from(row));
+    rows
+}
+
+/// Draw the tasks which are in progress.
+pub fn tasks(frame: &mut Frame<'_>, tasks: &[Arc<State>], elapsed: Duration, color: bool) {
+    let area = frame.area();
+    let rows = usize::from(area.height);
+
+    // The last row tells how many tasks there are no room for.
+    let shown = if tasks.len() > rows {
+        rows.saturating_sub(1)
+    } else {
+        tasks.len()
+    };
+
+    for (task, row) in tasks.iter().take(shown).zip(area.rows()) {
+        self::task(frame, task, row, elapsed, color);
+    }
+
+    let hidden = tasks.len() - shown;
+
+    if hidden > 0
+        && let Some(row) = area.rows().nth(shown)
+    {
+        frame.render_widget(Paragraph::new(format!("  and {hidden} more")), row);
+    }
+}
+
+fn task(frame: &mut Frame<'_>, task: &State, area: Rect, elapsed: Duration, color: bool) {
+    let style = |style: Style| if color { style } else { Style::new() };
+    let dim = style(Style::new().fg(Color::DarkGray));
+    let accent = style(Style::new().fg(Color::Cyan));
+    let bold = style(Style::new()).add_modifier(Modifier::BOLD);
+
+    let frames = elapsed.as_millis() / super::TICK.as_millis();
+    let turn = usize::try_from(frames).unwrap_or_default();
+    let spinner = SPINNER
+        .get(turn % SPINNER.len())
+        .copied()
+        .unwrap_or_default();
+
+    let subject = super::sanitize(&lock(&task.subject));
+
+    let (verb, spent, counts) = {
+        let phase = lock(&task.phase);
+        (phase.verb, phase.started.elapsed(), phase.bytes)
+    };
+
+    let done = task.done.load(Ordering::Relaxed);
+    let total = task.total.load(Ordering::Relaxed);
+
+    // Bars are the first thing to go when there is little room.
+    let bar = total > 0 && area.width >= 2 + VERB + 1 + 16 + BAR + 2;
+    let stats = counts && area.width >= 2 + VERB + 1 + 16 + STATS;
+
+    let [spin_area, verb_area, subject_area, bar_area, stats_area] = Layout::horizontal([
+        Constraint::Length(2),
+        Constraint::Length(VERB + 1),
+        Constraint::Fill(1),
+        Constraint::Length(if bar && (!stats || area.width >= 97) {
+            BAR
+        } else {
+            0
+        }),
+        Constraint::Length(if stats { STATS } else { 0 }),
+    ])
+    .areas(area);
+
+    frame.render_widget(Paragraph::new(Span::styled(spinner, accent)), spin_area);
+    frame.render_widget(Paragraph::new(Span::styled(verb, bold)), verb_area);
+
+    let room = usize::from(subject_area.width.saturating_sub(1));
+    frame.render_widget(Paragraph::new(shorten(&subject, room)), subject_area);
+
+    if bar_area.width > 0 {
+        let ratio = (done as f64 / total as f64).clamp(0.0, 1.0);
+
+        frame.render_widget(
+            LineGauge::default()
+                .ratio(ratio)
+                .label(format!("{:>3.0}%", (ratio * 100.0).floor()))
+                .filled_symbol("━")
+                .unfilled_symbol("─")
+                .filled_style(accent)
+                .unfilled_style(dim),
+            bar_area,
+        );
+    }
+
+    if stats_area.width > 0 {
+        let mut text = if total > 0 {
+            format!("  {} / {}", bytes(done), bytes(total))
+        } else {
+            format!("  {}", bytes(done))
+        };
+
+        // The rate is all over the place to begin with.
+        if spent >= Duration::from_millis(500) {
+            let rate = (done as f64 / spent.as_secs_f64()) as u64;
+            text.push_str(&format!("  {}/s", bytes(rate)));
+        }
+
+        frame.render_widget(Paragraph::new(Span::styled(text, dim)), stats_area);
+    }
+}
+
+/// Shorten text to fit, keeping its start.
+fn shorten(text: &str, width: usize) -> String {
+    let total = text.chars().filter_map(char::width).sum::<usize>();
+
+    if total <= width {
+        return text.to_owned();
+    }
+
+    let mut out = String::new();
+    let mut used = 1;
+
+    for c in text.chars() {
+        used += c.width().unwrap_or(0);
+
+        if used > width {
+            break;
+        }
+
+        out.push(c);
+    }
+
+    out.push('…');
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicU64;
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    use super::super::{Line, Phase, State, Tone};
+    use super::{plain, tasks, wrap};
+
+    fn state(verb: &'static str, subject: &str, done: u64, total: u64, bytes: bool) -> Arc<State> {
+        Arc::new(State {
+            id: 0,
+            subject: Mutex::new(subject.to_owned()),
+            phase: Mutex::new(Phase {
+                verb,
+                started: Instant::now(),
+                bytes,
+            }),
+            done: AtomicU64::new(done),
+            total: AtomicU64::new(total),
+        })
+    }
+
+    fn draw(width: u16, height: u16, list: &[Arc<State>]) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal
+            .draw(|frame| tasks(frame, list, Duration::ZERO, true))
+            .unwrap();
+
+        let buffer = terminal.backend().buffer();
+
+        (0..height)
+            .map(|y| {
+                let row = (0..width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>();
+                row.trim_end().to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn progress() {
+        let list = [
+            state("Downloading", "ripgrep", 512 * 1024, 1024 * 1024, true),
+            state("Inspecting", "fd", 0, 0, false),
+        ];
+
+        assert_eq!(
+            draw(100, 2, &list),
+            [
+                "⠋ Downloading  ripgrep             50% ━━━━━━━━━━━━━──────────────  512.0 KiB / 1.0 MiB",
+                "⠋ Inspecting   fd",
+            ]
+        );
+    }
+
+    #[test]
+    fn narrow() {
+        let list = [state("Downloading", "ripgrep-14.1.0", 1, 2, true)];
+        assert_eq!(draw(24, 1, &list), ["⠋ Downloading  ripgrep…"]);
+        assert_eq!(draw(1, 1, &list).len(), 1);
+    }
+
+    #[test]
+    fn overflow() {
+        let list = (0..5)
+            .map(|_| state("Inspecting", "a", 0, 0, false))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            draw(40, 3, &list),
+            ["⠋ Inspecting   a", "⠋ Inspecting   a", "  and 3 more"]
+        );
+    }
+
+    #[test]
+    fn lines() {
+        let line = Line {
+            tone: Tone::Warn,
+            origin: Some(String::from("hyper")),
+            text: String::from("something\x1b[2J happened"),
+        };
+
+        assert_eq!(
+            plain(&line),
+            "warning: hyper: something\u{fffd}[2J happened"
+        );
+
+        let rows = wrap(&line, 20, true)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>();
+
+        assert_eq!(
+            rows,
+            ["warning: hyper: some", "  thing\u{fffd}[2J happened"]
+        );
+    }
+}

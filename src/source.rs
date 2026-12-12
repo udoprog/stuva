@@ -1,0 +1,208 @@
+//! Where something can be installed from.
+
+use std::env;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use percent_encoding::percent_decode_str;
+use reqwest::Url;
+
+use crate::archive::Archive;
+
+/// Something to install, as given on the command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// A release on GitHub, which is the latest one unless there is a tag. The
+    /// archive is picked based on the platform unless it is named.
+    Github {
+        repo: String,
+        tag: Option<String>,
+        asset: Option<String>,
+    },
+    /// An archive to download.
+    Url(Url),
+    /// An archive which is already here.
+    File(PathBuf),
+}
+
+impl Source {
+    /// Parse a source, which is either the URL of an archive or a repository,
+    /// the path to an archive, or `<owner>/<repo>[@<tag>]`.
+    pub fn parse(text: &str) -> Result<Self> {
+        if let Some((scheme, _)) = text.split_once("://") {
+            let url = Url::parse(text).with_context(|| format!("{text} is not a valid URL"))?;
+
+            return match scheme.to_ascii_lowercase().as_str() {
+                "http" | "https" => Self::from_url(url),
+                "file" => match url.to_file_path() {
+                    Ok(path) => Ok(Self::File(path)),
+                    Err(()) => bail!("{text} is not the path of a file"),
+                },
+                _ => bail!("{text} has an unsupported scheme, use https:// instead"),
+            };
+        }
+
+        let path = Path::new(text);
+
+        if path.is_file() {
+            let path = env::current_dir()?.join(path);
+            return Ok(Self::File(path.canonicalize()?));
+        }
+
+        // What is clearly meant as a path should not be looked up on GitHub.
+        if text.starts_with(['/', '.', '~']) || Archive::split_name(text).is_some() {
+            bail!("there is no archive at {text}");
+        }
+
+        let (repo, tag) = match text.split_once('@') {
+            Some((repo, tag)) if !tag.is_empty() => (repo, Some(tag.to_owned())),
+            _ => (text, None),
+        };
+
+        if !is_repo(repo) {
+            bail!(
+                "expected a URL, the path of an archive or a GitHub repository like owner/repo, but got {text}"
+            );
+        }
+
+        Ok(Self::Github {
+            repo: repo.to_owned(),
+            tag,
+            asset: None,
+        })
+    }
+
+    fn from_url(url: Url) -> Result<Self> {
+        if !matches!(url.host_str(), Some("github.com" | "www.github.com")) {
+            return Ok(Self::Url(url));
+        }
+
+        let segments = segments(&url);
+
+        let [owner, repo, rest @ ..] = segments.as_slice() else {
+            bail!("{url} is not the URL of a repository");
+        };
+
+        let repo = format!("{owner}/{}", repo.strip_suffix(".git").unwrap_or(repo));
+
+        if !is_repo(&repo) {
+            bail!("{url} is not the URL of a repository");
+        }
+
+        let rest = rest.iter().map(String::as_str).collect::<Vec<_>>();
+
+        // Tags can contain slashes.
+        let (tag, asset) = match rest.as_slice() {
+            [] | ["releases"] | ["releases", "latest"] => (None, None),
+            ["releases", "latest", "download", asset] => (None, Some(*asset)),
+            ["releases", "tag", tag @ ..] if !tag.is_empty() => (Some(tag.join("/")), None),
+            ["releases", "download", tag @ .., asset] if !tag.is_empty() => {
+                (Some(tag.join("/")), Some(*asset))
+            }
+            // Such as an archive of the source code.
+            _ => return Ok(Self::Url(url)),
+        };
+
+        Ok(Self::Github {
+            repo,
+            tag,
+            asset: asset.map(str::to_owned),
+        })
+    }
+}
+
+/// The segments of the path of a URL, decoded.
+pub fn segments(url: &Url) -> Vec<String> {
+    url.path_segments()
+        .into_iter()
+        .flatten()
+        .filter(|segment| !segment.is_empty())
+        .map(|segment| percent_decode_str(segment).decode_utf8_lossy().into_owned())
+        .collect()
+}
+
+/// Test if something is a repository, like `udoprog/stuva`.
+fn is_repo(text: &str) -> bool {
+    let valid = |part: &str| {
+        !part.is_empty()
+            && !matches!(part, "." | "..")
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+
+    text.split_once('/')
+        .is_some_and(|(owner, repo)| valid(owner) && valid(repo))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Source;
+
+    fn github(repo: &str, tag: Option<&str>, asset: Option<&str>) -> Source {
+        Source::Github {
+            repo: repo.to_owned(),
+            tag: tag.map(str::to_owned),
+            asset: asset.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn parses() {
+        for (text, expected) in [
+            ("a/b", github("a/b", None, None)),
+            ("a/b.c@v1.0", github("a/b.c", Some("v1.0"), None)),
+            ("a/b@x/1.0", github("a/b", Some("x/1.0"), None)),
+            ("https://github.com/a/b", github("a/b", None, None)),
+            ("https://github.com/a/b.git", github("a/b", None, None)),
+            ("https://github.com/a/b/", github("a/b", None, None)),
+            ("https://github.com/a/b/releases", github("a/b", None, None)),
+            (
+                "https://github.com/a/b/releases/tag/v1%2B2",
+                github("a/b", Some("v1+2"), None),
+            ),
+            (
+                "https://github.com/a/b/releases/latest/download/b.zip",
+                github("a/b", None, Some("b.zip")),
+            ),
+            (
+                "https://github.com/a/b/releases/download/x/v1/b.zip",
+                github("a/b", Some("x/v1"), Some("b.zip")),
+            ),
+        ] {
+            assert_eq!(Source::parse(text).unwrap(), expected, "{text}");
+        }
+
+        for text in [
+            "https://example.com/a.zip",
+            "https://github.com/a/b/archive/refs/tags/v1.tar.gz",
+        ] {
+            assert!(matches!(Source::parse(text).unwrap(), Source::Url(..)));
+        }
+
+        for text in [
+            "a",
+            "a/b/c",
+            "./a/b",
+            "/missing.zip",
+            "a/missing.tar.gz",
+            "ftp://example.com/a.zip",
+            "https://github.com/a",
+            "../b",
+            "",
+        ] {
+            assert!(Source::parse(text).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn files() {
+        let file = tempfile::Builder::new().suffix(".zip").tempfile().unwrap();
+        let path = file.path().canonicalize().unwrap();
+        let expected = Source::File(path.clone());
+        assert_eq!(Source::parse(path.to_str().unwrap()).unwrap(), expected);
+
+        let url = format!("file://{}", path.display());
+        assert_eq!(Source::parse(&url).unwrap(), expected);
+    }
+}

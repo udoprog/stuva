@@ -1,0 +1,118 @@
+//! Logging, which is captured from every crate in use and shown through the
+//! [`Ui`].
+
+use core::fmt::{self, Write};
+
+use tracing::field::{Field, Visit};
+use tracing::{Event, Level, Subscriber};
+use tracing_log::NormalizeEvent;
+use tracing_subscriber::layer::{Context, SubscriberExt};
+use tracing_subscriber::util::SubscriberInitExt;
+use tracing_subscriber::{EnvFilter, Layer};
+
+use crate::ui::{Line, Tone, Ui};
+
+/// What is logged unless `RUST_LOG` is set, by how many times `-v` is given.
+const FILTERS: &[&str] = &[
+    "warn,stuva=info",
+    "info,stuva=debug",
+    "debug,stuva=trace",
+    "trace",
+];
+
+/// Start capturing what is logged, including by crates which use `log` rather
+/// than `tracing`.
+pub fn init(ui: Ui, verbose: u8) -> anyhow::Result<()> {
+    let filter = match EnvFilter::try_from_default_env() {
+        Ok(filter) => filter,
+        // Either unset or invalid.
+        Err(..) => {
+            let filter = FILTERS
+                .get(usize::from(verbose))
+                .or(FILTERS.last())
+                .copied()
+                .unwrap_or_default();
+            EnvFilter::try_new(filter)?
+        }
+    };
+
+    tracing_subscriber::registry()
+        .with(UiLayer { ui }.with_filter(filter))
+        .try_init()?;
+
+    Ok(())
+}
+
+struct UiLayer {
+    ui: Ui,
+}
+
+impl<S> Layer<S> for UiLayer
+where
+    S: Subscriber,
+{
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        // What is logged through `log` has to be translated to find out where
+        // it comes from.
+        let normalized = event.normalized_metadata();
+        let metadata = normalized.as_ref().unwrap_or_else(|| event.metadata());
+
+        let tone = match *metadata.level() {
+            Level::ERROR => Tone::Error,
+            Level::WARN => Tone::Warn,
+            Level::INFO => Tone::Info,
+            Level::DEBUG => Tone::Debug,
+            Level::TRACE => Tone::Trace,
+        };
+
+        let target = metadata.target();
+        let ours = target == "stuva" || target.starts_with("stuva::");
+
+        let mut message = Message::default();
+        event.record(&mut message);
+
+        self.ui.line(Line {
+            tone,
+            origin: (!ours).then(|| target.to_owned()),
+            text: message.finish(),
+        });
+    }
+}
+
+/// Collects the message of an event, followed by its fields.
+#[derive(Default)]
+struct Message {
+    text: String,
+    fields: String,
+}
+
+impl Message {
+    fn finish(mut self) -> String {
+        if self.text.is_empty() {
+            return self.fields.trim_start().to_owned();
+        }
+
+        self.text.push_str(&self.fields);
+        self.text
+    }
+}
+
+impl Visit for Message {
+    fn record_str(&mut self, field: &Field, value: &str) {
+        if field.name() == "message" {
+            self.text.push_str(value);
+        } else {
+            self.record_debug(field, &value);
+        }
+    }
+
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        // Writing to a string does not fail.
+        _ = match field.name() {
+            "message" => write!(self.text, "{value:?}"),
+            // Added for what is logged through `log`.
+            name if name.starts_with("log.") => Ok(()),
+            name => write!(self.fields, " {name}={value:?}"),
+        };
+    }
+}
