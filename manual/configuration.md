@@ -28,7 +28,7 @@ specification](https://specifications.freedesktop.org/basedir-spec/latest/):
 
 | Variable | Default | What stuva keeps there |
 |-|-|-|
-| `XDG_DATA_HOME` | `~/.local/share` | Packages and the database in `stuva`, and what is exposed other than programs |
+| `XDG_DATA_HOME` | `~/.local/share` | Packages, [Wine prefixes](windows.md#where-they-keep-their-files) and the database in `stuva`, and what is exposed other than programs |
 | `XDG_CACHE_HOME` | `~/.cache` | Downloaded archives in `stuva` |
 | `XDG_CONFIG_HOME` | `~/.config` | The configuration in `stuva` |
 
@@ -68,6 +68,8 @@ stuva cache clear
 * `STUVA_WINE` is what to run [programs for
   Windows](windows.md#what-they-are-run-with) with: `wine`, `proton`, or the path
   of either.
+* `STUVA_PREFIX` is the Wine prefix to run them with, [instead of their
+  own](windows.md#using-another-one).
 * `RUST_LOG` changes what is logged, such as `RUST_LOG=stuva=debug`. This takes
   precedence over `-v`.
 * `NO_COLOR` turns off colors.

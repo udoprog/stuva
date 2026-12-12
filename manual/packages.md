@@ -116,7 +116,8 @@ ripgrep
 The platform and whether it is in the menu of applications are about the package
 as a whole, while the rest is told for each version. `<name>@<version>` limits it
 to one of them. Something which was not installed from GitHub is shown with the
-URL that it came from.
+URL that it came from, and programs for Windows with [where they keep their
+files](windows.md#where-they-keep-their-files).
 
 ## Updating
 
@@ -211,6 +212,9 @@ stuva remove ripgrep@14.1.0
 
 If anything has been modified or added since it was installed, it is listed and
 the package is left alone unless you use `--force`.
+
+Removing the last version of something for Windows also removes [its Wine
+prefix](windows.md#removing-them), including anything that was saved in it.
 
 ## In scripts
 

@@ -96,9 +96,60 @@ STUVA_WINE=proton
 ## Where they keep their files
 
 Wine and Proton keep a directory with a `C:` drive and settings, which is called
-a prefix. With Wine it is the one that it uses by default, which is `~/.wine`
-unless `WINEPREFIX` is set. With Proton it is `~/.local/share/stuva/proton`,
-unless `STEAM_COMPAT_DATA_PATH` is set.
+a prefix. Every project gets its own, so what one program does to its settings
+does not affect another. `stuva info` shows where they are:
 
-These are shared between programs, so `stuva remove` leaves them alone along with
-anything that was saved in them.
+```text
+> stuva info vodka
+vodka
+  platform  windows, as chosen
+  menu      yes
+  prefixes
+    wine      /home/you/.local/share/stuva/prefixes/vodka/wine
+    proton    /home/you/.local/share/stuva/prefixes/vodka/proton (not used yet)
+  ...
+```
+
+There is one for Wine and one for Proton, since they set theirs up differently.
+If you switch between the two, what you have saved with one is not there with the
+other. Each is created the first time that it is used, which takes a moment and
+can take up more than a gigabyte.
+
+All programs of a project use the same ones, and so do all of its versions.
+Updating it or switching to another version keeps your saves and settings.
+
+To change something in a prefix, tell the tools of Wine which one to use. That of
+Proton is in `pfx` inside of its directory:
+
+```sh
+WINEPREFIX=~/.local/share/stuva/prefixes/vodka/wine winecfg
+```
+
+### Removing them
+
+The prefixes are removed along with the last version of a project, and **so is
+everything in them, such as saves and settings**. Make a copy first if there is
+something that you want to keep:
+
+```text
+> stuva remove vodka
+✓ Removed vodka 0.6.1 and its Wine prefix in /home/you/.local/share/stuva/prefixes/vodka
+```
+
+This does not need `--force`. Links in a prefix are removed, but never what they
+lead to, such as the rest of your system which is the `Z:` drive. As long as any
+version is left the prefixes are too, so `stuva prune` and `stuva update` do not
+touch them.
+
+### Using another one
+
+Set `STUVA_PREFIX` to the directory to use instead, which is created if it is
+missing. It is up to you to look after that one, and stuva never removes it:
+
+```sh
+STUVA_PREFIX=~/games/prefix vodka
+```
+
+`WINEPREFIX` and `STEAM_COMPAT_DATA_PATH` are ignored. Those tend to be set for
+something else, such as in a shell profile, and would make every program share
+the same prefix.
