@@ -143,7 +143,7 @@ impl App {
     /// Read an icon, along with what it could be called.
     pub(super) async fn read_icon(&self, places: Vec<PathBuf>) -> Result<(Image, String)> {
         let fs = self.fs.clone();
-        run_blocking(move || Image::choose(&*fs, &places)).await
+        Ok(run_blocking(move || Image::choose(&*fs, &places)).await?)
     }
 }
 

@@ -2,12 +2,12 @@
 
 use std::path::PathBuf;
 
-use anyhow::{Context, Result, bail};
+use because::Context;
 use percent_encoding::percent_decode_str;
 use reqwest::Url;
 
 use crate::archive::Archive;
-use crate::error::{Message, fail};
+use crate::error::{Message, Result, fail};
 use crate::fs::{Filesystem, Kind};
 use crate::system::Env;
 
@@ -32,13 +32,17 @@ impl Source {
     /// the path to an archive, or `<owner>/<repo>[@<tag>]`.
     pub fn parse(text: &str, fs: &dyn Filesystem, env: &Env) -> Result<Self> {
         if let Some((scheme, _)) = text.split_once("://") {
-            let url = Url::parse(text).with_context(|| format!("{text} is not a valid URL"))?;
+            let url = Url::parse(text).with_context(|| Message::BadUrl {
+                text: text.to_owned(),
+            })?;
 
             return match scheme.to_ascii_lowercase().as_str() {
                 "http" | "https" => Self::from_url(url),
                 "file" => match url.to_file_path() {
                     Ok(path) => Ok(Self::File(path)),
-                    Err(()) => bail!("{text} is not the path of a file"),
+                    Err(()) => fail!(Message::NotFileUrl {
+                        text: text.to_owned()
+                    }),
                 },
                 _ => fail!(Message::BadScheme {
                     text: text.to_owned()
@@ -60,7 +64,9 @@ impl Source {
 
         // What is clearly meant as a path should not be looked up on GitHub.
         if text.starts_with(['/', '.', '~']) || Archive::split_name(text).is_some() {
-            bail!("there is no archive at {text}");
+            fail!(Message::NoArchive {
+                text: text.to_owned()
+            });
         }
 
         let (repo, tag) = match text.split_once('@') {
@@ -69,9 +75,9 @@ impl Source {
         };
 
         if !is_repo(repo) {
-            bail!(
-                "expected a URL, the path of an archive or a GitHub repository like owner/repo, but got {text}"
-            );
+            fail!(Message::BadSource {
+                text: text.to_owned()
+            });
         }
 
         Ok(Self::Github {
@@ -89,13 +95,17 @@ impl Source {
         let segments = segments(&url);
 
         let [owner, repo, rest @ ..] = segments.as_slice() else {
-            bail!("{url} is not the URL of a repository");
+            fail!(Message::NotRepository {
+                url: url.to_string()
+            });
         };
 
         let repo = format!("{owner}/{}", repo.strip_suffix(".git").unwrap_or(repo));
 
         if !is_repo(&repo) {
-            bail!("{url} is not the URL of a repository");
+            fail!(Message::NotRepository {
+                url: url.to_string()
+            });
         }
 
         let rest = rest.iter().map(String::as_str).collect::<Vec<_>>();
@@ -152,7 +162,7 @@ mod tests {
     use crate::fs::MemoryFs;
     use crate::system::Env;
 
-    fn parse(text: &str) -> anyhow::Result<Source> {
+    fn parse(text: &str) -> crate::error::Result<Source> {
         let fs = MemoryFs::new();
         fs.put("/dir/sub/a.zip", b"").unwrap();
 

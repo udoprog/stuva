@@ -28,7 +28,7 @@ impl App {
     pub async fn choose_wine(&self, env: &Env, text: String) -> Result<Runner> {
         let wines = self.wines(env).await?;
         let (fs, env) = (self.fs.clone(), env.clone());
-        run_blocking(move || wines.choose(&*fs, &env, &text)).await
+        Ok(run_blocking(move || wines.choose(&*fs, &env, &text)).await?)
     }
 
     /// Make sure that a directory can be used as the Wine prefix of something.
@@ -146,7 +146,7 @@ impl App {
                 .filter(|old| *old != new)
                 .map(|old| (fs.canonicalize(&old).is_ok(), old));
             let other = kind.and_then(|kind| wine::other_prefix(&*fs, &new, kind));
-            Ok((new, old, other))
+            Ok::<_, anyhow::Error>((new, old, other))
         })
         .await?;
 

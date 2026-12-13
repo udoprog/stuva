@@ -8,11 +8,12 @@ use std::fmt;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow, bail};
+use because::Context;
 use ico::{IconDir, IconImage};
 use roxmltree::{Document, ParsingOptions};
 
 use crate::db::Checksum;
+use crate::error::{Error, Message, Result, fail};
 use crate::exe;
 use crate::fs::{Filesystem, Kind};
 use crate::hex;
@@ -184,9 +185,13 @@ impl Image {
 
         fs.open(path)
             .and_then(|file| file.take(MAX_SIZE + 1).read_to_end(&mut data))
-            .with_context(|| format!("reading the icon {}", path.display()))?;
+            .with_context(|| Message::ReadingIcon {
+                path: path.to_owned(),
+            })?;
 
-        Self::parse(data).with_context(|| format!("{} can't be used as an icon", path.display()))
+        Self::parse(data).with_context(|| Message::BadIcon {
+            path: path.to_owned(),
+        })
     }
 
     /// Read an icon that the user has chosen from the first of `places` that
@@ -195,7 +200,7 @@ impl Image {
     /// than there is any use for is made smaller. This also returns what it could
     /// be called.
     pub fn choose(fs: &dyn Filesystem, places: &[PathBuf]) -> Result<(Self, String)> {
-        let first = places.first().context("there is nowhere to look")?;
+        let first = places.first().context(Message::NowhereToLook)?;
         let found = places.iter().find_map(|place| locate(fs, place));
         // Whatever is wrong with it is found out by reading it.
         let (path, name) = found.unwrap_or((first, None));
@@ -214,18 +219,21 @@ impl Image {
             Ok::<_, std::io::Error>(())
         };
 
-        read().with_context(|| format!("reading the icon {}", path.display()))?;
+        read().with_context(|| Message::ReadingIcon {
+            path: path.to_owned(),
+        })?;
 
         let image = match name {
             _ if data.starts_with(exe::MAGIC) => Self::from_program(&data, name),
-            Some(name) => Err(anyhow!(
-                "it is not a program for Windows, so there is no icon {name} in it"
-            )),
+            Some(name) => Err(Error::from(Message::IconOfOther {
+                name: name.to_owned(),
+            })),
             None => Self::parse_chosen(data).and_then(Self::shrink),
         };
 
-        let image =
-            image.with_context(|| format!("{} can't be used as an icon", path.display()))?;
+        let image = image.with_context(|| Message::BadIcon {
+            path: path.to_owned(),
+        })?;
 
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
 
@@ -246,7 +254,7 @@ impl Image {
         let names = exe::names(data);
 
         if names.is_empty() {
-            bail!("there are no icons in it");
+            fail!(Message::NoIcons);
         }
 
         let is_there = |name: &str| names.iter().any(|n| n.eq_ignore_ascii_case(name));
@@ -265,7 +273,10 @@ impl Image {
             _ => String::new(),
         };
 
-        bail!("{what}, the ones that it has are {shown}{more}")
+        fail!(Message::NoSuchIcon {
+            what,
+            names: format!("{shown}{more}"),
+        })
     }
 
     /// How wide and high it is, if that is anything in particular.
@@ -291,13 +302,15 @@ impl Image {
 
         let image = resize::decode(&self.data).map(|image| resize::within(&image, MAX_WIDTH));
         let data = image.and_then(|image| png(&image, None));
-        Ok(Self::new(Format::Png, data.context("it can't be resized")?))
+        Ok(Self::new(Format::Png, data.context(Message::NotResized)?))
     }
 
     /// Parse an icon out of a package, which is not used if it is too large.
     pub fn parse(data: Vec<u8>) -> Result<Self> {
         if data.len() as u64 > MAX_SIZE {
-            bail!("it is larger than {}", bytes(MAX_SIZE));
+            fail!(Message::LargerThan {
+                max: bytes(MAX_SIZE)
+            });
         }
 
         Self::parse_within(data, MAX_WIDTH)
@@ -316,7 +329,7 @@ impl Image {
 
         if data.starts_with(ICO) {
             let image = from_ico(&data, max).and_then(|image| png(&image, None));
-            let image = image.context("there is no image in it which can be used")?;
+            let image = image.context(Message::NoImage)?;
             return Ok(Self::new(Format::Png, image));
         }
 
@@ -330,7 +343,7 @@ impl Image {
                 check_svg(text)?;
                 Ok(Self::new(Format::Svg, data))
             }
-            _ => bail!("it is not a PNG, SVG or .ico file"),
+            _ => fail!(Message::NotImage),
         }
     }
 }
@@ -367,18 +380,17 @@ pub fn house(comment: &str) -> Vec<u8> {
 }
 
 fn check_png(data: &[u8], max: u32) -> Result<()> {
-    let context = "it is a PNG which is damaged";
     let mut reader = png::Decoder::new(Cursor::new(data))
         .read_info()
-        .context(context)?;
+        .context(Message::DamagedPng)?;
     let (width, height) = reader.info().size();
 
     if width > max || height > max {
-        bail!("it is {width}x{height}, and the largest that works is {max}x{max}");
+        fail!(Message::WiderThan { width, height, max });
     }
 
     // One at a time, since it might not be as large as it claims to be.
-    while reader.next_row().context(context)?.is_some() {}
+    while reader.next_row().context(Message::DamagedPng)?.is_some() {}
     Ok(())
 }
 
@@ -389,10 +401,10 @@ fn check_svg(text: &str) -> Result<()> {
         ..ParsingOptions::default()
     };
 
-    let document = Document::parse_with_options(text, options).context("it is not a valid SVG")?;
+    let document = Document::parse_with_options(text, options).context(Message::InvalidSvg)?;
 
     if !document.root_element().has_tag_name((SVG_NAMESPACE, "svg")) {
-        bail!("it is XML, but not an SVG");
+        fail!(Message::NotSvg);
     }
 
     Ok(())
@@ -506,7 +518,10 @@ mod tests {
 
     #[track_caller]
     fn fails(data: impl Into<Vec<u8>>, expected: &str) {
-        let error = format!("{:#}", Image::parse(data.into()).unwrap_err());
+        let error = format!(
+            "{:#}",
+            anyhow::Error::from(Image::parse(data.into()).unwrap_err())
+        );
         assert!(error.contains(expected), "{error}");
     }
 
@@ -574,7 +589,7 @@ mod tests {
         let mut encoder = png::Encoder::new(&mut data, 2_000_000, 2_000_000);
         encoder.set_color(png::ColorType::Rgba);
         drop(encoder.write_header().unwrap());
-        let error = Image::parse_chosen(data).unwrap_err();
+        let error = anyhow::Error::from(Image::parse_chosen(data).unwrap_err());
         assert!(format!("{error:#}").contains("damaged"), "{error:#}");
     }
 

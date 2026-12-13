@@ -18,10 +18,11 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use because::Context;
 
 use crate::config::Config;
 use crate::current::CURRENT;
+use crate::error::{Message, Result, fail};
 use crate::fs::Filesystem;
 use crate::strategy::{Area, LinkKind};
 use crate::system::Env;
@@ -133,7 +134,7 @@ impl Env {
         self.home
             .as_deref()
             .filter(|home| home.is_absolute())
-            .context("could not determine your home directory, is HOME set?")
+            .context(Message::NoHome)
     }
 
     fn base_or(&self, name: &str, default: &str) -> Result<PathBuf> {
@@ -150,10 +151,7 @@ impl Env {
         };
 
         if !dir.is_absolute() {
-            bail!(
-                "bin_dir has to be an absolute path or start with ~/, but is {}",
-                dir.display()
-            );
+            fail!(Message::RelativeBinDir { dir });
         }
 
         Ok(dir)

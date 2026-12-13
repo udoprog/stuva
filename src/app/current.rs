@@ -508,7 +508,7 @@ impl App {
             } = replaced;
 
             let Some((from, before)) = from.zip(before) else {
-                return Ok(None);
+                return Ok::<_, anyhow::Error>(None);
             };
 
             let is_same = from.install.version == to.version;
@@ -593,7 +593,7 @@ impl App {
                 }
             }
 
-            Ok(found)
+            Ok::<_, anyhow::Error>(found)
         })
         .await?;
 
@@ -623,7 +623,7 @@ impl App {
             run_blocking(move || match Switch::find(&*fs, dir, &current)? {
                 Some(switch) => {
                     let placed = switch.is_placed(&*fs)?;
-                    Ok(Some((switch, placed)))
+                    Ok::<_, anyhow::Error>(Some((switch, placed)))
                 }
                 None => Ok(None),
             })

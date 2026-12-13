@@ -7,6 +7,7 @@
 
 mod links;
 pub mod moved;
+mod replace;
 mod script;
 
 use std::collections::HashMap;
@@ -16,7 +17,10 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 use relative_path::{RelativePath, RelativePathBuf};
 
+pub use self::replace::write;
+
 use self::links::Links;
+use self::replace::replace;
 use self::script::{Finder, Finds, PROGRAM};
 use crate::assets;
 use crate::db::{Checksum, Placed};
@@ -247,7 +251,7 @@ impl<'a> Icons<'a> {
             let image = match Image::read(self.fs, &found.path.to_path(dir)) {
                 Ok(image) => image,
                 Err(e) => {
-                    tracing::debug!("{e:#}");
+                    tracing::debug!("{:#}", anyhow::Error::from(e));
                     return None;
                 }
             };
@@ -571,14 +575,9 @@ pub fn place(fs: &dyn Filesystem, ready: &Ready) -> Result<()> {
     replace(fs, &ready.path, theme, |temporary| match &ready.content {
         Content::Symlink(target) => fs.symlink(target, temporary),
         Content::File { data, executable } => fs.write_new(temporary, data, *executable),
-    })
-}
+    })?;
 
-/// Write a file, replacing whatever is there in one go.
-pub fn write(fs: &dyn Filesystem, path: &Path, data: &[u8]) -> Result<()> {
-    replace(fs, path, None, |temporary| {
-        fs.write_new(temporary, data, false)
-    })
+    Ok(())
 }
 
 /// The directory of the theme that an icon is in, as
@@ -600,38 +599,6 @@ pub fn any_size(kind: LinkKind, path: &Path) -> Option<PathBuf> {
 
     let theme = theme_of(path).filter(|_| is_sized)?;
     Some(theme.join("*").join(apps).join(name))
-}
-
-/// Create something by another name in `dir`, which is the directory that it is
-/// in by default, and then give it its own.
-fn replace(
-    fs: &dyn Filesystem,
-    path: &Path,
-    dir: Option<&Path>,
-    create: impl FnOnce(&Path) -> io::Result<()>,
-) -> Result<()> {
-    let context = || format!("creating {}", path.display());
-
-    let parent = path
-        .parent()
-        .ok_or_else(|| anyhow!("{} has no parent", path.display()))?;
-
-    fs.create_dir_all(parent)
-        .with_context(|| format!("creating {}", parent.display()))?;
-
-    let temporary = dir
-        .unwrap_or(parent)
-        .join(format!(".stuva-{}", std::process::id()));
-
-    optional(fs.remove_file(&temporary)).with_context(context)?;
-
-    let result = create(&temporary).and_then(|()| fs.rename(&temporary, path));
-
-    if result.is_err() {
-        _ = fs.remove_file(&temporary);
-    }
-
-    result.with_context(context)
 }
 
 /// Remove something that was exposed, unless it has been replaced since.

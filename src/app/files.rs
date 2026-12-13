@@ -310,7 +310,7 @@ impl App {
 
         let decided = run_blocking(move || {
             let theme = ui.theme();
-            Ok(ui.prompt(|ask| asking::ask(rows, theme, ask))?)
+            Ok::<_, anyhow::Error>(ui.prompt(|ask| asking::ask(rows, theme, ask))?)
         })
         .await?;
 
@@ -358,8 +358,10 @@ impl App {
                     self.ui.error(&e);
                     let ui = self.ui.clone();
 
-                    let again =
-                        run_blocking(move || Ok(ui.confirm("Go back to editing it?")?)).await?;
+                    let again = run_blocking(move || {
+                        Ok::<_, anyhow::Error>(ui.confirm("Go back to editing it?")?)
+                    })
+                    .await?;
 
                     if again != Some(true) {
                         bail!(

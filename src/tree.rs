@@ -4,13 +4,14 @@ use core::ops::Bound;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use because::Context;
 use relative_path::{RelativePath, RelativePathBuf};
 
 use crate::archive::{EntryKind, Selection};
 use crate::db::FileRow;
+use crate::error::{Error, Message, Result};
 use crate::expose::desktop_runs;
 use crate::format::{Format, head_size, is_graphical};
 use crate::fs::{Filesystem, Kind};
@@ -119,11 +120,15 @@ impl Tree {
                     let file_name = path.file_name().unwrap_or_default();
                     head.clear();
 
+                    let context = || Message::Reading {
+                        path: PathBuf::from(&name),
+                    };
+
                     entry
                         .reader()
                         .take(head_size(file_name))
                         .read_to_end(&mut head)
-                        .with_context(|| format!("reading {name}"))?;
+                        .with_context(context)?;
 
                     graphical = is_graphical(&head);
                     runs = desktop_runs(file_name, &head);
@@ -134,7 +139,7 @@ impl Tree {
                             .reader()
                             .take(MAX_SCRIPT)
                             .read_to_end(&mut head)
-                            .with_context(|| format!("reading {name}"))?;
+                            .with_context(context)?;
 
                         mentions = absolute_paths(&String::from_utf8_lossy(&head));
                     }
@@ -188,7 +193,7 @@ impl Tree {
 
             // Later entries replace earlier ones, as when extracting.
             tree.nodes.insert(path, node);
-            Ok::<_, anyhow::Error>(())
+            Ok::<_, Error>(())
         })?;
 
         tree.reject_invalid();

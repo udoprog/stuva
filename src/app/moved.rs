@@ -96,7 +96,7 @@ impl App {
 
         let entries = {
             let exposed = exposed.clone();
-            run_blocking(move || Ok(exposed.has_wrong_entries())).await?
+            run_blocking(move || Ok::<_, anyhow::Error>(exposed.has_wrong_entries())).await?
         };
 
         // What is missing from the package is told about on its own.

@@ -822,7 +822,7 @@ impl Db {
             let from = options.open(&from)?;
             let mut copy = from.prepare("VACUUM INTO ?")?;
             copy.execute((path,))?;
-            Ok(held)
+            Ok::<_, anyhow::Error>(held)
         })
         .await
         .context("copying the database")?;

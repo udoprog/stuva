@@ -2750,6 +2750,7 @@ dependencies = [
  "tracing-log",
  "tracing-subscriber",
  "unicode-width",
+ "url",
  "xxhash-rust",
  "zip",
 ]

@@ -7,13 +7,14 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use because::Context;
 use reqwest::Url;
 
 use super::{ArchiveRow, Changes, Placed};
 use crate::current::Seen;
 use crate::dirs::Dirs;
 use crate::entry::Choices;
+use crate::error::{Message, Result, fail};
 use crate::strategy::Area;
 use crate::uri::Uri;
 use crate::wine::Runner;
@@ -43,14 +44,14 @@ impl Paths {
         }
 
         let Some(dirs) = &self.0 else {
-            bail!("there are no directories for {uri} to be in");
+            fail!(Message::NoDirectories { uri });
         };
 
         let path = dirs.resolve(&uri)?;
 
         path.to_str()
             .map(str::to_owned)
-            .with_context(|| format!("{} is not valid unicode", path.display()))
+            .with_context(|| Message::NotUnicode { path: path.clone() })
     }
 
     /// Everything that a path can be stored as.

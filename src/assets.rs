@@ -7,10 +7,11 @@
 use std::fmt;
 use std::path::PathBuf;
 
-use anyhow::{Context, Result};
+use because::Context;
 
 use crate::db::AssetId;
 use crate::dirs::Dirs;
+use crate::error::{Message, Result};
 use crate::expose::write;
 use crate::fs::{Filesystem, Kind as FileKind, optional};
 use crate::icon::{Icon, Image};
@@ -187,7 +188,7 @@ pub fn clean(
     let mut removed = Vec::new();
 
     let Some(entries) =
-        optional(fs.read_dir(&dir)).with_context(|| format!("reading {}", dir.display()))?
+        optional(fs.read_dir(&dir)).with_context(|| Message::Reading { path: dir.clone() })?
     else {
         return Ok(removed);
     };
@@ -206,7 +207,9 @@ pub fn clean(
 
         if entry.kind == FileKind::File && icon.is_some_and(|icon| !is_used(&icon)) {
             fs.remove_file(&entry.path)
-                .with_context(|| format!("removing {}", entry.path.display()))?;
+                .with_context(|| Message::Removing {
+                    path: entry.path.clone(),
+                })?;
             removed.push(entry.path);
         }
     }

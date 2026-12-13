@@ -144,7 +144,7 @@ impl App {
                 }
             }
 
-            error.map_or(Ok(()), Err)
+            error.map_or(Ok(()), |e| Err(e.into()))
         })
         .await
     }

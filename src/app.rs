@@ -414,7 +414,7 @@ impl App {
             run_blocking(move || {
                 fs.create_dir_all(&packages)
                     .with_context(|| format!("creating {}", packages.display()))?;
-                Ok(Host::current(&*fs))
+                Ok::<_, anyhow::Error>(Host::current(&*fs))
             })
             .await?
         };
@@ -489,7 +489,7 @@ impl App {
 
             // Anything there is from a stuva which did not get to finish.
             recover(&*fs, &staging)?;
-            Ok(lock)
+            Ok::<_, anyhow::Error>(lock)
         })
         .await?;
 
@@ -943,7 +943,7 @@ impl App {
                         run_blocking(move || {
                             fs.rename(&dir, &staging)?;
                             fs.rename(&aside, &dir)?;
-                            Ok(())
+                            Ok::<_, anyhow::Error>(())
                         })
                         .await?;
 
@@ -1318,7 +1318,9 @@ impl App {
         let what_owned = what.to_owned();
         let host = self.host.to_string();
 
-        match run_blocking(move || Ok(ui.confirm_windows(&what_owned, &host)?)).await? {
+        match run_blocking(move || Ok::<_, anyhow::Error>(ui.confirm_windows(&what_owned, &host)?))
+            .await?
+        {
             Some(true) => Ok(Some(Platform::WINDOWS)),
             Some(false) => bail!("{what} is only for Windows, which was declined"),
             None => Ok(None),
@@ -1340,8 +1342,10 @@ impl App {
                 task.phase("Waiting");
                 let ui = self.ui.clone();
                 let warn = warning.clone();
-                let Some(entered) =
-                    run_blocking(move || Ok(ui.prompt_line(Some(&warn), "Package name")?)).await?
+                let Some(entered) = run_blocking(move || {
+                    Ok::<_, anyhow::Error>(ui.prompt_line(Some(&warn), "Package name")?)
+                })
+                .await?
                 else {
                     break;
                 };
@@ -1376,8 +1380,10 @@ impl App {
                 task.phase("Waiting");
                 let ui = self.ui.clone();
                 let warn = warning.clone();
-                let Some(entered) =
-                    run_blocking(move || Ok(ui.prompt_line(Some(&warn), "Version")?)).await?
+                let Some(entered) = run_blocking(move || {
+                    Ok::<_, anyhow::Error>(ui.prompt_line(Some(&warn), "Version")?)
+                })
+                .await?
                 else {
                     break;
                 };
@@ -1431,9 +1437,10 @@ impl App {
         let ui = self.ui.clone();
 
         task.phase("Waiting");
-        let picked =
-            run_blocking(move || Ok(ui.pick_asset(&title, &tag, &items, initial.as_deref())?))
-                .await?;
+        let picked = run_blocking(move || {
+            Ok::<_, anyhow::Error>(ui.pick_asset(&title, &tag, &items, initial.as_deref())?)
+        })
+        .await?;
 
         let Some(picked) = picked else {
             return Ok(None);
@@ -1452,13 +1459,15 @@ impl App {
     pub async fn login(&self, env: &Env, with_token: bool) -> Result<()> {
         let token = if with_token {
             let ui = self.ui.clone();
-            let raw = run_blocking(move || Ok(ui.read_token_stdin()?)).await?;
+            let raw = run_blocking(move || Ok::<_, anyhow::Error>(ui.read_token_stdin()?)).await?;
             raw.unwrap_or_default()
         } else {
             self.ui.write_login_guide(github::TOKEN_URL);
 
             let ui = self.ui.clone();
-            let entered = run_blocking(move || Ok(ui.prompt_secret("GitHub token: ")?)).await?;
+            let entered =
+                run_blocking(move || Ok::<_, anyhow::Error>(ui.prompt_secret("GitHub token: ")?))
+                    .await?;
 
             let Some(entered) = entered else {
                 fail!(Message::NoToken);
@@ -1715,8 +1724,10 @@ impl App {
         let ui = self.ui.clone();
 
         task.phase("Waiting");
-        let picked =
-            run_blocking(move || Ok(ui.pick_release(&title, &items, initial.as_deref())?)).await?;
+        let picked = run_blocking(move || {
+            Ok::<_, anyhow::Error>(ui.pick_release(&title, &items, initial.as_deref())?)
+        })
+        .await?;
 
         let Some(picked) = picked else {
             return Ok(None);
@@ -2046,7 +2057,7 @@ impl App {
                 _ => None,
             };
 
-            Ok((archive, bundle))
+            Ok::<_, anyhow::Error>((archive, bundle))
         })
         .await?;
 
@@ -2600,7 +2611,7 @@ impl App {
 
             let result = run_blocking(move || {
                 undo(&*fs, carried);
-                Ok(())
+                Ok::<_, anyhow::Error>(())
             });
 
             if let Err(e) = result.await {
@@ -2641,7 +2652,7 @@ impl App {
         let carried = carried.moved_to(self.dirs.install(name, version));
         let fs = self.fs.clone();
 
-        match run_blocking(move || Ok(carried.finish(&*fs))).await {
+        match run_blocking(move || Ok::<_, anyhow::Error>(carried.finish(&*fs))).await {
             Ok(errors) => {
                 for e in errors {
                     tracing::warn!("{name}: {e:#}");
@@ -2794,7 +2805,7 @@ impl App {
 
             let is_same = run_blocking(move || {
                 files.retain(|file| !expose::is_same_link(&*fs, &dirs, file));
-                Ok(files.is_empty())
+                Ok::<_, anyhow::Error>(files.is_empty())
             })
             .await?;
 
@@ -2861,7 +2872,7 @@ impl App {
 
             let fs = self.fs.clone();
 
-            for e in run_blocking(move || Ok(carried.finish(&*fs))).await? {
+            for e in run_blocking(move || Ok::<_, anyhow::Error>(carried.finish(&*fs))).await? {
                 tracing::warn!("{name}: {e:#}");
             }
         }
@@ -3256,7 +3267,8 @@ impl App {
             let assets = self.db.assets().await?;
             let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
             let package = package.map(str::to_owned);
-            run_blocking(move || stored::clean(&*fs, &dirs, package.as_deref(), &assets)).await
+            let clean = move || stored::clean(&*fs, &dirs, package.as_deref(), &assets);
+            Ok::<_, anyhow::Error>(run_blocking(clean).await?)
         };
 
         result.await.unwrap_or_else(|e| {
@@ -3279,7 +3291,10 @@ impl App {
 
         let there = {
             let (fs, dir) = (self.fs.clone(), dir.clone());
-            run_blocking(move || Ok(fs.metadata(&dir).is_ok_and(|m| m.kind == Kind::Dir))).await?
+            run_blocking(move || {
+                Ok::<_, anyhow::Error>(fs.metadata(&dir).is_ok_and(|m| m.kind == Kind::Dir))
+            })
+            .await?
         };
 
         if !there {
@@ -3666,9 +3681,10 @@ impl App {
                     let question = format!("Select an entrypoint in {what}:");
                     let items = candidates.clone();
 
-                    let Some(chosen) = run_blocking(move || Ok(ui.choose(&question, &items)?))
-                        .await?
-                        .and_then(|i| candidates.get(i))
+                    let Some(chosen) =
+                        run_blocking(move || Ok::<_, anyhow::Error>(ui.choose(&question, &items)?))
+                            .await?
+                            .and_then(|i| candidates.get(i))
                     else {
                         bail!("entrypoint selection cancelled");
                     };
@@ -4450,7 +4466,7 @@ impl App {
                 .filter(|difference| difference.is_precious() && !is_copy(difference))
                 .collect::<Vec<_>>();
 
-            Ok(precious)
+            Ok::<_, anyhow::Error>(precious)
         })
         .await?;
 
@@ -4513,9 +4529,9 @@ impl App {
         fail!(Message::HasChanged {
             name: name.clone(),
             version: version.clone(),
-            changes: list,
-            undecided,
-            other: moved
+            changes: list.into(),
+            undecided: undecided.map(String::into_boxed_str),
+            other: moved.map(String::into_boxed_str)
         });
     }
 
@@ -4709,7 +4725,7 @@ impl App {
 
                     let stale = stale.into_iter().map(|path| ("stale", path));
                     changed.extend(stale);
-                    Ok(changed)
+                    Ok::<_, anyhow::Error>(changed)
                 })
                 .await?;
 

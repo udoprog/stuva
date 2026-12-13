@@ -599,12 +599,12 @@ fn pick_scored<'a>(
     match candidates.as_slice() {
         [] => fail!(Message::NoFile {
             tag: release.tag_name.clone(),
-            host: *host,
+            host: Box::new(*host),
             filter: pick
                 .filter
                 .map(|filter| format!(" with {filter:?} in its name"))
                 .unwrap_or_default(),
-            files: list(release.assets.iter().map(|asset| asset.name.as_str())),
+            files: list(release.assets.iter().map(|asset| asset.name.as_str())).into(),
             left_out: left_out.map(|(_, asset)| asset.name.clone()),
             for_windows: only_for_windows(release, host, pick),
         }),

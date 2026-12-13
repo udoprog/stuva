@@ -11,10 +11,10 @@ use std::io::ErrorKind;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use because::Context;
 
 use crate::dirs::Dirs;
-use crate::error::{Message, fail};
+use crate::error::{Message, Result, fail};
 use crate::fs::{self, Filesystem, optional};
 use crate::hex;
 use crate::identify;
@@ -393,12 +393,14 @@ impl Wines {
             check(fs, env, Path::new(text))?
         } else {
             let wine = self.get(text)?;
-            check(fs, env, &wine.path).with_context(|| format!("{} can't be used", wine.name))?
+            check(fs, env, &wine.path).with_context(|| Message::UnusableWine {
+                name: wine.name.clone(),
+            })?
         };
 
         match path.to_str() {
             Some(path) => Ok(Runner::Path(path.to_owned())),
-            None => bail!("{} is not valid unicode", path.display()),
+            None => fail!(Message::NotUnicode { path }),
         }
     }
 
@@ -483,10 +485,10 @@ impl Wines {
 /// programs for Windows with. Returns its full path.
 pub fn check(fs: &dyn Filesystem, env: &Env, path: &Path) -> Result<PathBuf> {
     let path = absolute(env, path);
-    let context = || format!("looking for {}", path.display());
+    let context = || Message::LookingFor { path: path.clone() };
 
     let Some(resolved) = optional(fs.canonicalize(&path)).with_context(context)? else {
-        bail!("there is nothing at {}", path.display());
+        fail!(Message::NothingThere { path });
     };
 
     let metadata = fs.metadata(&resolved).with_context(context)?;
@@ -494,7 +496,7 @@ pub fn check(fs: &dyn Filesystem, env: &Env, path: &Path) -> Result<PathBuf> {
     match metadata.kind {
         fs::Kind::Dir => fail!(Message::WineDirectory { path }),
         fs::Kind::File if metadata.executable => Ok(path),
-        _ => bail!("{} is not something that can be run", path.display()),
+        _ => fail!(Message::NotExecutable { path }),
     }
 }
 
@@ -507,7 +509,7 @@ pub fn check_prefix(fs: &dyn Filesystem, env: &Env, dirs: &Dirs, path: &Path) ->
     let mut path = absolute(env, path);
 
     if !path.is_absolute() {
-        bail!("{} is not an absolute path", path.display());
+        fail!(Message::NotAbsolute { path });
     }
 
     let resolved = resolve(fs, &path);
@@ -523,14 +525,14 @@ pub fn check_prefix(fs: &dyn Filesystem, env: &Env, dirs: &Dirs, path: &Path) ->
 
     match optional(fs.metadata(&resolved)) {
         Ok(Some(metadata)) if metadata.kind != fs::Kind::Dir => {
-            bail!("{} is not a directory", path.display())
+            fail!(Message::NotDirectory { path })
         }
         Ok(..) => Ok(path),
         // Something that leads up to it is a file.
         Err(e) if e.kind() == ErrorKind::NotADirectory => {
-            bail!("{} can't be a directory", path.display())
+            fail!(Message::BadDirectory { path })
         }
-        Err(e) => Err(e).with_context(|| format!("looking for {}", path.display())),
+        Err(e) => Err(e).with_context(|| Message::LookingFor { path }),
     }
 }
 
@@ -592,9 +594,9 @@ fn parse_name(text: &str) -> Result<String> {
             fail!(Message::ReservedWineName { name })
         }
         Some(name) => Ok(name),
-        None => bail!(
-            "{text} can't be used as a name, which is made up of letters, digits and any of .-_+"
-        ),
+        None => fail!(Message::BadWineName {
+            text: text.to_owned()
+        }),
     }
 }
 

@@ -96,7 +96,7 @@ impl App {
             let files = Files::Archive(selection, &cached.path);
             let classes = Classes::new(&*fs, &files, &subject)?;
             inspection.classes = Some(classes);
-            Ok(inspection.result(&dirs, theme))
+            Ok::<_, anyhow::Error>(inspection.result(&dirs, theme))
         })
         .await?;
 

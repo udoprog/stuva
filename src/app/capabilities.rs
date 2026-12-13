@@ -332,9 +332,11 @@ impl App {
                 Recommend::Ask => {
                     let (ui, name) = (self.ui.clone(), name.clone());
 
-                    run_blocking(
-                        move || Ok(ui.confirm_capabilities(&name, &recommended.explain())?),
-                    )
+                    run_blocking(move || {
+                        Ok::<_, anyhow::Error>(
+                            ui.confirm_capabilities(&name, &recommended.explain())?,
+                        )
+                    })
                     .await?
                 }
                 Recommend::Tell | Recommend::Ignore => None,
@@ -433,7 +435,7 @@ impl App {
                 }
             }
 
-            Ok(out)
+            Ok::<_, anyhow::Error>(out)
         })
         .await?;
 
@@ -471,7 +473,8 @@ impl App {
 
         let sudo = {
             let (fs, env) = (self.fs.clone(), env.clone());
-            run_blocking(move || Ok(in_path(&*fs, &env, OsStr::new("sudo")))).await?
+            run_blocking(move || Ok::<_, anyhow::Error>(in_path(&*fs, &env, OsStr::new("sudo"))))
+                .await?
         };
 
         let agreed = match &sudo {
@@ -480,7 +483,9 @@ impl App {
             None => false,
             Some(..) => {
                 let (ui, names, command) = (self.ui.clone(), names.clone(), command.clone());
-                run_blocking(move || Ok(ui.confirm_sudo(&names, &command)?)).await? == Some(true)
+                run_blocking(move || Ok::<_, anyhow::Error>(ui.confirm_sudo(&names, &command)?))
+                    .await?
+                    == Some(true)
             }
         };
 
@@ -508,7 +513,7 @@ impl App {
                 })
                 .collect::<Vec<_>>();
 
-            Ok((ran, given))
+            Ok::<_, anyhow::Error>((ran, given))
         })
         .await?;
 

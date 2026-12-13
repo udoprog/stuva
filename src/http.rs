@@ -2,8 +2,10 @@
 
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use because::Context;
 use reqwest::Client;
+
+use crate::error::{Message, Result};
 
 /// Construct a client for downloading things. `proxy` is whether to use any
 /// that the system is set up to use.
@@ -18,5 +20,5 @@ pub fn client(proxy: bool) -> Result<Client> {
         builder = builder.no_proxy();
     }
 
-    builder.build().context("setting up the HTTP client")
+    builder.build().context(Message::HttpClient)
 }

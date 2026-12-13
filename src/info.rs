@@ -472,7 +472,9 @@ async fn wine(
 
         if let Some(path) = path {
             let (fs, there) = (app.fs.clone(), path.clone());
-            let there = run_blocking(move || Ok(fs.canonicalize(&there).is_ok())).await?;
+            let there =
+                run_blocking(move || Ok::<_, anyhow::Error>(fs.canonicalize(&there).is_ok()))
+                    .await?;
             let chosen = if chosen.is_some() { ", as chosen" } else { "" };
             let state = if there { "" } else { " (not used yet)" };
             let value = format!("{}{chosen}{state}", path.display());
@@ -608,7 +610,7 @@ pub async fn describe_entry(
     let [title, description, icon] = match menu {
         Some(placed) => {
             let (fs, path) = (app.fs.clone(), PathBuf::from(&placed.path));
-            let text = run_blocking(move || Ok(fs.read(&path)?)).await;
+            let text = run_blocking(move || Ok::<_, anyhow::Error>(fs.read(&path)?)).await;
             text.map(|text| shown_in_menu(&String::from_utf8_lossy(&text)))
                 .unwrap_or_default()
         }

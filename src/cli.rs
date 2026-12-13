@@ -1780,7 +1780,7 @@ fn resolve(dirs: &Dirs, text: &str) -> Result<PathBuf> {
     let uri = Uri::new(text);
 
     if !uri.is_absolute() {
-        return dirs.resolve(&uri);
+        return Ok(dirs.resolve(&uri)?);
     }
 
     let uri = dirs.uri(Path::new(text))?;

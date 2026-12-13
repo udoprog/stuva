@@ -8,10 +8,11 @@
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use because::Context;
 
 use crate::current::CURRENT;
 use crate::dirs::Dirs;
+use crate::error::{Message, Result, fail};
 use crate::strategy::Area;
 
 const SCHEME: &str = "stuva://";
@@ -117,10 +118,10 @@ impl Dirs {
         }
 
         let Some(rest) = uri.0.strip_prefix(SCHEME) else {
-            bail!(
-                "expected {SCHEME}<what>/<path> where <what> is one of {}, but got {uri}",
-                supported()
-            );
+            fail!(Message::NotUri {
+                uri: uri.clone(),
+                supported: supported(),
+            });
         };
 
         let (what, path) = match rest.split_once('/') {
@@ -129,10 +130,11 @@ impl Dirs {
         };
 
         let Some(what) = What::ALL.into_iter().find(|w| w.as_str() == what) else {
-            bail!(
-                "there is no `{what}` for {uri} to be in, what is supported is {}",
-                supported()
-            );
+            fail!(Message::UnknownInUri {
+                what: what.to_owned(),
+                uri: uri.clone(),
+                supported: supported(),
+            });
         };
 
         let parts = path
@@ -140,17 +142,18 @@ impl Dirs {
             .unwrap_or_default();
 
         if parts.iter().any(|part| matches!(*part, "" | "." | "..")) {
-            bail!(
-                "{uri} has a component that is empty, `.` or `..`, what is supported is {}/<path> with none of those",
-                what.uri(what.names())
-            );
+            fail!(Message::BadComponentInUri {
+                uri: uri.clone(),
+                supported: what.uri(what.names()),
+            });
         }
 
         let (mut out, path) = match (what, parts.as_slice()) {
             (What::Home, path) => {
-                let home = self.home.clone().with_context(|| {
-                    format!("could not determine your home directory for {uri}, is HOME set?")
-                })?;
+                let home = self
+                    .home
+                    .clone()
+                    .with_context(|| Message::NoHomeFor { uri: uri.clone() })?;
 
                 (home, path)
             }
@@ -168,10 +171,10 @@ impl Dirs {
             }
             (What::Prefix, [name, path @ ..]) => (self.prefix(name).dir, path),
             (What::Asset, [name, path @ ..]) => (self.assets.join(name), path),
-            (What::Package | What::Prefix | What::Asset, _) => bail!(
-                "{uri} is incomplete, what is supported is {}/<path>",
-                what.uri(what.names())
-            ),
+            (What::Package | What::Prefix | What::Asset, _) => fail!(Message::IncompleteUri {
+                uri: uri.clone(),
+                supported: what.uri(what.names()),
+            }),
         };
 
         out.extend(path);
@@ -182,7 +185,9 @@ impl Dirs {
     /// [`Self::resolve`] gives the same path back.
     pub fn uri(&self, path: &Path) -> Result<Uri> {
         if !path.is_absolute() {
-            bail!("expected an absolute path, but got {}", path.display());
+            fail!(Message::ExpectedAbsolute {
+                path: path.to_owned(),
+            });
         }
 
         // The last ones go first if it is as deep in several of them, so that
@@ -197,9 +202,9 @@ impl Dirs {
             return Ok(uri);
         }
 
-        let text = path
-            .to_str()
-            .with_context(|| format!("{} is not valid UTF-8", path.display()))?;
+        let text = path.to_str().with_context(|| Message::NotUtf8 {
+            path: path.to_owned(),
+        })?;
 
         Ok(Uri::new(text))
     }

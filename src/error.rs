@@ -3,13 +3,20 @@
 //! A [`Message`] says what did, and only that. What can be done about it is up to
 //! [`Message::hints`], which is shown separately from it.
 
+use std::io;
 use std::path::PathBuf;
 
 use relative_path::RelativePathBuf;
+use tokio::task::JoinError;
 
+use crate::archive;
 use crate::expose::argument;
 use crate::hint::hint;
 use crate::platform::Host;
+use crate::uri::Uri;
+
+/// What most things return.
+pub(crate) type Result<T, E = Error> = core::result::Result<T, E>;
 
 /// Something that went wrong, and what it was caused by.
 #[derive(because::Error)]
@@ -22,6 +29,24 @@ impl Error {
     /// What can be done about it.
     pub(crate) fn hints(&self) -> Vec<String> {
         self.message.hints()
+    }
+}
+
+impl From<JoinError> for Error {
+    fn from(error: JoinError) -> Self {
+        Self {
+            message: Message::Blocking,
+            source: Some(Box::new(Source::from(error))),
+        }
+    }
+}
+
+impl From<archive::Error> for Error {
+    fn from(error: archive::Error) -> Self {
+        Self {
+            message: Message::ReadingArchive,
+            source: Some(Box::new(Source::from(error))),
+        }
     }
 }
 
@@ -54,11 +79,122 @@ pub(crate) use fail;
 #[derive(Debug, because::Source)]
 enum Source {
     Error(Error),
+    Io(io::Error),
+    Join(JoinError),
+    Archive(archive::Error),
+    Url(url::ParseError),
+    Http(reqwest::Error),
+    Toml(toml::de::Error),
+    Png(png::DecodingError),
+    Xml(roxmltree::Error),
 }
 
 /// Everything an [`Error`] can say.
+///
+/// This decides how large every [`Result`] is, so what has many fields keeps
+/// some of them in a box.
 #[derive(because::Message)]
 pub(crate) enum Message {
+    #[message("reading {path}")]
+    Reading { path: PathBuf },
+    #[message("creating {path}")]
+    Creating { path: PathBuf },
+    #[message("removing {path}")]
+    Removing { path: PathBuf },
+    #[message("looking for {path}")]
+    LookingFor { path: PathBuf },
+    #[message("reading the archive")]
+    ReadingArchive,
+    #[message("working in the background")]
+    Blocking,
+    #[message("setting up the HTTP client")]
+    HttpClient,
+    #[message("{path} has no parent")]
+    NoParent { path: PathBuf },
+    #[message("{path} is not valid unicode")]
+    NotUnicode { path: PathBuf },
+    #[message("{path} is not valid UTF-8")]
+    NotUtf8 { path: PathBuf },
+    #[message("there is nothing at {path}")]
+    NothingThere { path: PathBuf },
+    #[message("{path} is not an absolute path")]
+    NotAbsolute { path: PathBuf },
+    #[message("expected an absolute path, but got {path}")]
+    ExpectedAbsolute { path: PathBuf },
+    #[message("{path} is not a directory")]
+    NotDirectory { path: PathBuf },
+    #[message("{path} can't be a directory")]
+    BadDirectory { path: PathBuf },
+    #[message("{path} is not something that can be run")]
+    NotExecutable { path: PathBuf },
+    #[message("could not determine your home directory, is HOME set?")]
+    NoHome,
+    #[message("could not determine your home directory for {uri}, is HOME set?")]
+    NoHomeFor { uri: Uri },
+    #[message("bin_dir has to be an absolute path or start with ~/, but is {dir}")]
+    RelativeBinDir { dir: PathBuf },
+    #[message("expected stuva://<what>/<path> where <what> is one of {supported}, but got {uri}")]
+    NotUri { uri: Uri, supported: String },
+    #[message("there is no `{what}` for {uri} to be in, what is supported is {supported}")]
+    UnknownInUri {
+        what: String,
+        uri: Uri,
+        supported: String,
+    },
+    #[message(
+        "{uri} has a component that is empty, `.` or `..`, what is supported is {supported}/<path> with none of those"
+    )]
+    BadComponentInUri { uri: Uri, supported: Uri },
+    #[message("{uri} is incomplete, what is supported is {supported}/<path>")]
+    IncompleteUri { uri: Uri, supported: Uri },
+    #[message("there are no directories for {uri} to be in")]
+    NoDirectories { uri: Uri },
+    #[message("{text} is not a valid URL")]
+    BadUrl { text: String },
+    #[message("{text} is not the path of a file")]
+    NotFileUrl { text: String },
+    #[message("there is no archive at {text}")]
+    NoArchive { text: String },
+    #[message(
+        "expected a URL, the path of an archive or a GitHub repository like owner/repo, but got {text}"
+    )]
+    BadSource { text: String },
+    #[message("{url} is not the URL of a repository")]
+    NotRepository { url: String },
+    #[message("reading the icon {path}")]
+    ReadingIcon { path: PathBuf },
+    #[message("{path} can't be used as an icon")]
+    BadIcon { path: PathBuf },
+    #[message("there is nowhere to look")]
+    NowhereToLook,
+    #[message("it is not a program for Windows, so there is no icon {name} in it")]
+    IconOfOther { name: String },
+    #[message("there are no icons in it")]
+    NoIcons,
+    #[message("{what}, the ones that it has are {names}")]
+    NoSuchIcon { what: String, names: String },
+    #[message("it can't be resized")]
+    NotResized,
+    #[message("it is larger than {max}")]
+    LargerThan { max: String },
+    #[message("it is {width}x{height}, and the largest that works is {max}x{max}")]
+    WiderThan { width: u32, height: u32, max: u32 },
+    #[message("there is no image in it which can be used")]
+    NoImage,
+    #[message("it is not a PNG, SVG or .ico file")]
+    NotImage,
+    #[message("it is a PNG which is damaged")]
+    DamagedPng,
+    #[message("it is not a valid SVG")]
+    InvalidSvg,
+    #[message("it is XML, but not an SVG")]
+    NotSvg,
+    #[message("{name} can't be used")]
+    UnusableWine { name: String },
+    #[message(
+        "{text} can't be used as a name, which is made up of letters, digits and any of .-_+"
+    )]
+    BadWineName { text: String },
     #[message("there already is a {name} from {other}, but this one is from {this}")]
     OtherSource {
         name: String,
@@ -132,9 +268,9 @@ pub(crate) enum Message {
     HasChanged {
         name: String,
         version: String,
-        changes: String,
-        undecided: Option<String>,
-        other: Option<String>,
+        changes: Box<str>,
+        undecided: Option<Box<str>>,
+        other: Option<Box<str>>,
     },
     #[message("{name} can't be the name of a program")]
     BadProgramName { name: String, option: &'static str },
@@ -230,9 +366,9 @@ pub(crate) enum Message {
     #[message("none of the files in {tag} are a .tar, .tar.gz, .zip, .tar.xz, .tar.zst, .deb, .rpm, .msi, .msix or .msixbundle for {host}{filter}{files}{note}", note = .left_out.as_ref().map_or("", |_| "\nan archive is not updated to a package"))]
     NoFile {
         tag: String,
-        host: Host,
+        host: Box<Host>,
         filter: String,
-        files: String,
+        files: Box<str>,
         left_out: Option<String>,
         for_windows: bool,
     },
@@ -488,6 +624,37 @@ impl Message {
             Self::PrefixInside { .. } => hint(
                 "use one that is somewhere else, or --no-prefix for the one that belongs to the package",
             ),
+            // Most only tell what is wrong.
+            _ => Vec::new(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, Message, hints};
+
+    #[test]
+    fn hints_of_causes() {
+        let inner = || Error::from(Message::NoToken);
+        let expected = inner().hints();
+        assert_eq!(expected.len(), 1);
+
+        let unusable = || Message::UnusableWine {
+            name: String::from("a"),
+        };
+
+        let outer = because::Context::context(Err::<(), _>(inner()), unusable()).unwrap_err();
+        assert!(outer.hints().is_empty());
+        assert_eq!(hints(&outer.into()), expected);
+
+        // With something else around each of them.
+        let outer = because::Context::context(Err::<(), _>(inner()), unusable());
+        let outer = anyhow::Context::context(outer, "b").unwrap_err();
+        assert_eq!(
+            format!("{outer:#}"),
+            format!("b: a can't be used: {}", inner())
+        );
+        assert_eq!(hints(&outer), expected);
     }
 }

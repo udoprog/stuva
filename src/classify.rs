@@ -13,9 +13,9 @@ pub mod chosen;
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result};
+use because::Context as _;
 use relative_path::{RelativePath, RelativePathBuf};
 
 use clap::ValueEnum;
@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use self::chosen::{Applied, Candidate};
 use crate::archive::Selection;
 use crate::entry::Exposure;
+use crate::error::{Error, Message, Result};
 use crate::exe;
 use crate::expose::{has_icon, program_name};
 use crate::format::Format;
@@ -539,7 +540,7 @@ impl Files<'_> {
 
                     fs.open(&full)
                         .and_then(|file| file.take(limit(path)).read_to_end(&mut data))
-                        .with_context(|| format!("reading {}", full.display()))?;
+                        .with_context(|| Message::Reading { path: full })?;
 
                     found(path, data);
                 }
@@ -571,13 +572,15 @@ impl Files<'_> {
                         .reader()
                         .take(limit.unwrap_or_default())
                         .read_to_end(&mut data)
-                        .with_context(|| format!("reading {}", entry.name().0))?;
+                        .with_context(|| Message::Reading {
+                            path: PathBuf::from(entry.name().0),
+                        })?;
 
                     for path in paths {
                         found(path, data.clone());
                     }
 
-                    Ok::<_, anyhow::Error>(())
+                    Ok::<_, Error>(())
                 })?;
             }
         }
