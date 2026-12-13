@@ -15,6 +15,7 @@
 //! the install that is switched to, and only loses the old one once the switch
 //! has been recorded.
 
+pub mod asking;
 pub mod listing;
 
 use std::collections::{BTreeMap, HashMap, HashSet};

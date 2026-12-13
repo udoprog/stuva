@@ -102,6 +102,43 @@ changed, and you can go back to correct it.
 With `--extra` the list only has what is extra, and what has been decided about
 that.
 
+## Being asked about them
+
+`stuva files edit -i` asks about each of those that you have not decided on
+instead of opening an editor. Together with `--extra` it only asks about what is
+extra:
+
+```text
+> stuva files edit -i --extra game
+(1/3) game.ini: extra
+Keep or ignore game.ini? [k/i/s/q/?] k
+(2/3) logs/: extra
+  logs/today.log
+Keep or ignore logs/? [k/i/e/s/q/?] i
+(3/3) mods/: 2 extra
+  mods/hats.dat
+  mods/map.dat
+Keep or ignore mods/? [k/i/e/s/q/?] k
+✓ Keeping game.ini, mods; ignoring logs in game
+  game.ini: undecided -> kept
+  logs: undecided -> ignored
+  mods: undecided -> kept
+```
+
+| Answer | What happens |
+|-|-|
+| `k` | Keep it |
+| `i` | Ignore it |
+| `e` | Ask about each file in the directory |
+| `s` or Enter | Skip it, so that it stays undecided |
+| `q` | Stop, and do what you have chosen so far |
+| `?` | Show what the answers mean |
+
+Nothing is changed until you have answered all of them or stopped with `q`, so
+press Ctrl-C if you change your mind.
+
+## Deciding on everything that is extra
+
 To decide on everything that is extra at once, use the same option here:
 
 ```sh

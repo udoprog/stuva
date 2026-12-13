@@ -1181,3 +1181,48 @@ async fn edits_only_what_is_extra() {
         assert!(output.contains(expected), "{output}");
     }
 }
+
+#[tokio::test]
+async fn asks_about_what_is_undecided() {
+    let env = Env::new().await;
+    env.install_app().await;
+    let extra = &["files", "edit", "-i", "--extra", "app"];
+    let all = &["files", "edit", "-i", "app"];
+
+    let output = env.ok(extra).await;
+    let expected = "there is nothing extra in app that is undecided";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+
+    env.ok(&["files", "keep", "app", "saves"]).await;
+    env.save("1.0/app.ini", "mine");
+    env.save("1.0/saves/a", "a");
+    env.save("1.0/logs/a", "a");
+    env.save("1.0/logs/b", "b");
+    env.save("1.0/notes", "c");
+
+    env.fails(extra, "there is no terminal to ask about app in")
+        .await;
+
+    // It neither asks about what is decided nor what is not extra.
+    let output = env.answer(extra, "\ns\n").await;
+    assert!(output.ok, "{output:#?}");
+    let expected = "(1/2) logs/: 2 extra\n  logs/a\n  logs/b\nKeep or ignore logs/? [k/i/e/s/q/?] (2/2) notes: extra\nKeep or ignore notes? [k/i/s/q/?] · nothing was changed in app\n";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+
+    let dry = &["files", "edit", "-i", "app", "--dry-run"];
+    let output = env.answer(dry, "i\ni\ni\n").await;
+    let expected = "Dry run: Ignoring logs, notes, app.ini in app";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+
+    let output = env.answer(extra, "e\nk\ni\nq\n").await;
+    let expected = "✓ Keeping logs/a; ignoring logs/b in app\n";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+
+    let output = env.answer(all, "i\nk\n").await;
+    let expected = "✓ Keeping app.ini; ignoring notes in app\n";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+
+    let output = env.ok(all).await;
+    let expected = "there is nothing in app that is undecided";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+}

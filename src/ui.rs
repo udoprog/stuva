@@ -488,7 +488,7 @@ impl Ui {
     }
 
     /// Whether ANSI colors should be written to standard error.
-    fn uses_color(&self) -> bool {
+    pub(crate) fn uses_color(&self) -> bool {
         self.shared.interactive && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
     }
 
@@ -550,7 +550,7 @@ impl Ui {
 
     /// Leave the terminal to `f`, which is given what writes something to it
     /// and reads a line. That is `None` once there is nothing more to read.
-    fn prompt<T>(
+    pub(crate) fn prompt<T>(
         &self,
         f: impl FnOnce(&mut dyn FnMut(&str) -> io::Result<Option<String>>) -> io::Result<T>,
     ) -> io::Result<Option<T>> {

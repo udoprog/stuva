@@ -8,6 +8,7 @@ use super::editor::{discard, edit};
 use super::{App, SHOWN};
 use crate::blocking::run_blocking;
 use crate::db::{FileRow, Install};
+use crate::kept::asking;
 use crate::kept::listing::{self, Row};
 use crate::kept::{self, Decision, Difference, Matcher, Rules};
 use crate::system::Env;
@@ -270,6 +271,59 @@ impl App {
         );
     }
 
+    async fn found_if(&self, spec: &str, only_extra: bool) -> Result<Found> {
+        let found = self.found(spec).await?;
+        Ok(if only_extra {
+            found.only_extra()
+        } else {
+            found
+        })
+    }
+
+    /// Ask the user about each thing that is added or changed in a package which
+    /// nothing has been decided about, or only about what is extra. Returns what
+    /// was decided.
+    pub async fn ask_files(
+        &self,
+        spec: &str,
+        only_extra: bool,
+    ) -> Result<(String, Vec<(String, Option<Decision>)>)> {
+        let found = self.found_if(spec, only_extra).await?;
+        let mut rows = found.rows();
+        rows.retain(|row| row.decision.is_none());
+        let name = found.name;
+
+        if rows.is_empty() {
+            let what = if only_extra {
+                "nothing extra"
+            } else {
+                "nothing"
+            };
+            tracing::info!("there is {what} in {name} that is undecided");
+            return Ok((name, Vec::new()));
+        }
+
+        let ui = self.ui.clone();
+
+        let decided = run_blocking(move || {
+            let color = ui.uses_color();
+            Ok(ui.prompt(|ask| asking::ask(rows, color, ask))?)
+        })
+        .await?;
+
+        let Some(decided) = decided else {
+            bail!(
+                "there is no terminal to ask about {name} in, use `stuva files keep|ignore {name} <path>` instead"
+            );
+        };
+
+        if decided.is_empty() {
+            tracing::info!("nothing was changed in {name}");
+        }
+
+        Ok((name, decided))
+    }
+
     /// Have the user decide about what is added or changed in a package in their
     /// editor, or only about what is extra. Returns what is decided differently.
     pub async fn edit_files(
@@ -278,12 +332,7 @@ impl App {
         spec: &str,
         only_extra: bool,
     ) -> Result<(String, Vec<(String, Option<Decision>)>)> {
-        let mut found = self.found(spec).await?;
-
-        if only_extra {
-            found = found.only_extra();
-        }
-
+        let found = self.found_if(spec, only_extra).await?;
         let name = found.name.clone();
 
         if !self.ui.can_ask() {
@@ -338,6 +387,11 @@ impl App {
 
         let mut decided = decided.into_iter().collect::<Vec<_>>();
         decided.retain(|(path, decision)| current(path) != *decision);
+
+        if decided.is_empty() {
+            tracing::info!("nothing was changed in {name}");
+        }
+
         Ok((name, decided))
     }
 }
