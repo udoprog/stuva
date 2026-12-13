@@ -1837,7 +1837,7 @@ fn check_path(app: &App, system: &System) {
 /// Find what is installed, which is all of it if there is nothing to look for.
 async fn select(app: &App, specs: &[String]) -> Result<Vec<Install>> {
     if specs.is_empty() {
-        return app.db.installs().await;
+        return Ok(app.db.installs().await?);
     }
 
     let mut out = Vec::<Install>::new();

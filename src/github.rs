@@ -4,7 +4,7 @@ use core::cmp::Ordering;
 use std::io::{ErrorKind, Read};
 use std::path::Path;
 
-use anyhow::{Context, Result, bail};
+use because::Context;
 use flate2::read::GzDecoder;
 use glob::{MatchOptions, Pattern};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use crate::archive::Archive;
 use crate::db::Sha256;
-use crate::error::{Message, fail};
+use crate::error::{Message, Result, fail};
 use crate::fs::Filesystem;
 use crate::identify::{self, Parsed, Tag};
 use crate::platform::{Host, Libc, Platform};
@@ -71,7 +71,9 @@ pub fn load_token(fs: &dyn Filesystem, path: &Path) -> Option<String> {
 pub fn save_token(fs: &dyn Filesystem, path: &Path, token: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs.create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
+            .with_context(|| Message::Creating {
+                path: parent.to_owned(),
+            })?;
     }
 
     let tmp = path.with_extension("tmp");
@@ -86,12 +88,16 @@ pub fn save_token(fs: &dyn Filesystem, path: &Path, token: &str) -> Result<()> {
 
     if let Err(err) = write {
         _ = fs.remove_file(&tmp);
-        return Err(err).with_context(|| format!("writing {}", path.display()));
+        return Err(err).with_context(|| Message::Writing {
+            path: path.to_owned(),
+        });
     }
 
     if let Err(err) = fs.rename(&tmp, path) {
         _ = fs.remove_file(&tmp);
-        return Err(err).with_context(|| format!("saving {}", path.display()));
+        return Err(err).with_context(|| Message::Saving {
+            path: path.to_owned(),
+        });
     }
 
     Ok(())
@@ -102,7 +108,9 @@ pub fn remove_token(fs: &dyn Filesystem, path: &Path) -> Result<bool> {
     match fs.remove_file(path) {
         Ok(()) => Ok(true),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(err).with_context(|| format!("removing {}", path.display())),
+        Err(err) => Err(err).with_context(|| Message::Removing {
+            path: path.to_owned(),
+        }),
     }
 }
 
@@ -195,7 +203,7 @@ impl Github {
         let response: RateLimitResponse = self
             .get_with("rate_limit", auth, None)
             .await?
-            .context("GitHub did not return rate limit information")?;
+            .context(Message::NoRateLimit)?;
 
         Ok(RateLimit {
             limit: response.resources.core.limit,
@@ -207,7 +215,9 @@ impl Github {
     pub async fn latest(&self, repo: &str, task: &Task) -> Result<Release> {
         self.get(&format!("repos/{repo}/releases/latest"), task)
             .await?
-            .with_context(|| format!("{repo} does not exist or has no releases"))
+            .with_context(|| Message::NoReleases {
+                repo: repo.to_owned(),
+            })
     }
 
     /// The release of a tag.
@@ -215,14 +225,19 @@ impl Github {
         let encoded = utf8_percent_encode(tag, NON_ALPHANUMERIC);
         self.get(&format!("repos/{repo}/releases/tags/{encoded}"), task)
             .await?
-            .with_context(|| format!("{repo} has no release tagged {tag}"))
+            .with_context(|| Message::NoTag {
+                repo: repo.to_owned(),
+                tag: tag.to_owned(),
+            })
     }
 
     /// The most recent releases.
     pub async fn releases(&self, repo: &str, task: &Task) -> Result<Vec<Release>> {
         self.get(&format!("repos/{repo}/releases?per_page=100"), task)
             .await?
-            .with_context(|| format!("{repo} does not exist"))
+            .with_context(|| Message::NoRepository {
+                repo: repo.to_owned(),
+            })
     }
 
     /// Request something, with `None` being that it does not exist.
@@ -269,7 +284,7 @@ impl Github {
         let mut response = request
             .send()
             .await
-            .with_context(|| format!("requesting {url}"))?;
+            .with_context(|| Message::Requesting { url: url.clone() })?;
 
         let status = response.status();
 
@@ -293,14 +308,14 @@ impl Github {
             StatusCode::NOT_FOUND => return Ok(None),
             StatusCode::UNAUTHORIZED if auth.is_some() => match auth.and_then(|(_, s)| s) {
                 Some(TokenSource::Env(name)) => {
-                    bail!("GitHub rejected the token in {name}")
+                    fail!(Message::EnvTokenRejected { name })
                 }
                 Some(TokenSource::File) => {
                     fail!(Message::TokenRejected)
                 }
-                None => bail!("GitHub rejected the token (401 Unauthorized)"),
+                None => fail!(Message::NewTokenRejected),
             },
-            status if !status.is_success() => bail!("requesting {url}: {status}"),
+            status if !status.is_success() => fail!(Message::RequestStatus { url, status }),
             _ => {}
         }
 
@@ -318,7 +333,7 @@ impl Github {
         while let Some(chunk) = response
             .chunk()
             .await
-            .with_context(|| format!("requesting {url}"))?
+            .with_context(|| Message::Requesting { url: url.clone() })?
         {
             body.extend_from_slice(&chunk);
 
@@ -332,14 +347,14 @@ impl Github {
 
             GzDecoder::new(&*body)
                 .read_to_end(&mut text)
-                .with_context(|| format!("reading the response from {url}"))?;
+                .with_context(|| Message::ReadingResponse { url: url.clone() })?;
 
             body = text;
         }
 
         serde_json::from_slice(&body)
             .map(Some)
-            .with_context(|| format!("reading the response from {url}"))
+            .with_context(|| Message::ReadingResponse { url: url.clone() })
     }
 }
 
@@ -379,7 +394,9 @@ pub fn is_glob(text: &str) -> bool {
 
 /// Compile a glob pattern for matching release asset names.
 pub fn compile_pattern(text: &str) -> Result<Pattern> {
-    Pattern::new(text).with_context(|| format!("{text:?} is not a valid asset pattern"))
+    Pattern::new(text).with_context(|| Message::BadAssetPattern {
+        text: text.to_owned(),
+    })
 }
 
 /// Test whether an asset name matches a filter (either a glob pattern or a
@@ -490,12 +507,11 @@ pub fn pick<'a>(release: &'a Release, host: &Host, pick: Pick<'_>) -> Result<&'a
         let matched = matching_assets(release, filter)?;
 
         match matched.as_slice() {
-            [] => bail!(
-                "none of the files in {} match {:?}{}",
-                release.tag_name,
-                filter,
-                list(release.assets.iter().map(|asset| asset.name.as_str()))
-            ),
+            [] => fail!(Message::NoFileMatches {
+                tag: release.tag_name.clone(),
+                filter: filter.to_owned(),
+                files: list(release.assets.iter().map(|asset| asset.name.as_str())),
+            }),
             [asset] => return Ok(asset),
             _ => {
                 if let Ok(asset) = pick_scored(&matched, release, host, pick) {
@@ -807,28 +823,21 @@ pub fn pick_release<'a>(
     let mut matched = matching_releases(releases, filter, prereleases)?;
 
     if matched.is_empty() {
-        let with_pre = if !prereleases {
-            matching_releases(releases, filter, true).unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let only_prereleases = !prereleases
+            && matching_releases(releases, filter, true).is_ok_and(|found| !found.is_empty());
 
-        let hint = if !with_pre.is_empty() {
-            "\nonly prereleases match, pass --pre or use an exact tag"
-        } else {
-            ""
-        };
-
-        bail!(
-            "none of the releases in {repo} match {filter:?}{}{hint}",
-            list(
+        fail!(Message::NoReleaseMatches {
+            repo: repo.to_owned(),
+            filter: filter.to_owned(),
+            tags: list(
                 releases
                     .iter()
                     .filter(|r| !r.draft)
                     .take(10)
                     .map(|r| r.tag_name.as_str())
-            )
-        );
+            ),
+            only_prereleases,
+        });
     }
 
     matched.sort_by(|a, b| {
@@ -845,7 +854,12 @@ pub fn pick_release<'a>(
     matched
         .into_iter()
         .next()
-        .with_context(|| format!("none of the releases in {repo} match {filter:?}"))
+        .with_context(|| Message::NoReleaseMatches {
+            repo: repo.to_owned(),
+            filter: filter.to_owned(),
+            tags: String::new(),
+            only_prereleases: false,
+        })
 }
 
 /// Find releases which are newer than the version that is installed, optionally
@@ -920,7 +934,6 @@ pub fn newer<'a>(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{Asset, Pick, Release, newer, pick};
-    use crate::error;
     use crate::identify::parse_platform;
     use crate::platform::{Arch, Host, Libc, Os};
 
@@ -979,7 +992,7 @@ pub(crate) mod tests {
     fn picked(host: &Host, tag: &str, assets: &[&str], p: Pick<'_>) -> Result<String, String> {
         pick(&release(tag, assets), host, p)
             .map(|asset| asset.name.clone())
-            .map_err(|e| format!("{e}\n{}", error::hints(&e).join("\n")))
+            .map_err(|e| format!("{e}\n{}", e.hints().join("\n")))
     }
 
     #[test]
@@ -1544,6 +1557,14 @@ pub(crate) mod tests {
                 .tag_name,
             "gui-v2.0.0"
         );
+
+        let error = |filter| pick_release(&releases, "o/r", filter, false).unwrap_err();
+        let only = error("cli-v2*");
+        assert!(only.to_string().ends_with("\nonly prereleases match"));
+        assert_eq!(only.hints(), ["pass --pre or use an exact tag"]);
+        let none = error("x*");
+        assert!(!none.to_string().contains("prereleases"), "{none}");
+        assert!(none.hints().is_empty());
 
         let updates = newer_matching(&releases, "cli-v1.1.0", "1.1.0", false, Some("cli-v*"));
         assert_eq!(

@@ -150,7 +150,7 @@ impl App {
 
                 if let Err(e) = self.db.add_asset(asset.clone()).await {
                     self.clean_assets(None).await;
-                    return Err(e);
+                    return Err(e.into());
                 }
 
                 task.done(format!("Added {asset}"));
@@ -215,7 +215,7 @@ impl App {
 
         if let Err(e) = result {
             self.clean_assets(package).await;
-            return Err(e);
+            return Err(e.into());
         }
 
         let (edits, errors) = if after.file != before.file || is_back {

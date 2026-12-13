@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use anyhow::{Context, Result, anyhow, bail};
+use because::Context;
 use reqwest::header::{
     CONTENT_DISPOSITION, ETAG, HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED,
 };
@@ -18,6 +18,7 @@ use crate::archive::Archive;
 use crate::blocking::run_blocking;
 use crate::checksums::{Algorithm, Checksum, Digests, Hasher};
 use crate::db::{ArchiveRow, Db};
+use crate::error::{Error, Message, Result, fail};
 use crate::fs::{DirEntry, Filesystem, Kind, StagedFs, WriteFile, optional};
 use crate::ui::{self, Task};
 
@@ -74,10 +75,10 @@ fn compare(url: &Url, digests: &Digests, expected: &[Expected]) -> Result<()> {
     let mut expected = expected.iter();
 
     match expected.find(|e| !digests.matches(&e.checksum)) {
-        Some(expected) => bail!(
-            "{url} is not what {} says it should be, its checksum differs",
-            expected.source()
-        ),
+        Some(expected) => fail!(Message::ChecksumDiffers {
+            url: url.to_string(),
+            by: expected.source().to_owned()
+        }),
         None => Ok(()),
     }
 }
@@ -193,7 +194,9 @@ impl Cache {
                     return Ok(cached);
                 }
 
-                return Err(e).with_context(|| format!("downloading {url}"));
+                return Err(e).with_context(|| Message::Downloading {
+                    url: url.to_string(),
+                });
             }
         };
 
@@ -209,7 +212,10 @@ impl Cache {
         }
 
         if !response.status().is_success() {
-            bail!("downloading {url}: {}", response.status());
+            fail!(Message::DownloadStatus {
+                url: url.to_string(),
+                status: response.status()
+            });
         }
 
         let name = file_name(url, response.url(), response.headers());
@@ -225,10 +231,13 @@ impl Cache {
             // Dropped along with this, which is what ends the above.
             let tx = tx;
 
-            while let Some(chunk) = response
-                .chunk()
-                .await
-                .with_context(|| format!("downloading {url}"))?
+            while let Some(chunk) =
+                response
+                    .chunk()
+                    .await
+                    .with_context(|| Message::Downloading {
+                        url: url.to_string(),
+                    })?
             {
                 task.advance(chunk.len() as u64);
 
@@ -238,7 +247,7 @@ impl Cache {
                 }
             }
 
-            Ok::<_, anyhow::Error>(())
+            Ok::<_, Error>(())
         };
 
         let write = run_blocking(move || {
@@ -246,7 +255,7 @@ impl Cache {
                 partial.write(&chunk)?;
             }
 
-            Ok::<_, anyhow::Error>(partial)
+            Ok::<_, Error>(partial)
         });
 
         // Both have to end even if one fails, so that nothing is being written
@@ -258,7 +267,9 @@ impl Cache {
         let size = partial.size;
 
         if length.is_some_and(|length| length != size) {
-            bail!("downloading {url}: the connection was closed before everything arrived");
+            fail!(Message::DownloadCutOff {
+                url: url.to_string()
+            });
         }
 
         let digests = partial.digests();
@@ -285,9 +296,9 @@ impl Cache {
         let row = ArchiveRow {
             url: url.as_str().to_owned(),
             file: cache_name(url.as_str(), &name),
+            size: row_size(&name, size)?,
             name,
             final_url: response.url().as_str().to_owned(),
-            size: i64::try_from(size)?,
             sha256: digests.sha256,
             etag: header(ETAG),
             last_modified: header(LAST_MODIFIED),
@@ -298,7 +309,9 @@ impl Cache {
 
     /// Read a small file with text in it, which is not kept.
     pub async fn read(&self, url: &Url, limit: u64, task: &Task) -> Result<String> {
-        let context = || format!("downloading {url}");
+        let context = || Message::Downloading {
+            url: url.to_string(),
+        };
 
         task.phase("Requesting");
 
@@ -310,7 +323,10 @@ impl Cache {
             .with_context(context)?;
 
         if !response.status().is_success() {
-            bail!("downloading {url}: {}", response.status());
+            fail!(Message::DownloadStatus {
+                url: url.to_string(),
+                status: response.status()
+            });
         }
 
         task.bytes("Reading", response.content_length().unwrap_or_default());
@@ -322,7 +338,10 @@ impl Cache {
             task.advance(chunk.len() as u64);
 
             if data.len() as u64 > limit {
-                bail!("downloading {url}: it is larger than {}", ui::bytes(limit));
+                fail!(Message::DownloadTooLarge {
+                    url: url.to_string(),
+                    max: ui::bytes(limit).to_string()
+                });
             }
         }
 
@@ -347,9 +366,9 @@ impl Cache {
         let mut hasher = Hasher::new(algorithms(expected));
 
         run_blocking(move || {
-            let mut file = fs
-                .open(&path)
-                .with_context(|| format!("reading {}", path.display()))?;
+            let mut file = fs.open(&path).with_context(|| Message::Reading {
+                path: path.to_owned(),
+            })?;
 
             read_chunks(&mut *file, &path, |chunk| {
                 hasher.update(chunk);
@@ -364,8 +383,11 @@ impl Cache {
 
     /// Copy a local archive into the cache.
     pub async fn import(&self, path: &Path, task: &Task) -> Result<Cached> {
-        let url = Url::from_file_path(path)
-            .map_err(|()| anyhow!("{} is not an absolute path", path.display()))?;
+        let url = Url::from_file_path(path).map_err(|()| {
+            Error::from(Message::NotAbsolute {
+                path: path.to_owned(),
+            })
+        })?;
 
         let name = path
             .file_name()
@@ -377,9 +399,9 @@ impl Cache {
         let (fs, from) = (self.fs.clone(), path.to_owned());
 
         let (mut file, total) = run_blocking(move || {
-            let context = || format!("reading {}", from.display());
+            let context = || Message::Reading { path: from.clone() };
             let total = fs.metadata(&from).with_context(context)?.size;
-            Ok::<_, anyhow::Error>((fs.open(&from).with_context(context)?, total))
+            Ok::<_, Error>((fs.open(&from).with_context(context)?, total))
         })
         .await?;
 
@@ -396,7 +418,7 @@ impl Cache {
                 Ok(())
             })?;
 
-            Ok::<_, anyhow::Error>(partial)
+            Ok::<_, Error>(partial)
         })
         .await?;
 
@@ -405,9 +427,9 @@ impl Cache {
         let row = ArchiveRow {
             url: url.as_str().to_owned(),
             file: cache_name(url.as_str(), &name),
+            size: row_size(&name, partial.size)?,
             name,
             final_url: url.as_str().to_owned(),
-            size: i64::try_from(partial.size)?,
             sha256: partial.digests().sha256,
             etag: None,
             last_modified: None,
@@ -474,7 +496,7 @@ impl Cache {
 
             run_blocking(move || {
                 _ = fs.remove_file(&replaces.path);
-                Ok::<_, anyhow::Error>(())
+                Ok::<_, Error>(())
             })
             .await?;
         }
@@ -520,8 +542,8 @@ impl Cache {
 
         let swept = run_blocking(move || {
             let swept = sweep(&staged, &dir, &keep)?;
-            staged.apply()?;
-            Ok::<_, anyhow::Error>(swept)
+            staged.apply().context(Message::CleaningCache)?;
+            Ok::<_, Error>(swept)
         })
         .await?;
 
@@ -566,7 +588,11 @@ fn read_chunks(
         let n = match file.read(&mut buf) {
             Ok(n) => n,
             Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+            Err(e) => {
+                return Err(e).with_context(|| Message::Reading {
+                    path: path.to_owned(),
+                });
+            }
         };
 
         let Some(chunk) = buf.get(..n).filter(|chunk| !chunk.is_empty()) else {
@@ -582,7 +608,9 @@ fn sweep(fs: &dyn Filesystem, dir: &Path, keep: &HashSet<String>) -> Result<Swep
     let mut swept = Swept::default();
 
     let entries = optional(fs.read_dir(dir))
-        .with_context(|| format!("reading {}", dir.display()))?
+        .with_context(|| Message::Reading {
+            path: dir.to_owned(),
+        })?
         .unwrap_or_default();
 
     for DirEntry { path, kind } in entries {
@@ -593,12 +621,12 @@ fn sweep(fs: &dyn Filesystem, dir: &Path, keep: &HashSet<String>) -> Result<Swep
             continue;
         }
 
-        let metadata = fs
-            .metadata(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
+        let metadata = fs.metadata(&path).with_context(|| Message::Reading {
+            path: path.to_owned(),
+        })?;
 
         fs.remove_file(&path)
-            .with_context(|| format!("removing {}", path.display()))?;
+            .with_context(|| Message::Removing { path: path.clone() })?;
 
         swept.size = swept.size.saturating_add(metadata.size);
         swept.files.push(path);
@@ -623,7 +651,9 @@ impl Partial {
         let file = match self.file.take() {
             Some(file) => file,
             None => {
-                let context = || format!("creating {}", self.path.display());
+                let context = || Message::Creating {
+                    path: self.path.clone(),
+                };
 
                 if let Some(dir) = self.path.parent() {
                     self.fs.create_dir_all(dir).with_context(context)?;
@@ -641,7 +671,9 @@ impl Partial {
     fn write(&mut self, chunk: &[u8]) -> Result<()> {
         self.file()?
             .write_all(chunk)
-            .with_context(|| format!("writing {}", self.path.display()))?;
+            .with_context(|| Message::Writing {
+                path: self.path.clone(),
+            })?;
 
         self.hasher.update(chunk);
         self.size += chunk.len() as u64;
@@ -655,13 +687,15 @@ impl Partial {
 
     /// Put the file where it belongs, replacing anything which is there.
     fn persist(&mut self, to: &Path) -> Result<()> {
-        self.file()?
-            .flush()
-            .with_context(|| format!("writing {}", self.path.display()))?;
+        self.file()?.flush().with_context(|| Message::Writing {
+            path: self.path.clone(),
+        })?;
 
         self.fs
             .rename(&self.path, to)
-            .with_context(|| format!("creating {}", to.display()))?;
+            .with_context(|| Message::Creating {
+                path: to.to_owned(),
+            })?;
 
         self.file = None;
         Ok(())
@@ -674,6 +708,13 @@ impl Drop for Partial {
             _ = self.fs.remove_file(&self.path);
         }
     }
+}
+
+/// The size of an archive the way that the database has it.
+fn row_size(name: &str, size: u64) -> Result<i64> {
+    i64::try_from(size).with_context(|| Message::TooLargeForCache {
+        name: name.to_owned(),
+    })
 }
 
 /// What to call an archive in the cache. Different archives are often called

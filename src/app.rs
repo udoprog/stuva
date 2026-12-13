@@ -923,7 +923,10 @@ impl App {
                 changes,
             };
 
-            self.db.install(install, placed).await
+            self.db
+                .install(install, placed)
+                .await
+                .map_err(anyhow::Error::from)
         }
         .await;
 
@@ -1209,7 +1212,7 @@ impl App {
                                     tags
                                 });
                             } else {
-                                return Err(err);
+                                return Err(err.into());
                             }
                         }
                     }
@@ -1277,7 +1280,7 @@ impl App {
         });
 
         match install {
-            Some(install) => self.db.policy(&install.name).await,
+            Some(install) => Ok(self.db.policy(&install.name).await?),
             None => Ok(Policy::default()),
         }
     }
@@ -1597,7 +1600,7 @@ impl App {
                     .tagged(repo, tag, &task)
                     .await
                     .map_err(|_| err)?,
-                None => return Err(err),
+                None => return Err(err.into()),
             },
         };
 
@@ -1962,7 +1965,11 @@ impl App {
         options: &Options,
         platform: Option<Platform>,
     ) -> Result<&'a github::Asset> {
-        github::pick(release, &self.target(platform), options.pick())
+        Ok(github::pick(
+            release,
+            &self.target(platform),
+            options.pick(),
+        )?)
     }
 
     /// What is known about what a file in a release should be. Projects might have
@@ -2146,7 +2153,7 @@ impl App {
         let installs = self.db.installs_of(&name.value).await?;
 
         if installs.iter().any(|i| i.repo == resolved.repo) {
-            self.db.policy(&name.value).await
+            Ok(self.db.policy(&name.value).await?)
         } else {
             Ok(Policy::default())
         }
@@ -3182,7 +3189,10 @@ impl App {
             }
 
             let placed = self.expose(exposing).await?;
-            self.db.install(install, placed).await
+            self.db
+                .install(install, placed)
+                .await
+                .map_err(anyhow::Error::from)
         }
         .await;
 
@@ -3333,7 +3343,7 @@ impl App {
     /// user.
     async fn automatic(&self, install: &Install, entrypoints: &Entrypoints) -> Result<Vec<Link>> {
         if entrypoints.classified.is_empty() {
-            return self.db.links(install.id).await;
+            return Ok(self.db.links(install.id).await?);
         }
 
         // The others can be broken, which is not a problem here.
@@ -3451,6 +3461,7 @@ impl App {
             self.db
                 .activate(name.clone(), install.id, placed, changes, snapshot)
                 .await
+                .map_err(anyhow::Error::from)
         }
         .await;
 
@@ -4363,7 +4374,10 @@ impl App {
         // version is installed again.
         let result = async {
             self.expose(exposing).await?;
-            self.db.delete_install(name.clone(), version.clone()).await
+            self.db
+                .delete_install(name.clone(), version.clone())
+                .await
+                .map_err(anyhow::Error::from)
         }
         .await;
 
@@ -4601,7 +4615,7 @@ impl App {
 
                 errors.extend(pruned.errors);
             }
-            Err(e) => errors.push(e),
+            Err(e) => errors.push(e.into()),
         }
 
         for e in errors {
@@ -4939,7 +4953,7 @@ impl App {
 
     /// Remove every archive from the cache.
     pub async fn clear_cache(&self) -> Result<Swept> {
-        self.cache.clear().await
+        Ok(self.cache.clear().await?)
     }
 
     /// Tell what was removed from the cache.

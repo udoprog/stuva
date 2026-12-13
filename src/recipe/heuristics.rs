@@ -1,12 +1,13 @@
 //! What recipes have in them, and what that says about files.
 
-use anyhow::{Context, Result, bail};
+use because::Context;
 use glob::{MatchOptions, Pattern};
 use relative_path::{RelativePath, RelativePathBuf};
 use serde::Deserialize;
 
 use crate::capabilities::Capabilities;
 use crate::checksums::Algorithm;
+use crate::error::{Error, Message, Result, fail};
 use crate::strategy::without_exe;
 use crate::tree::confine;
 
@@ -152,15 +153,15 @@ pub struct Parsed {
 
 impl Parsed {
     pub fn parse(text: &str) -> Result<Self> {
-        let file = toml::from_str::<File>(text)?;
+        let file = toml::from_str::<File>(text).context(Message::ReadingRecipe)?;
         let description = file.description.trim();
 
         if description.is_empty() || description.contains(char::is_control) {
-            bail!("`description` has to be a line which tells what the recipe is for");
+            fail!(Message::BadRecipeDescription);
         }
 
         if file.files.is_empty() {
-            bail!("there has to be a [[files]] which tells what something is");
+            fail!(Message::NoRecipeFiles);
         }
 
         let mut heuristics = Heuristics::default();
@@ -227,23 +228,32 @@ impl Heuristics {
         } = files;
 
         if patterns.is_empty() {
-            bail!("there is nothing in one of the `match`");
+            fail!(Message::EmptyMatch);
         }
 
         if *is != Is::Completions && (shell.is_some() || inside.is_some()) {
-            bail!("`shell` and `inside` are only for what is \"completions\"");
+            fail!(Message::OnlyForCompletions);
         }
 
         if *is != Is::Shared && to.is_some() {
-            bail!("`to` is only for what is \"shared\"");
+            fail!(Message::KeyOnlyFor {
+                key: "to",
+                is: "shared"
+            });
         }
 
         if *is != Is::Privileged && capabilities.is_some() {
-            bail!("`capabilities` is only for what is \"privileged\"");
+            fail!(Message::KeyOnlyFor {
+                key: "capabilities",
+                is: "privileged"
+            });
         }
 
         if *is != Is::Checksums && algorithm.is_some() {
-            bail!("`algorithm` is only for what is \"checksums\"");
+            fail!(Message::KeyOnlyFor {
+                key: "algorithm",
+                is: "checksums"
+            });
         }
 
         match is {
@@ -256,7 +266,10 @@ impl Heuristics {
                 }
             }
             Is::Completions => {
-                let shell = shell.context("`shell` is missing for what is \"completions\"")?;
+                let shell = shell.context(Message::KeyMissing {
+                    key: "shell",
+                    is: "completions",
+                })?;
                 let files = patterns.iter().map(|text| ForCommand::parse(text));
 
                 self.completions.push(Completions {
@@ -266,31 +279,35 @@ impl Heuristics {
                 });
             }
             Is::Privileged => {
-                let capabilities = capabilities
-                    .as_ref()
-                    .context("`capabilities` is missing for what is \"privileged\"")?;
+                let capabilities = capabilities.as_ref().context(Message::KeyMissing {
+                    key: "capabilities",
+                    is: "privileged",
+                })?;
 
                 let capabilities = Capabilities::parse(capabilities.iter().map(String::as_str))
-                    .map_err(anyhow::Error::msg)?;
+                    .map_err(|reason| Error::from(Message::BadCapabilities { reason }))?;
 
                 self.privileged.push((names(patterns)?, capabilities));
             }
             Is::Checksums => {
-                let algorithm =
-                    algorithm.context("`algorithm` is missing for what is \"checksums\"")?;
+                let algorithm = algorithm.context(Message::KeyMissing {
+                    key: "algorithm",
+                    is: "checksums",
+                })?;
 
                 for text in patterns {
                     self.checksums.push((Checksums::parse(text)?, algorithm));
                 }
             }
             Is::Shared => {
-                let to = to
-                    .as_deref()
-                    .context("`to` is missing for what is \"shared\"")?;
+                let to = to.as_deref().context(Message::KeyMissing {
+                    key: "to",
+                    is: "shared",
+                })?;
                 let to = directory(to)?;
 
                 if to.iter().next().is_some_and(|dir| RESERVED.contains(&dir)) {
-                    bail!("{to} is not a directory that others can be shared in");
+                    fail!(Message::NotShareable { to });
                 }
 
                 for text in patterns {
@@ -409,16 +426,17 @@ impl Checksums {
     fn parse(text: &str) -> Result<Self> {
         let Some((before, after)) = text.split_once(ASSET) else {
             let mut patterns = names(&[text.to_owned()])?;
-            let pattern = patterns.pop().context("there is no pattern")?;
+            let pattern = patterns.pop().context(Message::NoPattern)?;
             return Ok(Self::Many(pattern));
         };
 
         let rest = format!("{before}{after}");
 
         if rest.is_empty() || rest.contains(['*', '?', '[', '{', '/']) {
-            bail!(
-                "{text:?} has to have something other than one {ASSET} in it, which can't be a pattern"
-            );
+            fail!(Message::BadAssetPlaceholder {
+                text: text.to_owned(),
+                placeholder: ASSET
+            });
         }
 
         Ok(Self::One(before.to_owned(), after.to_owned()))
@@ -445,8 +463,9 @@ impl ForCommand {
         let (before, after) = name
             .split_once(COMMAND)
             .filter(|(before, after)| !format!("{before}{after}").contains(['*', '?', '[', '{']))
-            .with_context(|| {
-                format!("{text:?} has to be named after one {COMMAND}, with nothing else in it that differs")
+            .with_context(|| Message::BadCommandPlaceholder {
+                text: text.to_owned(),
+                placeholder: COMMAND,
             })?;
 
         Ok(Self {
@@ -492,7 +511,7 @@ fn is_program(patterns: &[Pattern], name: &str) -> bool {
 fn names(texts: &[String]) -> Result<Vec<Pattern>> {
     let patterns = texts.iter().map(|text| {
         if text.contains('/') {
-            bail!("{text:?} never matches, since it is compared with a name and not a path");
+            fail!(Message::PathForName { text: text.clone() });
         }
 
         pattern(text)
@@ -503,14 +522,16 @@ fn names(texts: &[String]) -> Result<Vec<Pattern>> {
 
 fn pattern(text: &str) -> Result<Pattern> {
     directory(text)?;
-    Pattern::new(text).with_context(|| format!("{text:?} is not a pattern"))
+    Pattern::new(text).with_context(|| Message::BadPattern {
+        text: text.to_owned(),
+    })
 }
 
 /// Something that is relative to a package, or to the home directory.
 fn directory(text: &str) -> Result<RelativePathBuf> {
     confine(RelativePath::new(""), text)
         .filter(|path| path.as_str() == text && !text.is_empty())
-        .with_context(|| {
-            format!("{text:?} is not how the path of something in an archive is written")
+        .with_context(|| Message::NotArchivePath {
+            text: text.to_owned(),
         })
 }

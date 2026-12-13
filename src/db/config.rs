@@ -8,7 +8,7 @@
 
 use std::marker::PhantomData;
 
-use anyhow::{Context, Result};
+use because::Context;
 use serde::Deserialize;
 use serde_json::{Map, Value as Json};
 
@@ -17,6 +17,7 @@ use crate::capabilities::Capabilities;
 use crate::classify::chosen::Classified;
 use crate::current::{How, Seen};
 use crate::entry::Kind;
+use crate::error::{Message, Result};
 use crate::identify;
 use crate::platform::Platform;
 use crate::uri::Uri;
@@ -251,8 +252,9 @@ pub struct Config {
 impl Config {
     /// Parse a JSON object of everything there is about `owner`.
     pub fn parse(owner: &str, text: &str) -> Result<Self> {
-        let values = serde_json::from_str(text)
-            .with_context(|| format!("reading what the database has about {owner}"))?;
+        let values = serde_json::from_str(text).with_context(|| Message::ReadingConfig {
+            owner: owner.to_owned(),
+        })?;
 
         Ok(Self {
             owner: owner.to_owned(),
@@ -270,11 +272,10 @@ impl Config {
             return Ok(None);
         };
 
-        let value = T::decode(json).with_context(|| {
-            format!(
-                "the database has {} with an unknown {} ({json}), was it written by a newer version of stuva?",
-                self.owner, key.text
-            )
+        let value = T::decode(json).with_context(|| Message::UnknownConfig {
+            owner: self.owner.clone(),
+            key: key.text,
+            json: json.to_string(),
         })?;
 
         Ok(Some(value))

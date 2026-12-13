@@ -4,7 +4,7 @@ use std::path::Path;
 use relative_path::RelativePath;
 
 use super::patch::{self, Merged};
-use super::{Covers, Heuristics, Parsed, Recipe, Recipes, State, TEMPLATE, save};
+use super::{Covers, Heuristics, Parsed, Recipe, Recipes, State, TEMPLATE, describe, save};
 use crate::checksums::Algorithm::{Sha256, Sha512};
 use crate::fs::MemoryFs;
 
@@ -178,7 +178,7 @@ fn knows_completions() {
 
 #[test]
 fn invalid_ones() {
-    let parse = |text: &str| format!("{:#}", Parsed::parse(text).unwrap_err());
+    let parse = |text: &str| describe(Parsed::parse(text).unwrap_err());
 
     for (files, expected) in [
         ("", "there has to be a [[files]]"),

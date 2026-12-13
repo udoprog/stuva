@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use because::Context;
 use relative_path::RelativePathBuf;
 use rust_embed::RustEmbed;
 use sqll::{
@@ -27,6 +27,7 @@ use crate::classify::chosen::Classified;
 use crate::current::{How, Seen, Snapshot};
 use crate::dirs::Dirs;
 use crate::entry::{Choices, Entrypoint, Entrypoints, Modified};
+use crate::error::{self, Message, Result, fail};
 use crate::icon::Icon;
 use crate::kept::Rules;
 use crate::platform::Platform;
@@ -51,14 +52,16 @@ impl Schema {
         names.sort();
 
         let mut files = names.into_iter().map(|name| {
-            let context = || format!("reading the migration {name}");
+            let context = || Message::ReadingMigration {
+                name: name.to_string(),
+            };
             let file = Embedded::get(&name).with_context(context)?;
             let sql = String::from_utf8(file.data.into_owned()).with_context(context)?;
             let id = name.strip_suffix(".sql").with_context(context)?;
-            anyhow::Ok((id.to_owned(), sql))
+            Ok::<_, error::Error>((id.to_owned(), sql))
         });
 
-        let (_, base) = files.next().context("there is no schema")??;
+        let (_, base) = files.next().context(Message::NoSchema)??;
 
         Ok(Self {
             base,
@@ -807,25 +810,8 @@ impl Db {
         let path = to.clone();
 
         // It is only there for as long as something has it open.
-        let held = run_blocking(move || {
-            let mut create = OpenOptions::new();
-            create.uri().read_write().create();
-            let held = create.open(&path)?;
-
-            let mut options = OpenOptions::new();
-            options
-                .uri()
-                .read_only()
-                .busy_timeout(Duration::from_secs(10));
-
-            let path = path.to_str().context("the name is not valid unicode")?;
-            let from = options.open(&from)?;
-            let mut copy = from.prepare("VACUUM INTO ?")?;
-            copy.execute((path,))?;
-            Ok::<_, anyhow::Error>(held)
-        })
-        .await
-        .context("copying the database")?;
+        let held =
+            run_blocking(move || copy_into(&from, &path).context(Message::CopyingDatabase)).await?;
 
         let copy = Self::open_with(options, to).await;
         drop(held);
@@ -846,7 +832,7 @@ impl Db {
             PoolBuilder::new(options, READERS)
                 .with_write_setup(move |c| schema.apply(c))
                 .open::<Read, Write>(&path)
-                .with_context(|| format!("opening the database {}", path.display()))
+                .with_context(|| Message::OpeningDatabase { path })
         })
         .await?;
 
@@ -866,8 +852,9 @@ impl Db {
     {
         self.pool
             .read(move |read| f(read))
-            .await?
-            .context("reading from the database")
+            .await
+            .context(Message::ReadingDatabase)?
+            .context(Message::ReadingDatabase)
     }
 
     async fn write<T>(
@@ -879,8 +866,9 @@ impl Db {
     {
         self.pool
             .write(move |write| write.transaction(|write, _| f(write)))
-            .await?
-            .context("writing to the database")
+            .await
+            .context(Message::WritingDatabase)?
+            .context(Message::WritingDatabase)
     }
 
     /// Everything which is installed, ordered by name and then by when they
@@ -925,7 +913,7 @@ impl Db {
         let (config,) = self
             .read(move |r| r.install.bind((id,))?.next().transpose())
             .await?
-            .with_context(|| format!("reading what is known about the install {id}"))?;
+            .with_context(|| Message::ReadingInstall { id })?;
 
         let config = Config::parse(&format!("the install {id}"), &config)?;
 
@@ -1008,7 +996,10 @@ impl Db {
             let icon = match config.get(config::ICON)? {
                 Some(id) => {
                     let asset = assets.iter().find(|asset| asset.id == id);
-                    let context = || format!("{owner} has an icon which is not an asset ({id})");
+                    let context = || Message::IconNotAsset {
+                        owner: owner.clone(),
+                        id,
+                    };
                     Some(asset.with_context(context)?.clone())
                 }
                 None => None,
@@ -1027,11 +1018,15 @@ impl Db {
 
             self.paths
                 .load_choices(&mut choices)
-                .with_context(|| format!("reading what was chosen for {owner}"))?;
+                .with_context(|| Message::ReadingChoices {
+                    owner: owner.clone(),
+                })?;
 
             if row.explicit {
                 out.explicit.push(Entrypoint {
-                    path: path.with_context(|| format!("the database has no path for {owner}"))?,
+                    path: path.with_context(|| Message::NoEntrypointPath {
+                        owner: owner.clone(),
+                    })?,
                     name: row.name,
                     choices,
                 });
@@ -1063,7 +1058,9 @@ impl Db {
         let (config,) = self
             .read(move |r| r.package.bind((key,))?.next().transpose())
             .await?
-            .with_context(|| format!("reading what has been decided about {name}"))?;
+            .with_context(|| Message::ReadingPackage {
+                name: name.to_owned(),
+            })?;
 
         Config::parse(name, &config)
     }
@@ -1376,7 +1373,7 @@ impl Db {
 
         rows.into_iter()
             .map(|(name, path)| {
-                let context = || format!("looking for {name}, which has been added");
+                let context = || Message::LookingForWine { name: name.clone() };
                 let path = self.paths.load(path).with_context(context)?;
                 Ok((name, path))
             })
@@ -1421,9 +1418,7 @@ impl Db {
                 let (Some(known), Some(icon)) =
                     (assets::Kind::from_text(&kind), Icon::from_text(&file))
                 else {
-                    anyhow::bail!(
-                        "the database has the asset {name} of an unknown type ({kind}, {file}), was it written by a newer version of stuva?"
-                    );
+                    fail!(Message::UnknownAsset { name, kind, file });
                 };
 
                 let address = Address {
@@ -1443,7 +1438,7 @@ impl Db {
 
     /// Pick the identifier of an asset that is about to be added.
     pub(crate) fn asset_id() -> Result<AssetId> {
-        id::fresh().context("adding an asset")
+        id::fresh().context(Message::AddingAsset)
     }
 
     /// Add an asset, which no other one has the address of.
@@ -1478,11 +1473,35 @@ impl Db {
     }
 }
 
+/// Copy a database to one which is made by this, and only is there for as long
+/// as something has it open.
+fn copy_into(from: &Path, to: &Path) -> Result<Connection, Error> {
+    let mut create = OpenOptions::new();
+    create.uri().read_write().create();
+    let held = create.open(to)?;
+
+    let mut options = OpenOptions::new();
+    options
+        .uri()
+        .read_only()
+        .busy_timeout(Duration::from_secs(10));
+
+    let to = to
+        .to_str()
+        .ok_or_else(|| Error::custom("the name is not valid unicode"))?;
+
+    let from = options.open(from)?;
+    let mut copy = from.prepare("VACUUM INTO ?")?;
+    copy.execute((to,))?;
+    Ok(held)
+}
+
 fn link(area: &str, dest: String, source: String, kind: &str) -> Result<Link> {
     let (Some(area), Some(kind)) = (Area::from_text(area), LinkKind::from_text(kind)) else {
-        anyhow::bail!(
-            "the database has a link of an unknown type ({area}, {kind}), was it written by a newer version of stuva?"
-        );
+        fail!(Message::UnknownLink {
+            area: area.to_owned(),
+            kind: kind.to_owned()
+        });
     };
 
     Ok(Link {
@@ -2751,7 +2770,7 @@ mod tests {
             assert_eq!(db.owner(String::from("/h/x/bin/b")).await.unwrap(), None);
             assert_eq!(db.archive(url()).await.unwrap(), Some(archive(1)));
             let error = db.add_wine(String::from("b"), wine()).await.unwrap_err();
-            let error = format!("{error:#}");
+            let error = format!("{:#}", anyhow::Error::from(error));
             assert!(
                 error.contains("/h/x/wine has already been added"),
                 "{error}"
@@ -2797,10 +2816,13 @@ mod tests {
         homeless.home = None;
         let db = stored.within(&homeless).await.unwrap();
 
-        let error = format!("{:#}", db.entrypoints("a").await.unwrap_err());
+        let error = format!(
+            "{:#}",
+            anyhow::Error::from(db.entrypoints("a").await.unwrap_err())
+        );
         assert!(error.contains("the entrypoint x of a"), "{error}");
         assert!(error.contains("is HOME set?"), "{error}");
-        let error = format!("{:#}", db.wines().await.unwrap_err());
+        let error = format!("{:#}", anyhow::Error::from(db.wines().await.unwrap_err()));
         assert!(error.contains("looking for w"), "{error}");
 
         // This only tells where it came from, so it is not in the way.

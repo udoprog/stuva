@@ -4,13 +4,18 @@
 //! [`Message::hints`], which is shown separately from it.
 
 use std::io;
+use std::num::TryFromIntError;
 use std::path::PathBuf;
+use std::string::FromUtf8Error;
 
 use relative_path::RelativePathBuf;
+use reqwest::StatusCode;
 use tokio::task::JoinError;
 
 use crate::archive;
+use crate::db::{AssetId, InstallId};
 use crate::expose::argument;
+use crate::fs::ApplyError;
 use crate::hint::hint;
 use crate::platform::Host;
 use crate::uri::Uri;
@@ -87,6 +92,13 @@ enum Source {
     Toml(toml::de::Error),
     Png(png::DecodingError),
     Xml(roxmltree::Error),
+    Json(serde_json::Error),
+    Utf8(FromUtf8Error),
+    Int(TryFromIntError),
+    Pattern(glob::PatternError),
+    Database(sqll::Error),
+    Pool(sqll::PoolError),
+    Apply(ApplyError),
 }
 
 /// Everything an [`Error`] can say.
@@ -99,6 +111,10 @@ pub(crate) enum Message {
     Reading { path: PathBuf },
     #[message("creating {path}")]
     Creating { path: PathBuf },
+    #[message("writing {path}")]
+    Writing { path: PathBuf },
+    #[message("saving {path}")]
+    Saving { path: PathBuf },
     #[message("removing {path}")]
     Removing { path: PathBuf },
     #[message("replacing {path}")]
@@ -138,8 +154,6 @@ pub(crate) enum Message {
     NamelessInstall,
     #[message("putting back what was changed in {current} in {install}")]
     PuttingBack { current: PathBuf, install: PathBuf },
-    #[message("saving {path}")]
-    Saving { path: PathBuf },
     #[message("saving {path} in {dir}")]
     SavingIn { path: PathBuf, dir: PathBuf },
     #[message("there are too many files like {name}")]
@@ -177,6 +191,68 @@ pub(crate) enum Message {
     Blocking,
     #[message("setting up the HTTP client")]
     HttpClient,
+    #[message("downloading {url}")]
+    Downloading { url: String },
+    #[message("downloading {url}: {status}")]
+    DownloadStatus { url: String, status: StatusCode },
+    #[message("downloading {url}: the connection was closed before everything arrived")]
+    DownloadCutOff { url: String },
+    #[message("downloading {url}: it is larger than {max}")]
+    DownloadTooLarge { url: String, max: String },
+    #[message("{url} is not what {by} says it should be, its checksum differs")]
+    ChecksumDiffers { url: String, by: String },
+    #[message("{name} is too large for the cache")]
+    TooLargeForCache { name: String },
+    #[message("removing files from the cache")]
+    CleaningCache,
+    #[message("there is no schema")]
+    NoSchema,
+    #[message("reading the migration {name}")]
+    ReadingMigration { name: String },
+    #[message("opening the database {path}")]
+    OpeningDatabase { path: PathBuf },
+    #[message("copying the database")]
+    CopyingDatabase,
+    #[message("reading from the database")]
+    ReadingDatabase,
+    #[message("writing to the database")]
+    WritingDatabase,
+    #[message("reading what the database has about {owner}")]
+    ReadingConfig { owner: String },
+    #[message(
+        "the database has {owner} with an unknown {key} ({json}), was it written by a newer version of stuva?"
+    )]
+    UnknownConfig {
+        owner: String,
+        key: &'static str,
+        json: String,
+    },
+    #[message("reading what is known about the install {id}")]
+    ReadingInstall { id: InstallId },
+    #[message("reading what has been decided about {name}")]
+    ReadingPackage { name: String },
+    #[message("reading what was chosen for {owner}")]
+    ReadingChoices { owner: String },
+    #[message("the database has no path for {owner}")]
+    NoEntrypointPath { owner: String },
+    #[message("{owner} has an icon which is not an asset ({id})")]
+    IconNotAsset { owner: String, id: AssetId },
+    #[message("looking for {name}, which has been added")]
+    LookingForWine { name: String },
+    #[message(
+        "the database has the asset {name} of an unknown type ({kind}, {file}), was it written by a newer version of stuva?"
+    )]
+    UnknownAsset {
+        name: String,
+        kind: String,
+        file: String,
+    },
+    #[message(
+        "the database has a link of an unknown type ({area}, {kind}), was it written by a newer version of stuva?"
+    )]
+    UnknownLink { area: String, kind: String },
+    #[message("adding an asset")]
+    AddingAsset,
     #[message("{path} has no parent")]
     NoParent { path: PathBuf },
     #[message("{path} is not valid unicode")]
@@ -419,6 +495,39 @@ pub(crate) enum Message {
     RateLimited { signed_in: bool },
     #[message("GitHub rejected the saved token")]
     TokenRejected,
+    #[message("GitHub rejected the token in {name}")]
+    EnvTokenRejected { name: &'static str },
+    #[message("GitHub rejected the token (401 Unauthorized)")]
+    NewTokenRejected,
+    #[message("GitHub did not return rate limit information")]
+    NoRateLimit,
+    #[message("requesting {url}")]
+    Requesting { url: String },
+    #[message("requesting {url}: {status}")]
+    RequestStatus { url: String, status: StatusCode },
+    #[message("reading the response from {url}")]
+    ReadingResponse { url: String },
+    #[message("{repo} does not exist")]
+    NoRepository { repo: String },
+    #[message("{repo} does not exist or has no releases")]
+    NoReleases { repo: String },
+    #[message("{repo} has no release tagged {tag}")]
+    NoTag { repo: String, tag: String },
+    #[message("none of the releases in {repo} match {filter:?}{tags}{note}", note = if *.only_prereleases { "\nonly prereleases match" } else { "" })]
+    NoReleaseMatches {
+        repo: String,
+        filter: String,
+        tags: String,
+        only_prereleases: bool,
+    },
+    #[message("{text:?} is not a valid asset pattern")]
+    BadAssetPattern { text: String },
+    #[message("none of the files in {tag} match {filter:?}{files}")]
+    NoFileMatches {
+        tag: String,
+        filter: String,
+        files: String,
+    },
     #[message("several files in {tag} match {filter:?}{files}")]
     SeveralMatch {
         tag: String,
@@ -460,6 +569,56 @@ pub(crate) enum Message {
     },
     #[message("there is no recipe called {name}")]
     NoRecipe { name: String },
+    #[message("the name of a recipe can only have letters, digits, `-`, `_`, `.` and `+`")]
+    BadRecipeName,
+    #[message("reading the recipe")]
+    ReadingRecipe,
+    #[message("`description` has to be a line which tells what the recipe is for")]
+    BadRecipeDescription,
+    #[message("there has to be a [[files]] which tells what something is")]
+    NoRecipeFiles,
+    #[message("there is nothing in one of the `match`")]
+    EmptyMatch,
+    #[message("`shell` and `inside` are only for what is \"completions\"")]
+    OnlyForCompletions,
+    #[message("`{key}` is only for what is {is:?}")]
+    KeyOnlyFor { key: &'static str, is: &'static str },
+    #[message("`{key}` is missing for what is {is:?}")]
+    KeyMissing { key: &'static str, is: &'static str },
+    #[message("{reason}")]
+    BadCapabilities { reason: String },
+    #[message("{to} is not a directory that others can be shared in")]
+    NotShareable { to: RelativePathBuf },
+    #[message("there is no pattern")]
+    NoPattern,
+    #[message("{text:?} is not a pattern")]
+    BadPattern { text: String },
+    #[message("{text:?} never matches, since it is compared with a name and not a path")]
+    PathForName { text: String },
+    #[message(
+        "{text:?} has to have something other than one {placeholder} in it, which can't be a pattern"
+    )]
+    BadAssetPlaceholder {
+        text: String,
+        placeholder: &'static str,
+    },
+    #[message(
+        "{text:?} has to be named after one {placeholder}, with nothing else in it that differs"
+    )]
+    BadCommandPlaceholder {
+        text: String,
+        placeholder: &'static str,
+    },
+    #[message("{text:?} is not how the path of something in an archive is written")]
+    NotArchivePath { text: String },
+    #[message("there is nothing in the patch")]
+    EmptyPatch,
+    #[message("expected all lines from the first one, but got {header:?}")]
+    PartialPatch { header: String },
+    #[message("{line:?} does not belong in the patch")]
+    NotInPatch { line: String },
+    #[message("there are lines missing from the patch, or too many of them")]
+    PatchLines,
     #[message("this stuva was installed by stuva")]
     InstalledByItself,
     #[message("{text} has an unsupported scheme")]
@@ -637,6 +796,10 @@ impl Message {
             Self::TokenRejected => {
                 hint("run `stuva login` to replace it or `stuva logout` to remove it")
             }
+            Self::NoReleaseMatches {
+                only_prereleases: true,
+                ..
+            } => hint("pass --pre or use an exact tag"),
             Self::SeveralMatch { .. } => hint("use --asset or --pick to tell which one"),
             Self::SeveralNamed { .. } => hint("use --asset or --pick to tell which one"),
             Self::NoFile {

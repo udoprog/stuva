@@ -19,7 +19,7 @@ impl App {
     /// Every recipe there is, as they are right now.
     pub async fn recipes(&self) -> Result<Recipes> {
         let (fs, dir) = (self.fs.clone(), self.dirs.recipes.clone());
-        run_blocking(move || Recipes::load(&*fs, &dir)).await
+        Ok(run_blocking(move || Recipes::load(&*fs, &dir)).await?)
     }
 
     /// Change a recipe, or add one if there is none by that name. What to have
@@ -83,7 +83,9 @@ impl App {
             let _lock = self.lock().await?;
             let (fs, dir) = (self.fs.clone(), self.dirs.recipes.clone());
             let (name, before) = (name.to_owned(), before.clone());
-            run_blocking(move || recipe::save(&*fs, &dir, before.as_ref(), &name, &edited)).await
+            run_blocking(move || recipe::save(&*fs, &dir, before.as_ref(), &name, &edited))
+                .await
+                .map_err(anyhow::Error::from)
         }
         .await;
 

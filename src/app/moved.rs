@@ -185,7 +185,10 @@ impl App {
 
         let result = async {
             self.apply(staged).await?;
-            self.db.correct(name.clone(), install.id, placed).await
+            self.db
+                .correct(name.clone(), install.id, placed)
+                .await
+                .map_err(anyhow::Error::from)
         }
         .await;
 

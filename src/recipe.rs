@@ -21,13 +21,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use because::Context;
 use rust_embed::RustEmbed;
 
 use self::heuristics::Parsed;
 pub use self::heuristics::{Covers, Heuristics};
 use self::patch::Merged;
-use crate::error::{Error, Message};
+use crate::error::{Error, Message, Result, fail};
 use crate::expose;
 use crate::fs::{Filesystem, Kind, optional};
 use crate::identify;
@@ -127,7 +127,7 @@ impl Recipe {
                 self.parsed = Some(parsed);
                 self.state = state;
             }
-            Err(e) => self.state = State::Broken(describe(&e)),
+            Err(e) => self.state = State::Broken(describe(e)),
         }
 
         self.text = text;
@@ -161,7 +161,9 @@ impl Recipes {
         dir: &Path,
     ) -> Result<Self> {
         let entries = optional(fs.read_dir(dir))
-            .with_context(|| format!("reading {}", dir.display()))?
+            .with_context(|| Message::Reading {
+                path: dir.to_owned(),
+            })?
             .unwrap_or_default();
 
         let mut names = built_in.keys().cloned().collect::<BTreeSet<_>>();
@@ -225,11 +227,8 @@ impl Recipes {
     }
 
     pub fn get(&self, name: &str) -> Result<&Recipe> {
-        self.find(name).ok_or_else(|| {
-            Error::from(Message::NoRecipe {
-                name: name.to_owned(),
-            })
-            .into()
+        self.find(name).with_context(|| Message::NoRecipe {
+            name: name.to_owned(),
         })
     }
 
@@ -249,10 +248,11 @@ impl Recipes {
 fn load_own(recipe: Recipe, fs: &dyn Filesystem, dir: &Path) -> Recipe {
     let path = path(dir, &recipe.name, OWN);
 
-    let mut out = match (check_name(&recipe.name), fs.read_to_string(&path)) {
-        (Err(e), _) => broken(recipe, &e),
-        (_, Err(e)) => broken(recipe, &e.into()),
-        (Ok(()), Ok(text)) => recipe.with(text, State::Own),
+    let text = check_name(&recipe.name).and_then(|()| read(fs, &path));
+
+    let mut out = match text {
+        Err(e) => broken(recipe, e),
+        Ok(text) => recipe.with(text, State::Own),
     };
 
     out.file = Some(path);
@@ -262,13 +262,10 @@ fn load_own(recipe: Recipe, fs: &dyn Filesystem, dir: &Path) -> Recipe {
 fn load_patched(recipe: Recipe, fs: &dyn Filesystem, dir: &Path) -> Recipe {
     let path = path(dir, &recipe.name, PATCH);
 
-    let sides = fs
-        .read_to_string(&path)
-        .map_err(anyhow::Error::from)
-        .and_then(|text| patch::sides(&text));
+    let sides = read(fs, &path).and_then(|text| patch::sides(&text));
 
     let mut out = match (recipe.built_in.clone(), sides) {
-        (None, Err(e)) => broken(recipe, &e),
+        (None, Err(e)) => broken(recipe, e),
         (None, Ok((_, edited))) => {
             let mut recipe = recipe;
             recipe.state = State::Broken(String::from(
@@ -277,7 +274,7 @@ fn load_patched(recipe: Recipe, fs: &dyn Filesystem, dir: &Path) -> Recipe {
             recipe.text = edited;
             recipe
         }
-        (Some(built_in), Err(e)) => recipe.in_conflict(built_in.clone(), built_in, describe(&e)),
+        (Some(built_in), Err(e)) => recipe.in_conflict(built_in.clone(), built_in, describe(e)),
         (Some(built_in), Ok((base, edited))) => {
             let is_current = base == built_in;
 
@@ -294,7 +291,7 @@ fn load_patched(recipe: Recipe, fs: &dyn Filesystem, dir: &Path) -> Recipe {
                     Err(e) if !is_current => {
                         let reason = format!(
                             "what you have changed does not work along with what has changed in the one that is built in, which is used instead: {}",
-                            describe(&e)
+                            describe(e)
                         );
                         recipe.in_conflict(built_in, text, reason)
                     }
@@ -309,12 +306,13 @@ fn load_patched(recipe: Recipe, fs: &dyn Filesystem, dir: &Path) -> Recipe {
     out
 }
 
-fn broken(mut recipe: Recipe, e: &anyhow::Error) -> Recipe {
+fn broken(mut recipe: Recipe, e: Error) -> Recipe {
     recipe.state = State::Broken(describe(e));
     recipe
 }
 
-fn describe(e: &anyhow::Error) -> String {
+fn describe(e: Error) -> String {
+    let e = anyhow::Error::from(e);
     format!("{e:#}").trim_end().to_owned()
 }
 
@@ -336,7 +334,7 @@ fn path(dir: &Path, name: &str, extension: &str) -> PathBuf {
 /// Make sure that something can be the name of a recipe.
 pub fn check_name(name: &str) -> Result<()> {
     if identify::clean(name).as_deref() != Some(name) {
-        bail!("the name of a recipe can only have letters, digits, `-`, `_`, `.` and `+`");
+        fail!(Message::BadRecipeName);
     }
 
     Ok(())
@@ -409,14 +407,24 @@ fn normalize(text: &str) -> String {
     text
 }
 
+fn read(fs: &dyn Filesystem, path: &Path) -> Result<String> {
+    fs.read_to_string(path).with_context(|| Message::Reading {
+        path: path.to_owned(),
+    })
+}
+
 fn write(fs: &dyn Filesystem, path: &Path, text: &str) -> Result<()> {
-    expose::write(fs, path, text.as_bytes()).with_context(|| format!("writing {}", path.display()))
+    expose::write(fs, path, text.as_bytes()).with_context(|| Message::Writing {
+        path: path.to_owned(),
+    })
 }
 
 fn remove_file(fs: &dyn Filesystem, path: &Path) -> Result<()> {
     match fs.remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
-            Err(e).with_context(|| format!("removing {}", path.display()))
+            Err(e).with_context(|| Message::Removing {
+                path: path.to_owned(),
+            })
         }
         _ => Ok(()),
     }

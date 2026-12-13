@@ -4,8 +4,10 @@
 //! those around what is different. That makes it possible to tell what it was
 //! made from, so that it can be merged with what is built in by then.
 
-use anyhow::{Context, Result, bail};
+use because::Context;
 use similar::{ConflictStyle, TextDiff, TextMerge};
+
+use crate::error::{Message, Result, fail};
 
 /// What is first on a line where there is a conflict.
 const MARKER: &str = "<<<<<<< ";
@@ -36,10 +38,11 @@ pub fn sides(patch: &str) -> Result<(String, String)> {
         .lines()
         .skip_while(|line| line.starts_with("--- ") || line.starts_with("+++ "));
 
-    let header = lines.next().context("there is nothing in the patch")?;
+    let header = lines.next().context(Message::EmptyPatch)?;
 
-    let [old, new] = counts(header)
-        .with_context(|| format!("expected all lines from the first one, but got {header:?}"))?;
+    let [old, new] = counts(header).with_context(|| Message::PartialPatch {
+        header: header.to_owned(),
+    })?;
 
     let (mut base, mut edited) = (String::new(), String::new());
 
@@ -54,7 +57,9 @@ pub fn sides(patch: &str) -> Result<(String, String)> {
             // Some editors remove spaces at the end of lines.
             (&mut [&mut base, &mut edited][..], line)
         } else {
-            bail!("{line:?} does not belong in the patch");
+            fail!(Message::NotInPatch {
+                line: line.to_owned()
+            });
         };
 
         for side in sides {
@@ -64,7 +69,7 @@ pub fn sides(patch: &str) -> Result<(String, String)> {
     }
 
     if [base.lines().count(), edited.lines().count()] != [old, new] {
-        bail!("there are lines missing from the patch, or too many of them");
+        fail!(Message::PatchLines);
     }
 
     Ok((base, edited))
