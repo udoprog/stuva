@@ -38,12 +38,18 @@ fn word(decision: Option<Decision>) -> &'static str {
     }
 }
 
-/// Write a listing of what is in the package `name`.
-pub fn write(name: &str, rows: &[Row]) -> String {
+/// Write a listing of what is in the package `name`, which is only what is extra
+/// if `only_extra`.
+pub fn write(name: &str, rows: &[Row], only_extra: bool) -> String {
+    let what = match only_extra {
+        true => "extra, which is that they did not come with it",
+        false => "extra, changed or already decided on",
+    };
+
     let mut out = format!(
-        "# These files in {name} are extra, changed or already decided on. Change the first\n\
-         # word of a line to decide what happens to them, then save and close. There is\n\
-         # more help at the end.\n"
+        "# These files in {name} are {what}.\n\
+         # Change the first word of a line to decide what happens to them, then save and\n\
+         # close. There is more help at the end.\n"
     );
 
     if rows.is_empty() {
@@ -222,7 +228,7 @@ mod tests {
 
         for decision in [None, Some(Keep), Some(Ignore)] {
             let rows = odd.map(|path| row(path, decision, &["x\nkeep y"]));
-            let text = write("tool", &rows);
+            let text = write("tool", &rows, false);
             let read = parse("tool", &text).unwrap();
             assert_eq!(read.len(), odd.len(), "{text}");
 
@@ -231,7 +237,7 @@ mod tests {
             }
         }
 
-        assert!(parse("tool", &write("tool", &[])).unwrap().is_empty());
+        assert!(parse("tool", &write("tool", &[], true)).unwrap().is_empty());
     }
 
     #[test]
@@ -242,6 +248,7 @@ mod tests {
         let text = write(
             "tool",
             &[row("logs/", None, &files), row("my saves", Some(Keep), &[])],
+            false,
         );
 
         let lines = text.lines().skip(3).collect::<Vec<_>>();

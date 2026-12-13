@@ -437,6 +437,10 @@ enum FilesCommand {
     Edit {
         /// The name of the package.
         package: String,
+        /// Only list extra files, which are those that did not come with the
+        /// package.
+        #[arg(long)]
+        extra: bool,
         #[command(flatten)]
         dry: DryRunArgs,
     },
@@ -1333,8 +1337,8 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
         Command::Files { command } => {
             let (package, mut paths, decision, extra) = match command {
                 // Nothing has to be locked while it is being edited.
-                FilesCommand::Edit { package, .. } => {
-                    let (name, decided) = app.edit_files(env, &package).await?;
+                FilesCommand::Edit { package, extra, .. } => {
+                    let (name, decided) = app.edit_files(env, &package, extra).await?;
 
                     if decided.is_empty() {
                         tracing::info!("nothing was changed in {name}");

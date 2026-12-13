@@ -23,9 +23,19 @@ struct Found {
     differences: BTreeMap<String, (Difference, BTreeSet<String>)>,
     /// Whether there is more than one version.
     several: bool,
+    /// Whether only what is extra matters.
+    only_extra: bool,
 }
 
 impl Found {
+    /// Leave out everything that is not extra.
+    fn only_extra(mut self) -> Self {
+        let is_extra = |difference: &Difference| difference.change == Change::Added;
+        self.differences.retain(|_, (d, _)| is_extra(d));
+        self.only_extra = true;
+        self
+    }
+
     fn undecided(&self, change: Change) -> impl Iterator<Item = &str> {
         let all = self.differences.values().map(|(difference, _)| difference);
 
@@ -86,6 +96,11 @@ impl Found {
                     .map(|d| d.path.as_str())
                     .filter(|path| matcher.closeness(path).is_some())
                     .collect::<Vec<_>>();
+
+                // It is about something else, if it is about anything at all.
+                if self.only_extra && files.is_empty() {
+                    continue;
+                }
 
                 let is_itself = matches!(files.as_slice(), [file] if file == rule);
 
@@ -171,6 +186,7 @@ impl App {
             files: Vec::new(),
             differences: BTreeMap::new(),
             several: installs.len() > 1,
+            only_extra: false,
         };
 
         for install in &installs {
@@ -255,13 +271,19 @@ impl App {
     }
 
     /// Have the user decide about what is added or changed in a package in their
-    /// editor. Returns what is decided differently.
+    /// editor, or only about what is extra. Returns what is decided differently.
     pub async fn edit_files(
         &self,
         env: &Env,
         spec: &str,
+        only_extra: bool,
     ) -> Result<(String, Vec<(String, Option<Decision>)>)> {
-        let found = self.found(spec).await?;
+        let mut found = self.found(spec).await?;
+
+        if only_extra {
+            found = found.only_extra();
+        }
+
         let name = found.name.clone();
 
         if !self.ui.can_ask() {
@@ -273,7 +295,7 @@ impl App {
         // It gets the terminal to itself.
         self.ui.close();
 
-        let mut text = listing::write(&name, &found.rows());
+        let mut text = listing::write(&name, &found.rows(), only_extra);
 
         let decided = loop {
             let (env, file, before) = (env.clone(), format!("{name}.conf"), text);

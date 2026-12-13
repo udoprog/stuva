@@ -1140,3 +1140,44 @@ async fn verifying_tells_how_to_decide() {
     }
     assert!(!env.ok(&["verify"]).await.stderr.contains("files edit"));
 }
+
+#[tokio::test]
+async fn edits_only_what_is_extra() {
+    let mut env = Env::new().await;
+    env.install_app().await;
+    env.ok(&["files", "keep", "app", "saves", "app.ini", "nothing"])
+        .await;
+    env.save("1.0/app.ini", "mine");
+    env.save("1.0/data/info", "mine");
+    env.save("1.0/saves/a", "a");
+    env.save("1.0/notes", "b");
+
+    let seen = editing(&mut env, "perl -pi -e 's/^[ku]\\w+/i/' \"$1\"");
+    let edit = &["files", "edit", "app", "--extra"];
+    let output = env.answer(edit, "").await;
+    assert!(output.ok, "{output:#?}");
+    let text = take(&seen);
+    let rows = text
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.is_empty());
+
+    assert_eq!(
+        rows.collect::<Vec<_>>(),
+        [
+            "undecided notes  # undecided, extra",
+            "keep      saves  # kept, extra",
+        ],
+        "{text}"
+    );
+
+    // What is not in there is as it was.
+    let output = env.ok(&["files", "ls"]).await.stdout;
+    for expected in [
+        "kept       modified  app.ini\n",
+        "undecided  modified  data/info\n",
+        "ignored    added     notes\n",
+        "ignored    added     saves/a\n",
+    ] {
+        assert!(output.contains(expected), "{output}");
+    }
+}

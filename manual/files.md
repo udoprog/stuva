@@ -99,7 +99,10 @@ Nothing happens to lines that you remove or leave as they are, so remove
 everything if you change your mind. If there is a mistake in it then nothing is
 changed, and you can go back to correct it.
 
-To decide on everything that is extra at once, use `--extra`:
+With `--extra` the list only has what is extra, and what has been decided about
+that.
+
+To decide on everything that is extra at once, use the same option here:
 
 ```sh
 stuva files ignore game --extra
