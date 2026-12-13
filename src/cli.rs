@@ -162,8 +162,8 @@ enum Command {
         dry: DryRunArgs,
     },
     /// List what is installed.
-    #[command(visible_alias = "ls")]
-    List,
+    #[command(visible_alias = "list")]
+    Ls,
     /// Show everything about what is installed.
     Info {
         /// What to show, as <name> for all versions or <name>@<version>.
@@ -206,8 +206,8 @@ enum Command {
     /// Programs for Windows have a Wine prefix, which is removed along with the
     /// last install of the package. That includes anything which was saved in
     /// it.
-    #[command(visible_alias = "rm")]
-    Remove {
+    #[command(visible_alias = "remove")]
+    Rm {
         /// What to remove, as <name>@<version> or <name> for all versions.
         #[arg(required = true, value_name = "PACKAGE")]
         packages: Vec<String>,
@@ -324,7 +324,7 @@ impl Command {
                 command:
                     EntryCommand::Add { dry, .. }
                     | EntryCommand::Edit { dry, .. }
-                    | EntryCommand::Remove { dry, .. },
+                    | EntryCommand::Rm { dry, .. },
             }
             | Self::Files {
                 command:
@@ -332,11 +332,11 @@ impl Command {
                     | FilesCommand::Ignore { dry, .. }
                     | FilesCommand::Forget { dry, .. },
             }
-            | Self::Remove { dry, .. }
+            | Self::Rm { dry, .. }
             | Self::Prune { dry, .. }
             | Self::Verify { dry, .. }
             | Self::Wine {
-                command: WineCommand::Add { dry, .. } | WineCommand::Remove { dry, .. },
+                command: WineCommand::Add { dry, .. } | WineCommand::Rm { dry, .. },
             }
             | Self::Cache {
                 command: CacheCommand::Clear { dry },
@@ -401,8 +401,8 @@ enum FilesCommand {
         paths: Vec<String>,
     },
     /// List every file that has been added, changed or removed.
-    #[command(visible_alias = "ls")]
-    List {
+    #[command(visible_alias = "list")]
+    Ls {
         /// What to look at, as <name> for all versions or <name>@<version>. This
         /// is everything by default.
         #[arg(value_name = "PACKAGE")]
@@ -479,8 +479,8 @@ enum EntryCommand {
         name: String,
     },
     /// List what packages are run by.
-    #[command(visible_alias = "ls")]
-    List {
+    #[command(visible_alias = "list")]
+    Ls {
         /// The name of a package, which is all of them by default.
         package: Option<String>,
     },
@@ -488,8 +488,8 @@ enum EntryCommand {
     ///
     /// Something which stuva came up with on its own stays removed when the
     /// package is updated.
-    #[command(visible_alias = "rm")]
-    Remove {
+    #[command(visible_alias = "remove")]
+    Rm {
         /// The name of the package.
         package: String,
         /// What it is run by.
@@ -615,8 +615,8 @@ fn title(text: &str) -> Result<String, &'static str> {
 #[derive(Subcommand)]
 enum WineCommand {
     /// List every Wine and Proton, with the one that is used marked by a `*`.
-    #[command(visible_alias = "ls")]
-    List,
+    #[command(visible_alias = "list")]
+    Ls,
     /// Add a Wine or Proton which is somewhere else than where stuva looks.
     ///
     /// This does not change which one is used. `stuva entry edit --wine` does.
@@ -630,8 +630,8 @@ enum WineCommand {
         dry: DryRunArgs,
     },
     /// Forget about a Wine or Proton that you have added. It is not deleted.
-    #[command(visible_alias = "rm")]
-    Remove {
+    #[command(visible_alias = "remove")]
+    Rm {
         /// What it is called.
         name: String,
         #[command(flatten)]
@@ -642,8 +642,8 @@ enum WineCommand {
 #[derive(Subcommand)]
 enum CacheCommand {
     /// List the archives in the cache.
-    #[command(visible_alias = "ls")]
-    List,
+    #[command(visible_alias = "list")]
+    Ls,
     /// Remove all archives from the cache.
     Clear {
         #[command(flatten)]
@@ -893,7 +893,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 .await?;
             Ok(true)
         }
-        Command::List => {
+        Command::Ls => {
             let installs = app.db.installs().await?;
             ui.close();
 
@@ -993,7 +993,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 ui.print(&text);
                 Ok(true)
             }
-            EntryCommand::List { package } => {
+            EntryCommand::Ls { package } => {
                 let listed = app.list_entrypoints(package.as_deref()).await?;
                 let any = !listed.is_empty();
                 ui.close();
@@ -1018,7 +1018,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
 
                 Ok(true)
             }
-            EntryCommand::Remove { package, name, .. } => {
+            EntryCommand::Rm { package, name, .. } => {
                 let _lock = app.lock().await?;
                 app.remove_entrypoint(&package, &name).await?;
                 Ok(true)
@@ -1037,7 +1037,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                     ui.print(&text);
                     return Ok(true);
                 }
-                FilesCommand::List { packages } => {
+                FilesCommand::Ls { packages } => {
                     let installs = select(&app, &packages).await?;
                     let differing = app.differing(installs).await?;
                     let any = !differing.is_empty();
@@ -1070,7 +1070,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
             app.decide(&package, &paths, decision).await?;
             Ok(true)
         }
-        Command::Remove {
+        Command::Rm {
             packages, force, ..
         } => {
             let _lock = app.lock().await?;
@@ -1210,7 +1210,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
             Ok(finish(ui, results))
         }
         Command::Wine { command } => match command {
-            WineCommand::List => {
+            WineCommand::Ls => {
                 let wines = app.wines(env).await?;
                 ui.close();
 
@@ -1240,14 +1240,14 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 app.add_wine(env, &path, name).await?;
                 Ok(true)
             }
-            WineCommand::Remove { name, .. } => {
+            WineCommand::Rm { name, .. } => {
                 let _lock = app.lock().await?;
                 app.remove_wine(env, &name).await?;
                 Ok(true)
             }
         },
         Command::Cache { command } => match command {
-            CacheCommand::List => {
+            CacheCommand::Ls => {
                 let archives = app.db.archives().await?;
                 ui.close();
 
@@ -1416,7 +1416,29 @@ mod tests {
 
     #[test]
     fn command_line() {
-        Opts::command().debug_assert();
+        let cmd = Opts::command();
+        cmd.clone().debug_assert();
+
+        // `ls` and `rm` are the primary names, with `list` and `remove` as aliases.
+        for (path, primary, alias) in [
+            (&[][..], "ls", "list"),
+            (&[], "rm", "remove"),
+            (&["files"], "ls", "list"),
+            (&["entry"], "ls", "list"),
+            (&["entry"], "rm", "remove"),
+            (&["wine"], "ls", "list"),
+            (&["wine"], "rm", "remove"),
+            (&["cache"], "ls", "list"),
+        ] {
+            let mut sub = &cmd;
+            for part in path {
+                sub = sub.find_subcommand(part).unwrap();
+            }
+
+            let found = sub.find_subcommand(primary).unwrap();
+            assert_eq!(found.get_name(), primary);
+            assert!(found.get_visible_aliases().any(|a| a == alias));
+        }
     }
 
     #[test]
