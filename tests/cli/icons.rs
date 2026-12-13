@@ -466,7 +466,6 @@ async fn what_can_not_be_used() {
 
     env.put(env.path("text.png"), b"text");
     env.put(env.path("page.svg"), b"<html/>");
-    env.put(env.path("large.svg"), vec![b' '; 2 * 1024 * 1024 + 1]);
 
     for (path, expected) in [
         ("missing.png", "reading the icon /root/missing.png: "),
@@ -476,7 +475,6 @@ async fn what_can_not_be_used() {
             "/root/text.png can't be used as an icon: it is not a PNG, SVG or .ico file",
         ),
         ("page.svg", "it is XML, but not an SVG"),
-        ("large.svg", "it is larger than 2.0 MiB"),
     ] {
         for args in [
             ["entry", "edit", "apps", "app", "--icon", path],

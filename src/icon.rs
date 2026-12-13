@@ -26,11 +26,12 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const ICO: &[u8] = &[0, 0, 1, 0];
 const SVG_NAMESPACE: &str = "http://www.w3.org/2000/svg";
 
-/// How large the file of an icon can be.
+/// How large the file of an icon can be, unless the user has chosen it.
 pub const MAX_SIZE: u64 = 2 * 1024 * 1024;
 
-/// The widest icon there is any use for. Others claim to be larger in order to
-/// use up memory.
+/// The widest icon there is any use for. Those that the user has chosen are made
+/// smaller if they are larger than this. Others are not used, since they could
+/// claim to be that in order to use up memory.
 const MAX_WIDTH: u32 = 1024;
 
 /// How many of the icons in a program are named if there is no such icon.
@@ -190,8 +191,9 @@ impl Image {
 
     /// Read an icon that the user has chosen from the first of `places` that
     /// there is something at. This can also be a program for Windows, perhaps
-    /// followed by `#` and what one of the icons in it goes by. This also returns
-    /// what it could be called.
+    /// followed by `#` and what one of the icons in it goes by. One that is larger
+    /// than there is any use for is made smaller. This also returns what it could
+    /// be called.
     pub fn choose(fs: &dyn Filesystem, places: &[PathBuf]) -> Result<(Self, String)> {
         let first = places.first().context("there is nowhere to look")?;
         let found = places.iter().find_map(|place| locate(fs, place));
@@ -204,8 +206,8 @@ impl Image {
             let mut file = fs.open(path)?;
             (&mut file).take(MAX_SIZE + 1).read_to_end(&mut data)?;
 
-            // There is a lot more than icons in these.
-            if data.starts_with(exe::MAGIC) {
+            // Anything else, such as a device, might never end.
+            if is_file(fs, path) || data.starts_with(exe::MAGIC) {
                 file.read_to_end(&mut data)?;
             }
 
@@ -219,7 +221,7 @@ impl Image {
             Some(name) => Err(anyhow!(
                 "it is not a program for Windows, so there is no icon {name} in it"
             )),
-            None => Self::parse(data),
+            None => Self::parse_chosen(data).and_then(Self::shrink),
         };
 
         let image =
@@ -278,21 +280,43 @@ impl Image {
         Some(reader.info().size())
     }
 
+    /// Make it as large as there is any use for, if it is larger.
+    fn shrink(self) -> Result<Self> {
+        if self
+            .size()
+            .is_none_or(|(width, height)| width.max(height) <= MAX_WIDTH)
+        {
+            return Ok(self);
+        }
+
+        let image = resize::decode(&self.data).map(|image| resize::within(&image, MAX_WIDTH));
+        let data = image.and_then(|image| png(&image, None));
+        Ok(Self::new(Format::Png, data.context("it can't be resized")?))
+    }
+
+    /// Parse an icon out of a package, which is not used if it is too large.
     pub fn parse(data: Vec<u8>) -> Result<Self> {
         if data.len() as u64 > MAX_SIZE {
             bail!("it is larger than {}", bytes(MAX_SIZE));
         }
 
+        Self::parse_within(data, MAX_WIDTH)
+    }
+
+    /// Parse an icon that the user has chosen, however large it is.
+    pub fn parse_chosen(data: Vec<u8>) -> Result<Self> {
+        Self::parse_within(data, u32::MAX)
+    }
+
+    fn parse_within(data: Vec<u8>, max: u32) -> Result<Self> {
         if data.starts_with(PNG) {
-            check_png(&data)?;
+            check_png(&data, max)?;
             return Ok(Self::new(Format::Png, data));
         }
 
         if data.starts_with(ICO) {
-            let image = from_ico(&data).and_then(|image| png(&image, None));
-            let image = image.with_context(|| {
-                format!("there is no image in it which is intact and at most {MAX_WIDTH} pixels wide and high")
-            })?;
+            let image = from_ico(&data, max).and_then(|image| png(&image, None));
+            let image = image.context("there is no image in it which can be used")?;
             return Ok(Self::new(Format::Png, image));
         }
 
@@ -342,19 +366,19 @@ pub fn house(comment: &str) -> Vec<u8> {
         .into_bytes()
 }
 
-fn check_png(data: &[u8]) -> Result<()> {
+fn check_png(data: &[u8], max: u32) -> Result<()> {
     let context = "it is a PNG which is damaged";
     let mut reader = png::Decoder::new(Cursor::new(data))
         .read_info()
         .context(context)?;
     let (width, height) = reader.info().size();
 
-    if width > MAX_WIDTH || height > MAX_WIDTH {
-        bail!("it is {width}x{height}, and the largest that works is {MAX_WIDTH}x{MAX_WIDTH}");
+    if width > max || height > max {
+        bail!("it is {width}x{height}, and the largest that works is {max}x{max}");
     }
 
-    let size = reader.output_buffer_size().context(context)?;
-    reader.next_frame(&mut vec![0; size]).context(context)?;
+    // One at a time, since it might not be as large as it claims to be.
+    while reader.next_row().context(context)?.is_some() {}
     Ok(())
 }
 
@@ -374,8 +398,9 @@ fn check_svg(text: &str) -> Result<()> {
     Ok(())
 }
 
-/// The largest image in an `.ico` file.
-fn from_ico(data: &[u8]) -> Option<IconImage> {
+/// The largest image in an `.ico` file, out of those which are at most `max`
+/// pixels wide and high.
+fn from_ico(data: &[u8], max: u32) -> Option<IconImage> {
     let (header, entries) = data.split_first_chunk::<6>()?;
     let [.., count0, count1] = *header;
     let count = usize::from(u16::from_le_bytes([count0, count1]));
@@ -390,7 +415,7 @@ fn from_ico(data: &[u8]) -> Option<IconImage> {
                 let [info @ .., s0, s1, s2, s3, o0, o1, o2, o3] = entry;
                 let size = usize::try_from(u32::from_le_bytes([*s0, *s1, *s2, *s3])).ok()?;
                 let start = usize::try_from(u32::from_le_bytes([*o0, *o1, *o2, *o3])).ok()?;
-                decode(info, data.get(start..start.checked_add(size)?)?)
+                decode_within(info, data.get(start..start.checked_add(size)?)?, max)
             }),
     )
 }
@@ -407,6 +432,10 @@ pub fn largest(images: impl Iterator<Item = (u16, IconImage)>) -> Option<IconIma
 /// Decode an image out of an icon, where `info` is what it says about it before
 /// telling where it is.
 pub fn decode(info: &[u8; 8], image: &[u8]) -> Option<(u16, IconImage)> {
+    decode_within(info, image, MAX_WIDTH)
+}
+
+fn decode_within(info: &[u8; 8], image: &[u8], max: u32) -> Option<(u16, IconImage)> {
     let [.., bits0, bits1] = info;
 
     let mut file = vec![0, 0, 1, 0, 1, 0];
@@ -418,7 +447,7 @@ pub fn decode(info: &[u8; 8], image: &[u8]) -> Option<(u16, IconImage)> {
     let icon = IconDir::read(Cursor::new(file)).ok()?;
     let entry = icon.entries().first()?;
 
-    if entry.width() > MAX_WIDTH || entry.height() > MAX_WIDTH {
+    if entry.width() > max || entry.height() > max {
         return None;
     }
 
@@ -515,6 +544,38 @@ mod tests {
         assert!(Image::parse(large.clone()).is_ok());
         large.push(0);
         fails(large, "it is larger than 2.0 MiB");
+    }
+
+    #[test]
+    fn larger_than_there_is_use_for() {
+        let wide = IconImage::from_rgba_data(3000, 1500, [9, 8, 7, 255].repeat(3000 * 1500));
+        let chosen = Image::parse_chosen(png(&wide, None).unwrap()).unwrap();
+        assert_eq!(chosen.size(), Some((3000, 1500)));
+
+        let small = chosen.shrink().unwrap();
+        assert_eq!(small.size(), Some((1024, 512)));
+        let read = IconImage::read_png(Cursor::new(&small.data)).unwrap();
+        assert!(
+            read.rgba_data()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [9, 8, 7, 255])
+        );
+        // Which it is left as from then on.
+        assert_eq!(small.clone().shrink().unwrap(), small);
+
+        let thin = IconImage::from_rgba_data(5000, 1, [1; 4].repeat(5000));
+        let thin = Image::parse_chosen(png(&thin, None).unwrap()).unwrap();
+        assert_eq!(thin.shrink().unwrap().size(), Some((1024, 1)));
+
+        // The size that it claims to have is not made room for.
+        let mut data = Vec::new();
+        let mut encoder = png::Encoder::new(&mut data, 2_000_000, 2_000_000);
+        encoder.set_color(png::ColorType::Rgba);
+        drop(encoder.write_header().unwrap());
+        let error = Image::parse_chosen(data).unwrap_err();
+        assert!(format!("{error:#}").contains("damaged"), "{error:#}");
     }
 
     #[test]

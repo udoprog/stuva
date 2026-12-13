@@ -297,3 +297,31 @@ async fn in_the_way() {
     assert!(env.listed().await.is_empty());
     assert_eq!(env.read(&path), b"mine");
 }
+
+/// How large a file is does not matter, since it is resized anyway.
+#[tokio::test]
+async fn larger_than_there_is_use_for() {
+    let env = Env::new().await;
+    env.in_menu("a").await;
+
+    env.put(
+        env.path("large.png"),
+        png(1280, 1280, |_, _| [9, 8, 7, 255]),
+    );
+    env.ok(&["asset", "add", "large.png"]).await;
+    let info = env.ok(&["asset", "info", "large"]).await.stdout;
+    assert!(info.contains("PNG of 1024x1024\n"), "{info}");
+    env.ok(&["asset", "add", "large.png"]).await;
+    env.remove(env.path("large.png"));
+    env.choose("a", "large").await;
+    assert_eq!(env.fs.list(env.path(THEME)).len(), 8);
+
+    // More than what is read of those in packages.
+    let svg = format!("{SVG}<!-- {} -->", "a".repeat(3 * 1024 * 1024));
+    env.put(env.path("large.svg"), svg);
+    env.ok(&["asset", "edit", "large", "--path", "large.svg"])
+        .await;
+    let info = env.ok(&["asset", "info", "large"]).await.stdout;
+    assert!(info.contains("type      SVG\n"), "{info}");
+    env.verifies().await;
+}

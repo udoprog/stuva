@@ -33,8 +33,26 @@ pub fn every_size(image: &IconImage) -> Vec<IconImage> {
     SIZES
         .into_iter()
         .take_while(|size| enough.is_none_or(|enough| *size <= enough))
-        .map(|size| resize(&image, size))
+        .map(|size| resize(&image, size, size))
         .collect()
+}
+
+/// Make an image which is larger than `max` in any direction fit in that, with
+/// the same proportions.
+pub fn within(image: &IconImage, max: u32) -> IconImage {
+    let (width, height) = (image.width(), image.height());
+    let longest = width.max(height).max(1);
+
+    if longest <= max {
+        return image.clone();
+    }
+
+    let scaled = |size: u32| {
+        let size = f64::from(size) * f64::from(max) / f64::from(longest);
+        (size.round() as u32).max(1)
+    };
+
+    resize(image, scaled(width), scaled(height))
 }
 
 /// Decode a PNG of any type.
@@ -144,26 +162,28 @@ fn background(image: &IconImage) -> Pixel {
     }
 }
 
-/// Resize an image which is square.
-fn resize(image: &IconImage, size: u32) -> IconImage {
-    if image.width() == size {
+fn resize(image: &IconImage, width: u32, height: u32) -> IconImage {
+    if (image.width(), image.height()) == (width, height) {
         return image.clone();
     }
 
-    let weights = weights(image.width(), size);
-
     // The color of what is transparent means nothing, so it must not leak into
     // what is next to it.
-    let pixels = image.rgba_data().as_chunks::<4>().0.iter();
-    let pixels = pixels.map(|pixel| {
+    let premultiply = |pixel: &Pixel| {
         let [r, g, b, a] = pixel.map(f32::from);
         let alpha = a / 255.0;
         [r * alpha, g * alpha, b * alpha, a]
-    });
+    };
+
+    let pixels = image.rgba_data().as_chunks::<4>().0;
+    let (across, down) = (
+        weights(image.width(), width),
+        weights(image.height(), height),
+    );
 
     // Each of these also turns it on its side.
-    let pixels = scale(&pixels.collect::<Vec<_>>(), image.width(), &weights);
-    let pixels = scale(&pixels, image.width(), &weights);
+    let pixels = scale(pixels, image.width(), &across, premultiply);
+    let pixels = scale(&pixels, image.height(), &down, |pixel| *pixel);
 
     let out = pixels.into_iter().flat_map(|[r, g, b, a]| {
         let a = a.clamp(0.0, 255.0);
@@ -172,11 +192,16 @@ fn resize(image: &IconImage, size: u32) -> IconImage {
         [color(r), color(g), color(b), a].map(|c| c.round() as u8)
     });
 
-    IconImage::from_rgba_data(size, size, out.collect())
+    IconImage::from_rgba_data(width, height, out.collect())
 }
 
 /// Scale every row, which then are the columns of what is returned.
-fn scale(pixels: &[[f32; 4]], width: u32, weights: &[(usize, Vec<f32>)]) -> Vec<[f32; 4]> {
+fn scale<T>(
+    pixels: &[T],
+    width: u32,
+    weights: &[(usize, Vec<f32>)],
+    parts: impl Fn(&T) -> [f32; 4],
+) -> Vec<[f32; 4]> {
     let mut out = Vec::new();
 
     for (start, weights) in weights {
@@ -184,7 +209,7 @@ fn scale(pixels: &[[f32; 4]], width: u32, weights: &[(usize, Vec<f32>)]) -> Vec<
             let mut sum = [0.0; 4];
 
             for (pixel, weight) in row.iter().skip(*start).zip(weights) {
-                for (sum, value) in sum.iter_mut().zip(pixel) {
+                for (sum, value) in sum.iter_mut().zip(parts(pixel)) {
                     *sum += value * weight;
                 }
             }

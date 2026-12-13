@@ -74,7 +74,7 @@ impl App {
 
                 Described {
                     path: dirs.asset(&asset),
-                    image: data.and_then(|data| Image::parse(data).ok()),
+                    image: data.and_then(|data| Image::parse_chosen(data).ok()),
                     users: users.collect(),
                     asset,
                 }

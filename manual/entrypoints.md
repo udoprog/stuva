@@ -258,8 +258,8 @@ Windows](#icons-in-programs-for-windows), to show in the menu of applications:
 ```
 
 What the file is gets determined from what is in it, and not from what it is
-called. It can be at most 2 MiB, and a PNG at most 1024 pixels wide and high. The
-largest image in an `.ico` file is used, and turned into a PNG.
+called. It can be of any size. The largest image in an `.ico` file is used, and
+turned into a PNG.
 
 Menus show icons in all kinds of sizes, so a PNG is resized to each of the common
 ones from 16 to 512 pixels, up to the first that nothing is lost in. One that is
@@ -268,7 +268,8 @@ pixels have the same color then that is what goes around it, and otherwise it is
 transparent. An SVG is used as it is. They are in `~/.local/share/icons/hicolor`,
 which is where every desktop looks for them, as `stuva-<name>`.
 
-stuva keeps a copy of the file, so you can move or remove it after that. It is
+stuva keeps a copy of the file, so you can move or remove it after that. The copy
+of a PNG is at most 1024 pixels wide and high, which is all there is use for. It is
 added to the [assets](#assets) of the package, so it is used for every version and
 is there until you remove it or the last install of the package.
 
