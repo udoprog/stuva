@@ -115,7 +115,7 @@ impl Env {
         self.put(self.recipe_path(name), text);
     }
 
-    fn recipe_path(&self, name: &str) -> std::path::PathBuf {
+    fn recipe_path(&self, name: &str) -> PathBuf {
         self.path(&format!("config/stuva/recipes/{name}.toml"))
     }
 

@@ -204,7 +204,7 @@ mod tests {
     fn program(path: &Path) {
         write(
             path,
-            "#!/bin/sh\necho \"$0|${WINEPREFIX:-none}|$PWD|$(env | grep -c -e ^stuva_ -e ^file= -e ^link=)|$*\"\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$0|${WINEPREFIX:-none}|$PWD|$(env | grep -c -e ^stuva_ -e ^file= -e ^link=)|$*\"\n",
         );
     }
 

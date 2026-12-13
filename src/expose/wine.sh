@@ -89,7 +89,7 @@ esac
 
 if [ -z "$proton" ]; then
     [ -n "${STUVA_WINE:-}" ] || [ -z "$chosen" ] || gone "there is none in Steam"
-    echo "$0: this is a program for Windows, which needs Wine, or Proton from Steam, to be installed" >&2
+    printf '%s: this is a program for Windows, which needs Wine, or Proton from Steam, to be installed\n' "$0" >&2
     exit 127
 fi
 
