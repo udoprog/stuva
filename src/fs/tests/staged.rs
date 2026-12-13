@@ -645,6 +645,47 @@ fn keeps_what_is_saved_while_applying() {
     assert_eq!(base.list("/new"), [p("/new/a"), p("/new/saved")]);
 }
 
+/// How much there is to look up for each file does not depend on how deep it is,
+/// nor does it grow with every filesystem that is on top of another one.
+#[test]
+fn looks_up_directories_once() {
+    const FILES: usize = 100;
+
+    let count = |dir: &str, layers: usize| {
+        let base = MemoryFs::new();
+
+        for n in 0..FILES {
+            base.put(format!("{dir}/from/{n}"), b"").unwrap();
+        }
+
+        let mut fs: Arc<dyn Filesystem> = Arc::new(base.clone());
+
+        for _ in 0..layers {
+            fs = Arc::new(StagedFs::new(fs));
+        }
+
+        let [from, to] = ["from", "to"].map(|name| p(dir).join(name));
+        fs.create_dir_all(&to).unwrap();
+        base.looked();
+
+        for entry in fs.read_dir(&from).unwrap() {
+            fs.metadata(&entry.path).unwrap();
+            let to = to.join(entry.path.file_name().unwrap());
+            fs.hard_link(&entry.path, &to).unwrap();
+        }
+
+        base.looked()
+    };
+
+    let shallow = count("/a", 1);
+    assert!(shallow <= FILES * 4, "{shallow}");
+
+    for layers in 1..=3 {
+        let deep = count("/a/b/c/d/e/f/g/h/i/j/k/l/m/n/o/p", layers);
+        assert!(deep <= shallow * layers + 100, "{layers}: {deep}");
+    }
+}
+
 #[test]
 fn identifies_names_in_base() {
     let (base, _) = with(&["/a", "/other"]);
@@ -727,6 +768,26 @@ fn step(env: &Env, what: usize, a: &str, b: &str) -> Result<(), ErrorKind> {
     result.map_err(|e| e.kind())
 }
 
+/// Where a path leads, what is there, and what is in it.
+fn leads(env: &Env, path: &str) -> Option<(PathBuf, Kind, Vec<PathBuf>)> {
+    let path = env.path(path);
+    let real = env.fs.canonicalize(&path).ok()?;
+    let kind = env.fs.metadata(&path).unwrap().kind;
+
+    let mut inside = match env.fs.read_dir(&path) {
+        Ok(entries) => entries.into_iter().map(|entry| entry.path).collect(),
+        Err(_) => Vec::new(),
+    };
+
+    for path in &mut inside {
+        *path = path.strip_prefix(&env.root).unwrap().to_owned();
+    }
+
+    inside.sort();
+    let real = real.strip_prefix(&env.root).unwrap().to_owned();
+    Some((real, kind, inside))
+}
+
 /// The same things are done to a base and to what is staged on top of another
 /// one, which is applied now and then.
 fn random(
@@ -775,6 +836,18 @@ fn random(
         let expected = relative(look(&*plain.fs, &plain.root), &plain.root);
         let found = relative(look(&staged, &env.root), &env.root);
         assert_eq!(found, expected, "{seed}: {log:?}");
+
+        // These go through symbolic links and directories that something has been
+        // done to since they were last used.
+        for _ in 0..8 {
+            let path = match random.next(4) {
+                0 => format!("{}/../{}", random.path(), random.path()),
+                _ => random.path(),
+            };
+
+            let expected = leads(&plain, &path);
+            assert_eq!(leads(&env, &path), expected, "{seed}: {path}: {log:?}");
+        }
 
         if random.next(12) == 0 {
             applies(&staged, &*base, &env.root);

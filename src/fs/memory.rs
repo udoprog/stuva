@@ -36,6 +36,8 @@ struct State {
     later: Option<(usize, Later)>,
     /// Every file that has been opened to read it.
     opened: Vec<PathBuf>,
+    /// How many times something has been looked up with its metadata.
+    looked: usize,
     /// Whether hard links can't be made, and things can't be exchanged.
     basic: bool,
 }
@@ -145,7 +147,7 @@ impl State {
         }
 
         // What is left to resolve, with what comes next at the end.
-        let mut rest = parts(path);
+        let mut rest = parts(path).collect::<Vec<_>>();
         let mut out = PathBuf::from("/");
         let mut followed = 0;
 
@@ -211,15 +213,12 @@ impl State {
 }
 
 /// The components of a path in reverse.
-pub(super) fn parts(path: &Path) -> Vec<OsString> {
-    path.components()
-        .rev()
-        .filter_map(|part| match part {
-            Component::Normal(part) => Some(part.to_owned()),
-            Component::ParentDir => Some(OsString::from("..")),
-            _ => None,
-        })
-        .collect()
+pub(super) fn parts(path: &Path) -> impl Iterator<Item = OsString> {
+    path.components().rev().filter_map(|part| match part {
+        Component::Normal(part) => Some(part.to_owned()),
+        Component::ParentDir => Some(OsString::from("..")),
+        _ => None,
+    })
 }
 
 impl MemoryFs {
@@ -309,6 +308,12 @@ impl MemoryFs {
         std::mem::take(&mut guard(&self.state).opened)
     }
 
+    /// How many times the metadata of something has been asked for since the last
+    /// time.
+    pub fn looked(&self) -> usize {
+        std::mem::take(&mut guard(&self.state).looked)
+    }
+
     /// Has to come before anything is changed.
     fn change(&self) -> io::Result<()> {
         let later = {
@@ -354,7 +359,8 @@ impl MemoryFs {
 
 impl Filesystem for MemoryFs {
     fn metadata(&self, path: &Path) -> io::Result<Metadata> {
-        let state = guard(&self.state);
+        let mut state = guard(&self.state);
+        state.looked = state.looked.saturating_add(1);
 
         Ok(match state.find(&state.resolve(path, false)?)? {
             Node::Dir(id) => Metadata {
