@@ -7,6 +7,7 @@ use std::slice;
 use anyhow::{Context as _, Result, bail};
 
 use crate::app::assets::Described;
+use crate::app::capabilities::Capable;
 use crate::app::{self, App, Listed};
 use crate::assets::Asset;
 use crate::blocking::run_blocking;
@@ -114,6 +115,7 @@ pub async fn describe(app: &App, env: &Env, installs: &[Install]) -> Result<Stri
         }
 
         let rules = app.db.rules(name).await?;
+        let mut allowed = Vec::new();
 
         if rules.keeps() {
             field(&mut out, "  ", "keeps", &rules.keep.join(", "))?;
@@ -128,6 +130,16 @@ pub async fn describe(app: &App, env: &Env, installs: &[Install]) -> Result<Stri
             let classes = classes.map(|c| format!("{} as {}", c.path, c.describe()));
             let classes = classes.collect::<Vec<_>>().join(", ");
             field(&mut out, "  ", "classes", &classes)?;
+        }
+
+        if let Some((install, _)) = &active {
+            for program in app.capable(install, true).await? {
+                if let Some(text) = program.describe() {
+                    let text = format!("{}: {text}", program.name);
+                    field(&mut out, "  ", "allowed", &text)?;
+                    allowed.push(program);
+                }
+            }
         }
 
         let programs = active.iter().flat_map(|(_, exposed)| exposed);
@@ -198,6 +210,10 @@ pub async fn describe(app: &App, env: &Env, installs: &[Install]) -> Result<Stri
             in_use.hints(app, &mut hints, in_menu, replaceable).await?;
 
             hints.wine(name, &programs);
+        }
+
+        for program in &allowed {
+            hints.allowed(name, program);
         }
 
         let package = argument(name);
@@ -676,6 +692,17 @@ pub async fn describe_entry(
         }
     }
 
+    let allowed = match install {
+        Some(install) => app.capable(install, true).await?,
+        None => Vec::new(),
+    };
+
+    let allowed = allowed.iter().find(|program| program.name == name);
+
+    if let Some(text) = allowed.and_then(Capable::describe) {
+        field(&mut out, "  ", "allowed", &text)?;
+    }
+
     if !files.is_empty() {
         writeln!(out, "  files")?;
     }
@@ -707,6 +734,10 @@ pub async fn describe_entry(
             hints.add("about", edit("--description <TEXT>"));
             hints.add("icon", edit("--icon <PATH|NAME>"));
             hints.wine(of, program);
+
+            if let Some(allowed) = allowed {
+                hints.allowed(of, allowed);
+            }
         }
 
         if missing.is_none()

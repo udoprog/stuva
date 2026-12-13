@@ -8,9 +8,11 @@ use anyhow::{Result, bail};
 use clap::builder::{NonEmptyStringValueParser, TypedValueParser};
 use clap::{ArgAction, Args, Parser, Subcommand};
 
+use crate::app::capabilities::Recommend;
 use crate::app::{self, AddOptions, App, EditOptions, Options};
 use crate::assets::{Address, Picked};
 use crate::blocking::run_blocking;
+use crate::capabilities::Capabilities;
 use crate::classify;
 use crate::config::Config;
 use crate::current::How;
@@ -358,6 +360,18 @@ enum Command {
 }
 
 impl Command {
+    /// What to do about capabilities that are recommended for what it changes.
+    fn recommend(&self) -> Recommend {
+        match self {
+            Self::Install { .. } | Self::Pick { .. } | Self::Release { .. } => Recommend::Ask,
+            Self::Update { .. }
+            | Self::Entry {
+                command: EntryCommand::Add { .. },
+            } => Recommend::Tell,
+            _ => Recommend::Ignore,
+        }
+    }
+
     /// What to tell about not having changed anything, if that is what is asked
     /// for.
     fn dry_run(&self) -> Option<&'static str> {
@@ -639,6 +653,17 @@ struct ChoiceArgs {
     /// STUVA_PREFIX goes before it.
     #[arg(long, value_name = "DIR", value_parser = NonEmptyStringValueParser::new().map(PathBuf::from))]
     prefix: Option<PathBuf>,
+    /// Let it do some of what only root can, such as `cap_net_raw` to see what is
+    /// sent over the network. Several of them have a comma in between.
+    ///
+    /// They are given to it by running `setcap` with sudo, which is done again
+    /// when another version is used. Anything that you run can use the program
+    /// to do the same. `man capabilities` has every one there is.
+    #[arg(long, value_name = "NAMES", value_parser = capabilities, conflicts_with = "no_capabilities")]
+    capabilities: Option<Capabilities>,
+    /// Do not let it do anything that you can't, even if that is recommended.
+    #[arg(long)]
+    no_capabilities: bool,
 }
 
 impl ChoiceArgs {
@@ -667,6 +692,9 @@ impl ChoiceArgs {
         let choices = Choices {
             wine,
             prefix,
+            capabilities: self
+                .capabilities
+                .or(self.no_capabilities.then_some(Capabilities::NONE)),
             kind: self.kind,
             desktop: (self.desktop || self.no_desktop).then_some(self.desktop),
             title: self.title,
@@ -676,6 +704,10 @@ impl ChoiceArgs {
 
         Ok((choices, picked))
     }
+}
+
+fn capabilities(text: &str) -> Result<Capabilities, String> {
+    Capabilities::parse(text.split(','))
 }
 
 fn title(text: &str) -> Result<String, &'static str> {
@@ -957,8 +989,11 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
 
     let result = async {
         let app = App::new(config, dirs, ui.clone(), system, dry.is_some()).await?;
+        let app = Arc::new(app);
+        let recommend = opts.command.recommend();
         // It is as large as the largest command, which is too much for the stack.
-        Box::pin(run_command(opts.command, Arc::new(app), system, ui)).await
+        let ok = Box::pin(run_command(opts.command, app.clone(), system, ui)).await?;
+        Ok(Box::pin(app.settle_capabilities(env, recommend)).await? && ok)
     }
     .await;
 

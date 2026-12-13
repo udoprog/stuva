@@ -6,6 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::capabilities::Capabilities;
+
 use super::{DirEntry, Filesystem, Kind, Lock, Metadata, ReadFile, WriteFile};
 
 /// How many symbolic links are followed before assuming that they go around in
@@ -57,6 +59,7 @@ struct File {
     id: u64,
     data: Vec<u8>,
     executable: bool,
+    capabilities: Capabilities,
     changed: i64,
     modified: i64,
 }
@@ -69,6 +72,7 @@ impl File {
             id: next_id(),
             data,
             executable,
+            capabilities: Capabilities::NONE,
             changed: now,
             modified: now,
         }
@@ -76,6 +80,7 @@ impl File {
 
     /// Has to come after changing the data.
     fn written(&mut self) {
+        self.capabilities = Capabilities::NONE;
         self.modified = now();
         self.changed = self.modified;
     }
@@ -271,6 +276,28 @@ impl MemoryFs {
         }
     }
 
+    /// Give capabilities to a file by their names, like `setcap` does. There can
+    /// be none of them.
+    pub fn set_capabilities(&self, path: impl AsRef<Path>, names: &[&str]) -> io::Result<()> {
+        let capabilities = match names {
+            [] => Capabilities::NONE,
+            names => Capabilities::parse(names.iter().copied())
+                .map_err(|e| io::Error::new(ErrorKind::InvalidInput, e))?,
+        };
+
+        let state = guard(&self.state);
+
+        match state.find(&state.resolve(path.as_ref(), true)?)? {
+            Node::File(file) => {
+                let mut file = guard(file);
+                file.capabilities = capabilities;
+                file.changed = now();
+                Ok(())
+            }
+            _ => error(ErrorKind::InvalidInput),
+        }
+    }
+
     /// The paths of everything other than directories inside of `dir`, in
     /// order.
     pub fn list(&self, dir: impl AsRef<Path>) -> Vec<PathBuf> {
@@ -432,6 +459,15 @@ impl Filesystem for MemoryFs {
                 })
             })
             .collect())
+    }
+
+    fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
+        let state = guard(&self.state);
+
+        Ok(match state.find(&state.resolve(path, true)?)? {
+            Node::File(file) => guard(file).capabilities,
+            _ => Capabilities::NONE,
+        })
     }
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {

@@ -426,6 +426,67 @@ impl Ui {
         })
     }
 
+    /// Ask whether to give a program the capabilities that are explained by
+    /// `lines`. `None` if there is no one to ask, or no answer. This blocks.
+    pub(crate) fn confirm_capabilities(
+        &self,
+        name: &str,
+        lines: &[String],
+    ) -> io::Result<Option<bool>> {
+        let mut text = format!(
+            "{} might need capabilities to work, which let it do some of what only root can:\n",
+            sanitize(name)
+        );
+
+        for line in lines {
+            text.push_str(&format!("  {}\n", sanitize(line)));
+        }
+
+        text.push_str(
+            "Anything that you run can use it to do the same. This is done with sudo, for every version of it.\n",
+        );
+
+        let question = format!("Give {name} these capabilities?");
+        text.push_str(&format_confirm(&question, self.uses_color()));
+
+        let answer = self.prompt(|ask| ask(&text))?.flatten();
+
+        Ok(answer.map(|answer| {
+            let answer = answer.to_ascii_lowercase();
+            matches!(answer.as_str(), "y" | "yes")
+        }))
+    }
+
+    /// Ask whether to run a command as root, for the capabilities of programs
+    /// that the user has chosen before. `None` if there is no one to ask.
+    /// Pressing Enter is a yes. This blocks.
+    pub(crate) fn confirm_sudo(&self, names: &str, command: &str) -> io::Result<Option<bool>> {
+        let text = format_sudo_prompt(names, command, self.uses_color());
+
+        self.prompt(|ask| {
+            let Some(answer) = ask(&text)? else {
+                return Ok(false);
+            };
+
+            let answer = answer.to_ascii_lowercase();
+            Ok(matches!(answer.as_str(), "" | "y" | "yes"))
+        })
+    }
+
+    /// Leave the terminal to something else for as long as `f` runs.
+    pub(crate) fn suspend<T>(&self, f: impl FnOnce() -> T) -> T {
+        let _guard = self.shared.input.as_ref().map(lock);
+        let (tx, rx) = mpsc::channel();
+
+        if self.shared.tx.send(Event::Pause(tx)).is_ok() {
+            _ = rx.recv();
+        }
+
+        let out = f();
+        _ = self.shared.tx.send(Event::Resume);
+        out
+    }
+
     /// Whether ANSI colors should be written to standard error.
     fn uses_color(&self) -> bool {
         self.shared.interactive && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
@@ -829,6 +890,20 @@ fn format_confirm(question: &str, color: bool) -> String {
         format!("\x1b[1m{question}\x1b[0m \x1b[2m[y/N]\x1b[0m ")
     } else {
         format!("{question} [y/N] ")
+    }
+}
+
+fn format_sudo_prompt(names: &str, command: &str, color: bool) -> String {
+    let names = sanitize(names);
+    let command = sanitize(command);
+    let text = format!(
+        "The capabilities of {names} are not as chosen, which this changes:\n  {command}\n"
+    );
+
+    if color {
+        format!("{text}\x1b[1mRun it?\x1b[0m \x1b[2m[Y/n]\x1b[0m ")
+    } else {
+        format!("{text}Run it? [Y/n] ")
     }
 }
 

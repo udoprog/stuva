@@ -1,0 +1,6 @@
+description = "Programs that need to do some of what only root can, which you are asked about"
+
+[[files]]
+is = "privileged"
+match = ["sniffnet"]
+capabilities = ["cap_net_raw", "cap_net_admin"]

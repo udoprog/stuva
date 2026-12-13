@@ -17,6 +17,7 @@ use clap::ValueEnum;
 use relative_path::{RelativePath, RelativePathBuf};
 
 use crate::assets::Asset;
+use crate::capabilities::Capabilities;
 use crate::classify::chosen::{Applied, Classified, Resolved};
 use crate::db::Policy;
 use crate::expose::{desktop_commands, program_name};
@@ -100,6 +101,9 @@ pub struct Choices {
     pub wine: Option<Runner>,
     /// The directory to use as its Wine prefix, which belongs to the user.
     pub prefix: Option<String>,
+    /// What it can do that otherwise only root can. Nothing at all is different
+    /// from not having decided on it, since something can be recommended.
+    pub capabilities: Option<Capabilities>,
 }
 
 impl Choices {
@@ -112,6 +116,7 @@ impl Choices {
         self.icon = other.icon.or(self.icon.take());
         self.wine = other.wine.or(self.wine.take());
         self.prefix = other.prefix.or(self.prefix.take());
+        self.capabilities = other.capabilities.or(self.capabilities);
     }
 }
 

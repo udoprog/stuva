@@ -15,6 +15,8 @@ use std::any::Any;
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 
+use crate::capabilities::Capabilities;
+
 pub use self::memory::MemoryFs;
 pub use self::real::RealFs;
 pub use self::staged::{
@@ -89,6 +91,10 @@ pub trait Filesystem: Send + Sync + 'static {
 
     /// List what is in a directory, in no particular order.
     fn read_dir(&self, path: &Path) -> io::Result<Vec<DirEntry>>;
+
+    /// The capabilities that a program gets by running a file, following symbolic
+    /// links. There are none if the filesystem does not know of such things.
+    fn capabilities(&self, path: &Path) -> io::Result<Capabilities>;
 
     /// Create a directory and everything leading up to it, unless they are
     /// already there.

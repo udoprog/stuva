@@ -124,6 +124,7 @@ mod archive;
 mod assets;
 mod blocking;
 mod cache;
+mod capabilities;
 mod classify;
 mod cli;
 mod config;
@@ -162,7 +163,7 @@ mod wine;
 pub use crate::cli::Opts;
 pub use crate::db::Db;
 pub use crate::logging::{log_globally, subscriber};
-pub use crate::system::{Env, System};
+pub use crate::system::{Env, RealRunner, Runner, System};
 pub use crate::ui::Ui;
 
 /// The version of releases, which are built with it set.

@@ -5,6 +5,7 @@ use glob::{MatchOptions, Pattern};
 use relative_path::{RelativePath, RelativePathBuf};
 use serde::Deserialize;
 
+use crate::capabilities::Capabilities;
 use crate::strategy::without_exe;
 use crate::tree::confine;
 
@@ -44,6 +45,7 @@ struct Files {
     shell: Option<Shell>,
     inside: Option<Vec<String>>,
     to: Option<String>,
+    capabilities: Option<Vec<String>>,
 }
 
 /// What files are.
@@ -62,6 +64,8 @@ enum Is {
     Completions,
     /// Directories which work the same in the home directory of the user.
     Shared,
+    /// Programs that need to do some of what only root can.
+    Privileged,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -93,6 +97,8 @@ pub struct Heuristics {
     completions: Vec<Completions>,
     /// What directories are called, and what that is in the home directory.
     shared: Vec<(RelativePathBuf, RelativePathBuf)>,
+    /// What programs are called, and the capabilities that they need.
+    privileged: Vec<(Vec<Pattern>, Capabilities)>,
 }
 
 #[derive(Debug, Clone)]
@@ -160,6 +166,7 @@ impl Heuristics {
                 source,
                 completions,
                 shared,
+                privileged,
             } = heuristics.clone();
 
             out.internal.extend(internal);
@@ -168,6 +175,7 @@ impl Heuristics {
             out.source.extend(source);
             out.completions.extend(completions);
             out.shared.extend(shared);
+            out.privileged.extend(privileged);
         }
 
         out
@@ -188,6 +196,7 @@ impl Heuristics {
             shell,
             inside,
             to,
+            capabilities,
         } = files;
 
         if patterns.is_empty() {
@@ -200,6 +209,10 @@ impl Heuristics {
 
         if *is != Is::Shared && to.is_some() {
             bail!("`to` is only for what is \"shared\"");
+        }
+
+        if *is != Is::Privileged && capabilities.is_some() {
+            bail!("`capabilities` is only for what is \"privileged\"");
         }
 
         match is {
@@ -220,6 +233,16 @@ impl Heuristics {
                     inside: names(inside.as_deref().unwrap_or_default())?,
                     files: files.collect::<Result<_>>()?,
                 });
+            }
+            Is::Privileged => {
+                let capabilities = capabilities
+                    .as_ref()
+                    .context("`capabilities` is missing for what is \"privileged\"")?;
+
+                let capabilities = Capabilities::parse(capabilities.iter().map(String::as_str))
+                    .map_err(anyhow::Error::msg)?;
+
+                self.privileged.push((names(patterns)?, capabilities));
             }
             Is::Shared => {
                 let to = to
@@ -249,6 +272,13 @@ impl Heuristics {
     /// it having crashed, rather than being what it is about.
     pub fn is_installer(&self, name: &str) -> bool {
         is_program(&self.installers, name)
+    }
+
+    /// The capabilities that a program is recommended to have, if there are any.
+    pub fn capabilities(&self, name: &str) -> Option<Capabilities> {
+        let mut all = self.privileged.iter();
+        let (_, capabilities) = all.find(|(patterns, _)| is_program(patterns, name))?;
+        Some(*capabilities)
     }
 
     /// Whether something belongs to someone else than the project.

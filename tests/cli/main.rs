@@ -2,6 +2,7 @@
 //! Nothing in here touches the actual filesystem.
 
 mod assets;
+mod capabilities;
 mod choosing;
 mod classify;
 mod current;
@@ -28,13 +29,14 @@ mod trying;
 mod windows;
 mod wine;
 
+use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use clap::Parser;
 use stuva::fs::{Filesystem, MemoryFs};
-use stuva::{Db, Opts, System, Ui};
+use stuva::{Db, Opts, Runner, System, Ui};
 use tracing::instrument::WithSubscriber;
 
 use crate::fixtures::{Item, program, tar_gz, tar_xz, tar_zst, target, zip};
@@ -61,6 +63,50 @@ struct Env {
     home: Option<PathBuf>,
     /// Whether stuva has never been used, so that there is no database.
     unused: bool,
+    /// What is run instead of other programs.
+    sudo: Sudo,
+}
+
+/// Does what `sudo setcap` would, but in memory.
+#[derive(Clone)]
+struct Sudo {
+    fs: MemoryFs,
+    /// Whether there is something wrong with the password.
+    fails: Arc<Mutex<bool>>,
+    ran: Arc<Mutex<Vec<String>>>,
+}
+
+impl Runner for Sudo {
+    fn run(&self, program: &Path, args: &[OsString]) -> io::Result<bool> {
+        let args = args.iter().map(|arg| arg.to_str().unwrap());
+        let args = args.collect::<Vec<_>>();
+        let program = program.file_name().unwrap().to_str().unwrap();
+        let command = format!("{program} {}", args.join(" "));
+        self.ran.lock().unwrap().push(command);
+
+        if *self.fails.lock().unwrap() {
+            return Ok(false);
+        }
+
+        let ["setcap", changes @ ..] = args.as_slice() else {
+            panic!("only setcap is ever run as root: {args:?}");
+        };
+
+        for change in changes.chunks(2) {
+            let [what, path] = change else {
+                panic!("{args:?}");
+            };
+
+            let names = match *what {
+                "-r" => Vec::new(),
+                what => what.strip_suffix("=ep").unwrap().split(',').collect(),
+            };
+
+            self.fs.set_capabilities(path, &names)?;
+        }
+
+        Ok(true)
+    }
 }
 
 /// How the install in use is run from `current`, and how programs save things
@@ -109,9 +155,16 @@ impl Env {
     }
 
     async fn with(way: Way) -> Self {
+        let fs = MemoryFs::new();
+
         let env = Self {
             root: PathBuf::from(ROOT),
-            fs: MemoryFs::new(),
+            sudo: Sudo {
+                fs: fs.clone(),
+                fails: Arc::default(),
+                ran: Arc::default(),
+            },
+            fs,
             db: Db::memory().await.unwrap(),
             server: Server::start(),
             way,
@@ -272,6 +325,7 @@ impl Env {
             env,
             db: (!self.unused).then(|| self.db.clone()),
             proxy: false,
+            runner: Arc::new(self.sudo.clone()),
         };
 
         let mut args = args.to_vec();

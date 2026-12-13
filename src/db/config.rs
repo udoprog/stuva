@@ -13,6 +13,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value as Json};
 
 use super::id::{AssetId, Id};
+use crate::capabilities::Capabilities;
 use crate::classify::chosen::Classified;
 use crate::current::{How, Seen};
 use crate::entry::Kind;
@@ -87,6 +88,9 @@ pub const WINE: ConfigKey<Runner> = key("wine");
 /// The directory to use as the Wine prefix of an entrypoint, instead of one that
 /// belongs to the package.
 pub const PREFIX: ConfigKey<String> = key("prefix");
+/// What an entrypoint can do that otherwise only root can, which is a list of
+/// their names.
+pub const CAPABILITIES: ConfigKey<Capabilities> = key("capabilities");
 /// What an automatic entrypoint is run by instead of its name.
 pub const RENAME: ConfigKey<String> = key("rename");
 /// Whether an automatic entrypoint is not exposed.
@@ -140,6 +144,20 @@ impl Value for Vec<String> {
             .iter()
             .map(|text| Some(text.as_str()?.to_owned()))
             .collect()
+    }
+}
+
+impl Value for Capabilities {
+    fn encode(&self) -> Json {
+        Json::from(self.names().collect::<Vec<_>>())
+    }
+
+    fn decode(json: &Json) -> Option<Self> {
+        let mut names = json.as_array()?.iter();
+
+        names.try_fold(Self::NONE, |all, name| {
+            Some(all.and(Self::named(name.as_str()?)?))
+        })
     }
 }
 

@@ -3,6 +3,7 @@ use std::io;
 use std::sync::{Arc, Mutex};
 
 use super::*;
+use crate::capabilities::Capabilities;
 use crate::fs::{
     ApplyError, Change, ChangeKind, Contents, DirEntry, Lock, Metadata, Operation, ReadFile,
     Reason, StagedFs, WriteFile,
@@ -242,6 +243,10 @@ impl Write for Writing {
 }
 
 impl Filesystem for Stepwise {
+    fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
+        self.fs().capabilities(path)
+    }
+
     fn metadata(&self, path: &Path) -> io::Result<Metadata> {
         self.fs().metadata(path)
     }
@@ -968,4 +973,25 @@ fn random_both() {
     for seed in 1..60 {
         real(|a, x| memory(|b, y| random((a, x), (b, y), seed, false)));
     }
+}
+
+#[test]
+fn capabilities_go_with_the_file() {
+    let base = MemoryFs::new();
+    let path = Path::new("/a");
+    base.put(path, b"a").unwrap();
+    base.set_capabilities(path, &["cap_net_raw"]).unwrap();
+    let raw = Capabilities::named("cap_net_raw").unwrap();
+
+    let fs = StagedFs::new(Arc::new(base.clone()));
+    let (linked, copied) = (Path::new("/b"), Path::new("/c"));
+    fs.hard_link(path, linked).unwrap();
+    fs.copy(path, copied).unwrap();
+
+    assert_eq!(fs.capabilities(path).unwrap(), raw);
+    assert_eq!(fs.capabilities(linked).unwrap(), raw);
+    assert_eq!(fs.capabilities(copied).unwrap(), Capabilities::NONE);
+
+    base.put(path, b"b").unwrap();
+    assert_eq!(base.capabilities(path).unwrap(), Capabilities::NONE);
 }

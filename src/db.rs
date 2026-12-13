@@ -703,7 +703,7 @@ fn is_unconverted(version: &mut TypedStatement<(), (i64,)>) -> Result<bool, Erro
 }
 
 /// What to store for the choices about any entrypoint.
-fn chosen(choices: &Choices) -> [Setting; 7] {
+fn chosen(choices: &Choices) -> [Setting; 8] {
     let Choices {
         kind,
         desktop,
@@ -712,6 +712,7 @@ fn chosen(choices: &Choices) -> [Setting; 7] {
         icon,
         wine,
         prefix,
+        capabilities,
     } = choices;
 
     [
@@ -722,6 +723,7 @@ fn chosen(choices: &Choices) -> [Setting; 7] {
         config::ICON.set(icon.as_ref().map(|asset| &asset.id)),
         config::WINE.set(wine.as_ref()),
         config::PREFIX.set(prefix.as_ref()),
+        config::CAPABILITIES.set(capabilities.as_ref()),
     ]
 }
 
@@ -1020,6 +1022,7 @@ impl Db {
                 icon,
                 wine: config.get(config::WINE)?,
                 prefix: config.get(config::PREFIX)?,
+                capabilities: config.get(config::CAPABILITIES)?,
             };
 
             self.paths
@@ -1499,6 +1502,7 @@ mod tests {
 
     use super::{ArchiveRow, Changes, Db, FileRow, NewInstall, Placed, Policy, Schema};
     use crate::assets::{Address, Asset};
+    use crate::capabilities::Capabilities;
     use crate::classify::Kind as Class;
     use crate::classify::chosen::{Classification, Classified};
     use crate::current::{How, Snapshot};
@@ -1884,6 +1888,7 @@ mod tests {
                 icon: kind.map(|_| icon.clone()),
                 wine: kind.and_then(|_| Runner::from_text("/a 'b/proton")),
                 prefix: kind.map(|_| String::from("/c d")),
+                capabilities: kind.map(|_| Capabilities::parse(["cap_bpf", "cap_chown"]).unwrap()),
             },
         };
 

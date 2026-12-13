@@ -21,6 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::capabilities::Capabilities;
+
 use super::memory::{MAX_FOLLOW, error, guard, now, parts};
 use super::{DirEntry, Filesystem, Kind, Lock, Metadata, ReadFile, WriteFile};
 
@@ -1555,6 +1557,16 @@ impl<'a> Apply<'a> {
 }
 
 impl Filesystem for StagedFs {
+    fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
+        let thing = guard(&self.state).find(path, true)?.1;
+
+        match &thing.node {
+            Node::Base(base) => self.base.capabilities(base),
+            // It is new, even if it is a copy of something that has them.
+            _ => Ok(Capabilities::NONE),
+        }
+    }
+
     fn metadata(&self, path: &Path) -> io::Result<Metadata> {
         let mut state = guard(&self.state);
         let (_, thing) = state.find(path, false)?;

@@ -653,7 +653,8 @@ fn target(fs: &dyn Filesystem, path: &Path) -> Option<fs::Metadata> {
     (metadata.kind == fs::Kind::File).then_some(metadata)
 }
 
-fn in_path(fs: &dyn Filesystem, env: &Env, name: &OsStr) -> Option<PathBuf> {
+/// Where a program is, going by `PATH`.
+pub fn in_path(fs: &dyn Filesystem, env: &Env, name: &OsStr) -> Option<PathBuf> {
     std::env::split_paths(env.var("PATH")?)
         .map(|dir| absolute(env, &dir.join(name)))
         .find(|path| target(fs, path).is_some_and(|metadata| metadata.executable))

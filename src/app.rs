@@ -1,6 +1,7 @@
 //! What stuva does, behind its command line.
 
 pub mod assets;
+pub mod capabilities;
 mod classify;
 mod current;
 mod icon;
@@ -25,6 +26,7 @@ use tokio::sync::{Mutex, OnceCell, Semaphore};
 use tokio::task::JoinSet;
 use tracing::instrument::WithSubscriber;
 
+use self::capabilities::AllTouched;
 use self::current::{Replaced, Target};
 use self::staging::{Changing, Prepared, unheard};
 use crate::archive::{Archive, Selection};
@@ -55,7 +57,7 @@ use crate::recipe::Heuristics;
 use crate::report::{self, Inspection};
 use crate::source::{self, Source};
 use crate::strategy::{self, Area, Link, LinkKind, Outcome, Plan};
-use crate::system::{Env, System};
+use crate::system::{Env, Runner, System};
 use crate::tree::{NodeKind, Tree, confine};
 use crate::ui::{self, Task, Ui};
 use crate::unpack::{self, Change};
@@ -355,6 +357,10 @@ pub struct App {
     cache: Cache,
     github: Github,
     heuristics: Arc<OnceCell<Arc<Heuristics>>>,
+    runner: Arc<dyn Runner>,
+    /// The packages that might not have the capabilities they should, see
+    /// [`capabilities`].
+    touched: Arc<Mutex<AllTouched>>,
     /// Held while changing what is installed.
     commit: Arc<Mutex<()>>,
     /// The URLs of archives which have been used. These are kept for now even
@@ -435,6 +441,8 @@ impl App {
             ui,
             db,
             heuristics: Arc::default(),
+            runner: system.runner.clone(),
+            touched: Arc::default(),
             commit: Arc::default(),
             used: Arc::default(),
             staged: Arc::default(),
@@ -744,6 +752,7 @@ impl App {
             }
 
             if same.active {
+                self.touch(&name).await;
                 task.done(format!("{name} {version} is already installed"));
                 return Ok(());
             }
@@ -3092,6 +3101,8 @@ impl App {
         switched: Option<Replaced>,
         carried: Vec<(Leaving, Carried)>,
     ) {
+        self.touch(name).await;
+
         // This comes first, since what is carried over is gone from there after.
         let gathered = match switched {
             Some(switched) => self.gather_late(switched).await.map(Some),
@@ -3308,6 +3319,7 @@ impl App {
             exposing,
         } = self.prepare_change(changing, picked).await?;
 
+        let given = self.given(install).await?;
         let replacing = self.replacing(name, version, policy.current, false).await?;
         let carried = self.carry_to_installed(name, version).await?;
 
@@ -3329,6 +3341,7 @@ impl App {
         .await;
 
         if result.is_ok() {
+            self.touch_before(name, given, None).await;
             let carried = carried.into_iter().collect();
             self.switched(name, version, install.id, switched, carried)
                 .await;
@@ -3610,6 +3623,8 @@ impl App {
         if let Some(link) = link {
             let Choices { wine, prefix, .. } = &entry.choices;
             Self::check_wine(link, wine.is_some(), prefix.is_some())?;
+            self.check_capabilities(&install, link, &entry.choices)
+                .await?;
         }
 
         let edits = self
@@ -3619,6 +3634,11 @@ impl App {
         if let Some(link) = link {
             self.tell_wine(env, &install.name, link, None, &entry.choices)
                 .await?;
+        }
+
+        if entry.choices.capabilities.is_some() {
+            let source = link.map(|link| link.source.clone());
+            self.touch_before(&install.name, source, Some(&name)).await;
         }
 
         let state = self
@@ -3677,6 +3697,7 @@ impl App {
 
         let chooses_wine = options.choices.wine.is_some();
         let chooses_prefix = options.choices.prefix.is_some();
+        let chooses_capabilities = options.choices.capabilities.is_some();
 
         let (target, choices) =
             if let Some(i) = before.explicit.iter().position(|entry| entry.name == name) {
@@ -3748,6 +3769,13 @@ impl App {
             _ => false,
         };
 
+        // They can be missing even if they have been chosen before.
+        if chooses_capabilities {
+            let before = after.get(&target, &planned).and_then(|(path, _)| path);
+            let before = before.map(RelativePath::to_owned);
+            self.touch_before(package, before, Some(&target)).await;
+        }
+
         if after == before && !restores_icon {
             task.done(format!("{name} in {what} already is like that"));
             return Ok(());
@@ -3780,6 +3808,10 @@ impl App {
 
         if let Some(link) = link {
             Self::check_wine(link, chooses_wine, chooses_prefix)?;
+
+            if chooses_capabilities {
+                self.check_capabilities(&install, link, &choices).await?;
+            }
         }
 
         let edits = self

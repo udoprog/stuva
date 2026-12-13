@@ -6,6 +6,7 @@ use std::iter;
 use clap::ValueEnum;
 use reqwest::Url;
 
+use crate::app::capabilities::{Capable, choose};
 use crate::archive::Archive;
 use crate::classify::Kind;
 use crate::classify::chosen::Classified;
@@ -49,6 +50,26 @@ impl Hints {
             self.add(what, command(placeholder));
         } else {
             names.iter().for_each(|name| self.add(what, command(name)));
+        }
+    }
+
+    /// Add how to choose what a program is allowed to do, if there is anything to
+    /// tell about that.
+    pub fn allowed(&mut self, package: &str, program: &Capable) {
+        if program.describe().is_none() {
+            return;
+        }
+
+        if let Some(choice) = program.choice() {
+            let option = format!("--capabilities {choice}");
+            self.add("allowed", choose(package, &program.name, &option));
+        }
+
+        if program.chosen.is_none_or(|chosen| !chosen.is_empty()) {
+            self.add(
+                "allowed",
+                choose(package, &program.name, "--no-capabilities"),
+            );
         }
     }
 

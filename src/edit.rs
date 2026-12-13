@@ -356,6 +356,10 @@ fn entry(
     let [old_wine, new_wine] = [from, to].map(|choices| choices.wine.as_ref().map(Runner::as_str));
     out.choice(of("wine"), old_wine, new_wine);
     out.choice(of("prefix"), from.prefix.as_deref(), to.prefix.as_deref());
+
+    let given = [from, to].map(|choices| choices.capabilities.map(|all| all.to_string()));
+    let [old_given, new_given] = given.each_ref().map(Option::as_deref);
+    out.choice(of("capabilities"), old_given, new_given);
 }
 
 /// Determine what is different about what has been decided about `paths`.

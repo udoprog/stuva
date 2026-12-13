@@ -2,7 +2,9 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 
 use crate::db::Db;
@@ -20,6 +22,24 @@ pub struct System {
     pub db: Option<Db>,
     /// Whether to use any proxy which the system is set up to use.
     pub proxy: bool,
+    /// What runs other programs.
+    pub runner: Arc<dyn Runner>,
+}
+
+/// Runs other programs, which have the terminal to themselves.
+pub trait Runner: Send + Sync + 'static {
+    /// Run a program and wait for it. Returns whether it succeeded.
+    fn run(&self, program: &Path, args: &[OsString]) -> io::Result<bool>;
+}
+
+/// Runs programs for real.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RealRunner;
+
+impl Runner for RealRunner {
+    fn run(&self, program: &Path, args: &[OsString]) -> io::Result<bool> {
+        Ok(Command::new(program).args(args).status()?.success())
+    }
 }
 
 impl System {
@@ -30,6 +50,7 @@ impl System {
             env: Env::current(),
             db: None,
             proxy: true,
+            runner: Arc::new(RealRunner),
         }
     }
 }

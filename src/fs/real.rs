@@ -3,6 +3,8 @@ use std::io;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
+use crate::capabilities::Capabilities;
+
 use super::{DirEntry, Filesystem, Kind, Lock, Metadata, ReadFile, WriteFile};
 
 /// The filesystem of the operating system.
@@ -51,7 +53,34 @@ fn exchange(_: &Path, _: &Path) -> io::Result<()> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
+#[cfg(target_os = "linux")]
+fn capabilities(path: &Path) -> io::Result<Capabilities> {
+    use rustix::fs::getxattr;
+    use rustix::io::Errno;
+
+    const NAME: &str = "security.capability";
+    /// The size of the largest one that there is.
+    const SIZE: usize = 24;
+
+    let mut data = [0; SIZE];
+
+    match getxattr(path, NAME, &mut data[..]) {
+        Ok(len) => Ok(Capabilities::from_file(data.get(..len).unwrap_or_default())),
+        Err(Errno::NODATA | Errno::NOTSUP) => Ok(Capabilities::NONE),
+        Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn capabilities(_: &Path) -> io::Result<Capabilities> {
+    Ok(Capabilities::NONE)
+}
+
 impl Filesystem for RealFs {
+    fn capabilities(&self, path: &Path) -> io::Result<Capabilities> {
+        capabilities(path)
+    }
+
     fn metadata(&self, path: &Path) -> io::Result<Metadata> {
         let metadata = fs::symlink_metadata(path)?;
 
