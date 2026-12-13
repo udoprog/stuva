@@ -1234,7 +1234,7 @@ impl App {
                                     )
                                     .await?
                                 else {
-                                    return Err(err);
+                                    bail!("release selection cancelled");
                                 };
                                 (picked, Some(pattern))
                             } else if !available.is_empty() {
@@ -1440,27 +1440,109 @@ impl App {
         run_blocking(move || Ok(ui.confirm(&question)?)).await
     }
 
-    /// Ask a yes-by-default question (`[Y/n]`), which is `None` if there is no
-    /// one to ask.
-    async fn ask_yes(&self, question: String, task: &Task) -> Result<Option<bool>> {
+    /// Ask whether to stow an archive that has no automatically discovered
+    /// entrypoints (`[Y/n]`), which is `None` if there is no one to ask.
+    async fn ask_to_stow(
+        &self,
+        file: String,
+        package: String,
+        task: &Task,
+    ) -> Result<Option<bool>> {
         task.phase("Waiting");
         let ui = self.ui.clone();
-        run_blocking(move || Ok(ui.confirm_yes(&question)?)).await
+        run_blocking(move || Ok(ui.confirm_stow(&file, &package)?)).await
     }
 
     /// Ask whether to install something for Windows. `None` if there is no one
     /// to ask.
     async fn ask_for_windows(&self, what: &str, task: &Task) -> Result<Option<Platform>> {
-        let question = format!(
-            "{what} is for Windows, and not {}. Install it to be run through Wine?",
-            self.host
-        );
+        task.phase("Waiting");
+        let ui = self.ui.clone();
+        let what_owned = what.to_owned();
+        let host = self.host.to_string();
 
-        match self.ask(question, task).await? {
+        match run_blocking(move || Ok(ui.confirm_windows(&what_owned, &host)?)).await? {
             Some(true) => Ok(Some(Platform::WINDOWS)),
             Some(false) => bail!("{what} is only for Windows, which was declined"),
             None => Ok(None),
         }
+    }
+
+    /// Ask interactively for any missing package name or version so the user
+    /// does not lose interactive progress and have to re-run with `--as`.
+    async fn ask_for_identity(
+        &self,
+        file: &str,
+        identity: &mut Identity,
+        task: &Task,
+    ) -> Result<()> {
+        if identity.name.is_none() {
+            let mut warning = format!("could not determine a package name for {file}");
+
+            loop {
+                task.phase("Waiting");
+                let ui = self.ui.clone();
+                let warn = warning.clone();
+                let Some(entered) =
+                    run_blocking(move || Ok(ui.prompt_line(Some(&warn), "Package name")?)).await?
+                else {
+                    break;
+                };
+
+                let entered = entered.trim();
+                if entered.is_empty() {
+                    break;
+                }
+
+                if let Some(clean) = identify::clean_name(entered)
+                    .filter(|clean| clean.eq_ignore_ascii_case(entered))
+                {
+                    identity.name = Some(Found {
+                        value: clean,
+                        from: "what was entered",
+                    });
+                    break;
+                }
+
+                warning = format!("`{entered}` is not a valid package name");
+            }
+        }
+
+        if identity.version.is_none() {
+            let label = match &identity.name {
+                Some(name) => format!("{} ({file})", name.value),
+                None => file.to_owned(),
+            };
+            let mut warning = format!("could not determine a version for {label}");
+
+            loop {
+                task.phase("Waiting");
+                let ui = self.ui.clone();
+                let warn = warning.clone();
+                let Some(entered) =
+                    run_blocking(move || Ok(ui.prompt_line(Some(&warn), "Version")?)).await?
+                else {
+                    break;
+                };
+
+                let entered = entered.trim();
+                if entered.is_empty() {
+                    break;
+                }
+
+                if identify::clean(entered).as_deref() == Some(entered) {
+                    identity.version = Some(Found {
+                        value: entered.to_owned(),
+                        from: "what was entered",
+                    });
+                    break;
+                }
+
+                warning = format!("`{entered}` is not a valid version");
+            }
+        }
+
+        Ok(())
     }
 
     /// Ask which one out of several recipes to use.
@@ -1555,25 +1637,7 @@ impl App {
             let raw = run_blocking(move || Ok(ui.read_token_stdin()?)).await?;
             raw.unwrap_or_default()
         } else {
-            let guide = format!(
-                "\
-To avoid GitHub's 60 requests/hour unauthenticated limit, create a
-read-only fine-grained personal access token (5,000 requests/hour):
-
-  1. Open:
-     {}
-  2. Keep \"Public Repositories (read-only)\" selected — no extra
-     permissions are needed to list and download public releases.
-     (For private repos, choose \"Only select repositories\" with
-     Contents: Read-only.)
-  3. Set an expiration and click \"Generate token\".
-  4. Paste the token below (input is hidden):
-
-",
-                github::TOKEN_URL
-            );
-
-            self.ui.write_err(&guide);
+            self.ui.write_login_guide(github::TOKEN_URL);
 
             let ui = self.ui.clone();
             let entered = run_blocking(move || Ok(ui.prompt_secret("GitHub token: ")?)).await?;
@@ -2085,7 +2149,7 @@ read-only fine-grained personal access token (5,000 requests/hour):
 
         match self.pick(release, options, platform) {
             Ok(asset) => Ok((asset.clone(), platform, None)),
-            Err(err)
+            Err(_)
                 if options.ask
                     && self.ui.is_interactive()
                     && options.asset.is_none()
@@ -2097,7 +2161,7 @@ read-only fine-grained personal access token (5,000 requests/hour):
                     .await?
                 {
                     Some((asset, pattern)) => Ok((asset, platform, Some(pattern))),
-                    None => Err(err),
+                    None => bail!("asset selection cancelled"),
                 }
             }
             Err(err) => Err(err),
@@ -2229,11 +2293,16 @@ read-only fine-grained personal access token (5,000 requests/hour):
         })
         .await?;
 
-        let identity = Identity::determine(&Evidence {
+        let mut identity = Identity::determine(&Evidence {
             root: tree.root.iter().next(),
             package: package.as_ref(),
             ..evidence
         });
+
+        if options.ask && tree.rejected.is_empty() {
+            let file = resolved.asset.as_deref().unwrap_or(&cached.row.name);
+            self.ask_for_identity(file, &mut identity, task).await?;
+        }
 
         let before = self.policy_before(&identity, resolved).await?;
 
@@ -2456,13 +2525,14 @@ read-only fine-grained personal access token (5,000 requests/hour):
             let package = identity
                 .name
                 .as_ref()
-                .map_or(cached.row.name.as_str(), |name| name.value.as_str());
-            let question = format!(
-                "No entrypoints were found in {}. Stow it anyway? Entrypoints can be added later with `stuva entry add {package} <path>`.",
-                cached.row.name
-            );
+                .map_or(cached.row.name.as_str(), |name| name.value.as_str())
+                .to_owned();
 
-            if self.ask_yes(question, task).await? == Some(true) {
+            if self
+                .ask_to_stow(cached.row.name.clone(), package, task)
+                .await?
+                == Some(true)
+            {
                 stow = true;
             }
         }
@@ -3906,14 +3976,35 @@ read-only fine-grained personal access token (5,000 requests/hour):
             contents: Contents::Installed(&install),
         };
 
-        let Some(path) = path else {
-            let programs = self.programs(&place).await?;
-            bail!("tell which file in {what} to run{programs}");
+        let path = match path {
+            Some(path) => path.to_owned(),
+            None => {
+                let candidates = self.program_paths(&place).await?;
+
+                if !candidates.is_empty() && self.ui.can_ask() {
+                    task.phase("Waiting");
+                    let ui = self.ui.clone();
+                    let question = format!("Select an entrypoint in {what}:");
+                    let items = candidates.clone();
+
+                    let Some(chosen) = run_blocking(move || Ok(ui.choose(&question, &items)?))
+                        .await?
+                        .and_then(|i| candidates.get(i))
+                    else {
+                        bail!("entrypoint selection cancelled");
+                    };
+
+                    chosen.clone()
+                } else {
+                    let programs = format_programs(&candidates);
+                    bail!("tell which file in {what} to run{programs}");
+                }
+            }
         };
 
         let wanted = Wanted {
             name: options.name,
-            path: path.to_owned(),
+            path,
             choices: options.choices,
         };
 
@@ -4256,14 +4347,12 @@ read-only fine-grained personal access token (5,000 requests/hour):
         ))
     }
 
-    /// List what looks like programs in an install, to choose from.
-    async fn programs(&self, place: &Place<'_>) -> Result<String> {
-        const SHOWN: usize = 20;
-
+    /// Find what looks like runnable programs in an install or archive.
+    async fn program_paths(&self, place: &Place<'_>) -> Result<Vec<String>> {
         let (host, platform) = (self.host, place.policy.platform);
 
-        let found = match place.contents {
-            Contents::Archive(tree, _) => tree
+        match place.contents {
+            Contents::Archive(tree, _) => Ok(tree
                 .iter()
                 .filter(|(path, node)| {
                     matches!(node.kind, NodeKind::File(..) | NodeKind::Hardlink(..))
@@ -4272,7 +4361,7 @@ read-only fine-grained personal access token (5,000 requests/hour):
                             .is_some_and(|file| file.kind(&host, platform).is_ok())
                 })
                 .map(|(path, _)| path.to_string())
-                .collect::<Vec<_>>(),
+                .collect()),
             Contents::Installed(install) => {
                 let files = self.db.files(install.id).await?;
                 let dir = self.live(install).await?;
@@ -4293,26 +4382,15 @@ read-only fine-grained personal access token (5,000 requests/hour):
 
                     Ok(found)
                 })
-                .await?
+                .await
             }
-        };
-
-        if found.is_empty() {
-            return Ok(String::from(", and nothing in it looks like a program"));
         }
+    }
 
-        let more = found.len().saturating_sub(SHOWN);
-        let mut out = String::from(", these look like programs:");
-
-        for path in found.iter().take(SHOWN) {
-            out.push_str(&format!("\n  {path}"));
-        }
-
-        if more > 0 {
-            out.push_str(&format!("\n  … and {more} more"));
-        }
-
-        Ok(out)
+    /// List what looks like programs in an install, to choose from.
+    async fn programs(&self, place: &Place<'_>) -> Result<String> {
+        let found = self.program_paths(place).await?;
+        Ok(format_programs(&found))
     }
 
     /// Remove something that a package is run by.
@@ -5322,6 +5400,28 @@ fn mismatch(recipe: &Recipe, what: &str, fit: &Fit) -> anyhow::Error {
         recipe.name,
         fit.reason()
     )
+}
+
+/// Format a list of candidate executable paths for error messages.
+fn format_programs(found: &[String]) -> String {
+    const SHOWN: usize = 20;
+
+    if found.is_empty() {
+        return String::from(", and nothing in it looks like a program");
+    }
+
+    let more = found.len().saturating_sub(SHOWN);
+    let mut out = String::from(", these look like programs:");
+
+    for path in found.iter().take(SHOWN) {
+        out.push_str(&format!("\n  {path}"));
+    }
+
+    if more > 0 {
+        out.push_str(&format!("\n  … and {more} more"));
+    }
+
+    out
 }
 
 /// Make sure that something can be run by a name.

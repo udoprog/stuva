@@ -114,14 +114,8 @@ async fn interactive_install_asks_to_stow_when_no_entrypoints_found() {
     assert!(!declined.ok, "{declined:#?}");
     assert!(
         declined.stderr.contains(&format!(
-            "No entrypoints were found in {asset}. Stow it anyway?"
+            "warning: no entrypoints found in {asset}\n  Add them later with: stuva entry add kit <path>\nStow it anyway? [Y/n] "
         )),
-        "{declined:#?}"
-    );
-    assert!(
-        declined
-            .stderr
-            .contains("Entrypoints can be added later with `stuva entry add kit <path>`. [Y/n]"),
         "{declined:#?}"
     );
     assert!(!env.exists(env.package("kit/1.0/tools/run")));
@@ -160,6 +154,99 @@ async fn interactive_install_asks_to_stow_when_no_entrypoints_found() {
         "{explicit_yes:#?}"
     );
     assert!(env.exists(env.package("kit/1.0/tools/run")));
+}
+
+#[tokio::test]
+async fn interactive_install_asks_for_missing_name_and_version() {
+    let env = Env::new().await;
+
+    // Missing version only (archive named `tool.tar.gz`).
+    let path = env.path("tool.tar.gz");
+    env.put(&path, tar_gz(&[Item::Program("tool", program("1.2"))]));
+
+    // Empty version falls back to the standard `--as` error.
+    let skipped = env.answer(&["install", path.to_str().unwrap()], "\n").await;
+    assert!(!skipped.ok, "{skipped:#?}");
+    assert!(
+        skipped
+            .stderr
+            .contains("warning: could not determine a version for tool (tool.tar.gz)\nVersion: "),
+        "{skipped:#?}"
+    );
+    assert!(
+        skipped.stderr.contains("use --as tool@<version>"),
+        "{skipped:#?}"
+    );
+
+    // Invalid version re-prompts, then valid version installs cleanly.
+    let installed = env
+        .answer(&["install", path.to_str().unwrap()], "../bad\n1.2\n")
+        .await;
+    assert!(installed.ok, "{installed:#?}");
+    assert!(
+        installed
+            .stderr
+            .contains("warning: `../bad` is not a valid version\nVersion: "),
+        "{installed:#?}"
+    );
+    assert!(
+        installed.stderr.contains("✓ Installed tool 1.2 (tool)\n"),
+        "{installed:#?}"
+    );
+    assert_eq!(env.read(env.path("bin/tool")), program("1.2"));
+
+    // Missing both name and version (generic archive name `release.tar.gz`).
+    let generic = env.path("release.tar.gz");
+    env.put(&generic, tar_gz(&[Item::Program("mycli", program("2.0"))]));
+
+    let both = env
+        .answer(&["install", generic.to_str().unwrap()], "mycli\n2.0\n")
+        .await;
+    assert!(both.ok, "{both:#?}");
+    assert!(
+        both.stderr.contains(
+            "warning: could not determine a package name for release.tar.gz\nPackage name: "
+        ),
+        "{both:#?}"
+    );
+    assert!(
+        both.stderr.contains("✓ Installed mycli 2.0 (mycli)\n"),
+        "{both:#?}"
+    );
+    assert_eq!(env.read(env.path("bin/mycli")), program("2.0"));
+}
+
+#[tokio::test]
+async fn interactive_entry_add_picks_from_candidates() {
+    let env = Env::new().await;
+    env.kit("1.0", &["tools/run", "tools/go.sh"]);
+    env.ok(&["install", "owner/kit", "--stow"]).await;
+
+    // Cancelling (blank line) reports cancellation cleanly.
+    let cancelled = env.answer(&["entry", "add", "kit"], "\n").await;
+    assert!(!cancelled.ok, "{cancelled:#?}");
+    assert!(
+        cancelled
+            .stderr
+            .contains("Select an entrypoint in kit 1.0:\n"),
+        "{cancelled:#?}"
+    );
+    assert!(
+        cancelled.stderr.contains("entrypoint selection cancelled"),
+        "{cancelled:#?}"
+    );
+
+    // Picking a numbered candidate adds it as an entrypoint.
+    // Sorted candidates: 1) tools/go.sh, 2) tools/other, 3) tools/other.sh, 4) tools/run
+    let added = env.answer(&["entry", "add", "kit"], "4\n").await;
+    assert!(added.ok, "{added:#?}");
+    assert!(
+        added
+            .stderr
+            .contains("✓ Added run to kit 1.0, which links to tools/run\n"),
+        "{added:#?}"
+    );
+    assert_eq!(env.read(env.path("bin/run")), program("1.0"));
 }
 
 #[tokio::test]

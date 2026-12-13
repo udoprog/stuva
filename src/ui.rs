@@ -269,6 +269,12 @@ impl Ui {
         self.shared.interactive
     }
 
+    /// Whether answers can be read from interactive input (a terminal or
+    /// scripted input stream).
+    pub(crate) fn can_ask(&self) -> bool {
+        self.shared.input.is_some()
+    }
+
     /// Show an inline TUI picker to select a release asset and confirm an
     /// update pattern. Returns `Ok(None)` if not interactive or cancelled.
     pub(crate) fn pick_asset(
@@ -344,6 +350,12 @@ impl Ui {
         _ = self.shared.tx.send(Event::Resume);
     }
 
+    /// Write the guided GitHub token setup instructions to standard error.
+    pub(crate) fn write_login_guide(&self, url: &str) {
+        let guide = format_login_guide(url, self.uses_color());
+        self.write_err(&guide);
+    }
+
     /// Prompt for a secret value (such as an API token) without echoing it to
     /// the terminal. In non-interactive test harnesses with scripted input,
     /// reads a line from the configured input stream.
@@ -353,6 +365,12 @@ impl Ui {
                 return Ok(None);
             };
 
+            let styled = if self.uses_color() {
+                format!("\x1b[1m{}\x1b[0m", sanitize(prompt))
+            } else {
+                sanitize(prompt)
+            };
+
             let _guard = lock(input);
             let (tx, rx) = mpsc::channel();
 
@@ -360,7 +378,7 @@ impl Ui {
                 _ = rx.recv();
             }
 
-            let result = read_secret_tty(prompt, &self.shared.output.err);
+            let result = read_secret_tty(&styled, &self.shared.output.err);
 
             _ = self.shared.tx.send(Event::Resume);
             return result;
@@ -389,19 +407,38 @@ impl Ui {
     /// Ask a question, one at a time. `None` if there is no one to ask, and
     /// anything other than a yes is a no. This blocks.
     pub(crate) fn confirm(&self, question: &str) -> io::Result<Option<bool>> {
+        let text = format_confirm(question, self.uses_color());
         self.prompt(|ask| {
-            let answer = ask(&format!("{} [y/N] ", sanitize(question)))?.unwrap_or_default();
+            let answer = ask(&text)?.unwrap_or_default();
             let answer = answer.to_ascii_lowercase();
             Ok(matches!(answer.as_str(), "y" | "yes"))
         })
     }
 
-    /// Ask a yes-by-default question, one at a time. `None` if there is no one
-    /// to ask. Pressing Enter or answering `y`/`yes` is a yes; anything else
-    /// (or EOF) is a no. This blocks.
-    pub(crate) fn confirm_yes(&self, question: &str) -> io::Result<Option<bool>> {
+    /// Ask whether to install a Windows-only archive/release to run through
+    /// Wine, one at a time. `None` if there is no one to ask. This blocks.
+    pub(crate) fn confirm_windows(&self, what: &str, host: &str) -> io::Result<Option<bool>> {
+        let text = format_windows_prompt(what, host, self.uses_color());
         self.prompt(|ask| {
-            let Some(answer) = ask(&format!("{} [Y/n] ", sanitize(question)))? else {
+            let answer = ask(&text)?.unwrap_or_default();
+            let answer = answer.to_ascii_lowercase();
+            Ok(matches!(answer.as_str(), "y" | "yes"))
+        })
+    }
+
+    /// Whether ANSI colors should be written to standard error.
+    fn uses_color(&self) -> bool {
+        self.shared.interactive && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+    }
+
+    /// Ask whether to stow an archive that has no automatically discovered
+    /// entrypoints, one at a time. `None` if there is no one to ask. Pressing
+    /// Enter or answering `y`/`yes` is a yes; anything else (or EOF) is a no.
+    /// This blocks.
+    pub(crate) fn confirm_stow(&self, file: &str, package: &str) -> io::Result<Option<bool>> {
+        let text = format_stow_prompt(file, package, self.uses_color());
+        self.prompt(|ask| {
+            let Some(answer) = ask(&text)? else {
                 return Ok(false);
             };
             let answer = answer.to_ascii_lowercase();
@@ -409,20 +446,25 @@ impl Ui {
         })
     }
 
+    /// Ask for a free-form line of input with an optional warning line above
+    /// it. Returns `Ok(None)` if there is no one to ask, or `Ok(Some(text))`
+    /// (empty string on blank line or EOF). This blocks.
+    pub(crate) fn prompt_line(
+        &self,
+        warning: Option<&str>,
+        prompt: &str,
+    ) -> io::Result<Option<String>> {
+        let text = format_line_prompt(warning, prompt, self.uses_color());
+        self.prompt(|ask| Ok(ask(&text)?.unwrap_or_default()))
+    }
+
     /// Ask which one out of several it is, which is asked again until it is
     /// answered with one of them. `None` if there is no one to ask, or no
     /// answer. This blocks.
     pub(crate) fn choose(&self, question: &str, items: &[String]) -> io::Result<Option<usize>> {
-        let list = (1..)
-            .zip(items)
-            .map(|(n, item)| format!("  {n}) {}\n", sanitize(item)))
-            .collect::<String>();
-
-        let mut text = format!(
-            "{}\n{list}Which one is it? [1-{}] ",
-            sanitize(question),
-            items.len()
-        );
+        let color = self.uses_color();
+        let mut text = format_choose(question, items, color);
+        let retry = format_choose_prompt(items.len(), color);
 
         let answer = self.prompt(|ask| {
             while let Some(answer) = ask(&text)? {
@@ -436,7 +478,7 @@ impl Ui {
                     return Ok(Some(n));
                 }
 
-                text = format!("Which one is it? [1-{}] ", items.len());
+                text.clone_from(&retry);
             }
 
             Ok(None)
@@ -481,11 +523,17 @@ impl Ui {
     /// Stop showing things and write an error, which can be several lines
     /// long.
     pub fn error(&self, error: &anyhow::Error) {
+        let color = self.uses_color();
         self.close();
 
         let text = format!("{error:#}");
         let text = text.lines().map(sanitize).collect::<Vec<_>>().join("\n");
-        _ = writeln!(lock(&self.shared.output.err), "error: {text}");
+        let prefix = if color {
+            "\x1b[1;31merror:\x1b[0m"
+        } else {
+            "error:"
+        };
+        _ = writeln!(lock(&self.shared.output.err), "{prefix} {text}");
     }
 
     /// Start a task, which is shown for as long as it is kept around.
@@ -775,6 +823,133 @@ fn read_secret_tty(prompt: &str, err: &Mutex<Box<dyn Write + Send>>) -> io::Resu
     Ok(result)
 }
 
+fn format_confirm(question: &str, color: bool) -> String {
+    let question = sanitize(question);
+    if color {
+        format!("\x1b[1m{question}\x1b[0m \x1b[2m[y/N]\x1b[0m ")
+    } else {
+        format!("{question} [y/N] ")
+    }
+}
+
+fn format_windows_prompt(what: &str, host: &str, color: bool) -> String {
+    let what = sanitize(what);
+    let host = sanitize(host);
+
+    if color {
+        format!(
+            "\x1b[1;33mwarning:\x1b[0m \x1b[1m{what}\x1b[0m is for Windows, not {host}\n\
+             \x1b[1mInstall it to be run through Wine?\x1b[0m \x1b[2m[y/N]\x1b[0m "
+        )
+    } else {
+        format!(
+            "warning: {what} is for Windows, not {host}\n\
+             Install it to be run through Wine? [y/N] "
+        )
+    }
+}
+
+fn format_line_prompt(warning: Option<&str>, prompt: &str, color: bool) -> String {
+    let prompt = sanitize(prompt);
+    let mut out = String::new();
+
+    if let Some(warning) = warning {
+        let warning = sanitize(warning);
+        if color {
+            out.push_str(&format!("\x1b[1;33mwarning:\x1b[0m {warning}\n"));
+        } else {
+            out.push_str(&format!("warning: {warning}\n"));
+        }
+    }
+
+    if color {
+        out.push_str(&format!("\x1b[1m{prompt}:\x1b[0m "));
+    } else {
+        out.push_str(&format!("{prompt}: "));
+    }
+
+    out
+}
+
+fn format_choose_prompt(count: usize, color: bool) -> String {
+    if color {
+        format!("\x1b[1mWhich one is it?\x1b[0m \x1b[2m[1-{count}]\x1b[0m ")
+    } else {
+        format!("Which one is it? [1-{count}] ")
+    }
+}
+
+fn format_choose(question: &str, items: &[String], color: bool) -> String {
+    let question = sanitize(question);
+    let mut out = if color {
+        format!("\x1b[1m{question}\x1b[0m\n")
+    } else {
+        format!("{question}\n")
+    };
+
+    for (n, item) in (1..).zip(items) {
+        let item = sanitize(item);
+        if color {
+            out.push_str(&format!("  \x1b[1;36m{n})\x1b[0m {item}\n"));
+        } else {
+            out.push_str(&format!("  {n}) {item}\n"));
+        }
+    }
+
+    out.push_str(&format_choose_prompt(items.len(), color));
+    out
+}
+
+fn format_login_guide(url: &str, color: bool) -> String {
+    let url = sanitize(url);
+    if color {
+        format!(
+            "\x1b[1mCreate a read-only GitHub token\x1b[0m \x1b[2m(raises rate limit from 60 to 5,000 req/hr):\x1b[0m\n\n\
+             \x20\x20\x1b[1;36m1.\x1b[0m Open:\n\
+             \x20\x20\x20\x20\x20\x1b[4;36m{url}\x1b[0m\n\
+             \x20\x20\x1b[1;36m2.\x1b[0m Keep \x1b[1m\"Public Repositories (read-only)\"\x1b[0m selected — no extra\n\
+             \x20\x20\x20\x20\x20permissions are needed to list and download public releases.\n\
+             \x20\x20\x20\x20\x20\x1b[2m(For private repos, choose \"Only select repositories\" with\n\
+             \x20\x20\x20\x20\x20Contents: Read-only.)\x1b[0m\n\
+             \x20\x20\x1b[1;36m3.\x1b[0m Set an expiration and click \x1b[1m\"Generate token\"\x1b[0m.\n\
+             \x20\x20\x1b[1;36m4.\x1b[0m Paste the token below \x1b[2m(input is hidden)\x1b[0m:\n\n"
+        )
+    } else {
+        format!(
+            "Create a read-only GitHub token (raises rate limit from 60 to 5,000 req/hr):\n\n\
+             \x20\x201. Open:\n\
+             \x20\x20\x20\x20\x20{url}\n\
+             \x20\x202. Keep \"Public Repositories (read-only)\" selected — no extra\n\
+             \x20\x20\x20\x20\x20permissions are needed to list and download public releases.\n\
+             \x20\x20\x20\x20\x20(For private repos, choose \"Only select repositories\" with\n\
+             \x20\x20\x20\x20\x20Contents: Read-only.)\n\
+             \x20\x203. Set an expiration and click \"Generate token\".\n\
+             \x20\x204. Paste the token below (input is hidden):\n\n"
+        )
+    }
+}
+
+/// Format the multi-line stow confirmation prompt for an archive without
+/// discovered entrypoints.
+fn format_stow_prompt(file: &str, package: &str, color: bool) -> String {
+    let file = sanitize(file);
+    let package = sanitize(package);
+
+    if color {
+        format!(
+            "\x1b[1;33mwarning:\x1b[0m no entrypoints found in \x1b[1m{file}\x1b[0m\n\
+             \x20\x20Add them later with: \x1b[36mstuva entry add {package} <path>\x1b[0m\n\
+             \x1b[1mStow it anyway?\x1b[0m \x1b[2m[Y/n]\x1b[0m "
+        )
+    } else {
+        format!(
+            "warning: no entrypoints found in {file}\n\
+             \x20\x20Add them later with: stuva entry add {package} <path>\n\
+             Stow it anyway? [Y/n] "
+        )
+    }
+}
+
 /// Make text from elsewhere safe to write to a terminal.
 pub fn sanitize(text: &str) -> String {
     text.chars()
@@ -825,7 +1000,10 @@ pub fn duration(d: Duration) -> String {
 mod tests {
     use std::time::Duration;
 
-    use super::{bytes, duration, sanitize};
+    use super::{
+        bytes, duration, format_choose, format_confirm, format_line_prompt, format_login_guide,
+        format_stow_prompt, format_windows_prompt, sanitize,
+    };
 
     #[test]
     fn formats() {
@@ -839,5 +1017,58 @@ mod tests {
         assert_eq!(duration(Duration::from_millis(1340)), "1.3s");
         assert_eq!(duration(Duration::from_secs(61)), "1m01s");
         assert_eq!(sanitize("a\x1b[31mb"), "a\u{fffd}[31mb");
+    }
+
+    #[test]
+    fn stow_prompt_layout() {
+        let plain = format_stow_prompt("app-1.0.tar.gz", "app", false);
+        assert_eq!(
+            plain,
+            "warning: no entrypoints found in app-1.0.tar.gz\n  Add them later with: stuva entry add app <path>\nStow it anyway? [Y/n] "
+        );
+
+        let colored = format_stow_prompt("app\x1b[31m.tar", "app\nname", true);
+        assert!(colored.contains("\x1b[1;33mwarning:\x1b[0m"));
+        assert!(colored.contains("\x1b[36mstuva entry add app name <path>\x1b[0m"));
+        assert!(colored.contains("app\u{fffd}[31m.tar"));
+        assert_eq!(colored.lines().count(), 3);
+    }
+
+    #[test]
+    fn prompt_styles() {
+        assert_eq!(format_confirm("Continue?", false), "Continue? [y/N] ");
+        assert_eq!(
+            format_confirm("Continue?", true),
+            "\x1b[1mContinue?\x1b[0m \x1b[2m[y/N]\x1b[0m "
+        );
+
+        let win_plain = format_windows_prompt("app.zip", "x86_64-linux", false);
+        assert_eq!(
+            win_plain,
+            "warning: app.zip is for Windows, not x86_64-linux\nInstall it to be run through Wine? [y/N] "
+        );
+        let win_color = format_windows_prompt("app.zip", "x86_64-linux", true);
+        assert!(win_color.contains("\x1b[1;33mwarning:\x1b[0m"));
+        assert_eq!(win_color.lines().count(), 2);
+
+        let items = vec![String::from("one"), String::from("two")];
+        assert_eq!(
+            format_choose("Pick:", &items, false),
+            "Pick:\n  1) one\n  2) two\nWhich one is it? [1-2] "
+        );
+        assert!(format_choose("Pick:", &items, true).contains("\x1b[1;36m1)\x1b[0m one"));
+
+        assert_eq!(
+            format_line_prompt(Some("missing version"), "Version", false),
+            "warning: missing version\nVersion: "
+        );
+        assert!(
+            format_line_prompt(Some("missing version"), "Version", true)
+                .contains("\x1b[1;33mwarning:\x1b[0m")
+        );
+
+        let guide = format_login_guide("https://example.test/token", true);
+        assert!(guide.contains("\x1b[4;36mhttps://example.test/token\x1b[0m"));
+        assert!(guide.contains("Public Repositories (read-only)"));
     }
 }
