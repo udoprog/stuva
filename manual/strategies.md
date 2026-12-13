@@ -205,8 +205,8 @@ and the class is one of those above:
 ✓ Classified art/dark.svg in sketch 1.0 as icon
   class of art/dark.svg: default -> icon
   changed link /home/you/.local/share/stuva/icons/sketch.svg
-    - /home/you/.local/share/stuva/packages/sketch/current/share/icons/hicolor/scalable/apps/sketch.svg
-    + /home/you/.local/share/stuva/packages/sketch/current/art/dark.svg
+    - ../packages/sketch/current/share/icons/hicolor/scalable/apps/sketch.svg
+    + ../packages/sketch/current/art/dark.svg
 ```
 
 Everything that depends on it is made again right away, such as scripts, desktop
@@ -261,8 +261,8 @@ warning: sketch: art/dark.svg as icon with priority 500000 makes no difference t
 ✓ Installed sketch 1.1 (convert, sketch)
   version: 1.0 -> 1.1
   changed link /home/you/.local/share/stuva/icons/sketch.svg
-    - /home/you/.local/share/stuva/packages/sketch/current/art/dark.svg
-    + /home/you/.local/share/stuva/packages/sketch/current/share/icons/hicolor/scalable/apps/sketch.svg
+    - ../packages/sketch/current/art/dark.svg
+    + ../packages/sketch/current/share/icons/hicolor/scalable/apps/sketch.svg
 ```
 
 `stuva info` and `stuva inspect` show what you have classified, and the commands to

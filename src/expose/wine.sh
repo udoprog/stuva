@@ -36,14 +36,19 @@ esac
 
 # `stuva wine list` looks for the same in src/wine.rs of stuva, and has to find it
 # in the same order.
+case "${HOME:-}" in
+/*) home=${HOME%/}/ ;;
+*) home= ;;
+esac
+
 case "${XDG_DATA_HOME:-}" in
 /*) data=$XDG_DATA_HOME ;;
-*) data=$HOME/.local/share ;;
+*) data=${home:+"$home.local/share"} ;;
 esac
 
 steam=
 
-for dir in "$HOME/.steam/root" "$data/Steam" "$HOME/.var/app/com.valvesoftware.Steam/.local/share/Steam"; do
+for dir in ${home:+"$home.steam/root"} ${data:+"$data/Steam"} ${home:+"$home.var/app/com.valvesoftware.Steam/.local/share/Steam"}; do
     if [ -d "$dir/steamapps" ]; then
         steam=$dir
         break

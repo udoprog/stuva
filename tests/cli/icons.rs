@@ -427,7 +427,7 @@ impl Env {
         assert_eq!(self.shown(ED, path.clone()), data);
 
         let current = self.path("share/stuva/packages/editor/current");
-        assert_eq!(self.fs.read_link(&path).unwrap(), current.join(source));
+        assert_eq!(self.leads_to(&path).unwrap(), current.join(source));
         let icons = self.fs.list(self.path("share/stuva/icons"));
         assert_eq!(icons, [path]);
     }

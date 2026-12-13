@@ -47,16 +47,13 @@ async fn belong_to_the_package() {
     release_vodka(&env, "0.6.1", 1);
     env.ok(&[INSTALL, &["--no-desktop"]].concat()).await;
 
-    let expected = format!(
-        "\nwine_prefix='{}'\nproton_prefix='{}'\n",
-        env.prefix("vodka/wine").display(),
-        env.prefix("vodka/proton").display()
-    );
-
     let shared = || {
-        ["bin/vodka", "bin/vodka-launcher"]
-            .iter()
-            .all(|path| env.text(path).contains(&expected))
+        ["bin/vodka", "bin/vodka-launcher"].iter().all(|path| {
+            let finds = |name| PathBuf::from(env.finds(path, name));
+
+            finds("wine_prefix") == env.prefix("vodka/wine")
+                && finds("proton_prefix") == env.prefix("vodka/proton")
+        })
     };
 
     assert!(shared());

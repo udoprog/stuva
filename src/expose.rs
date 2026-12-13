@@ -1,4 +1,13 @@
 //! Exposing what is in packages to the rest of the system.
+//!
+//! What is generated is to still work if everything is moved along with the
+//! directories that it is in. The paths in scripts and links are relative to
+//! where those are, as far as that is possible. Desktop entries have to have full
+//! paths, so those are for [`moved`] to find and then generated again.
+
+mod links;
+pub mod moved;
+mod script;
 
 use std::collections::HashMap;
 use std::io::{self, Read};
@@ -7,9 +16,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, anyhow};
 use relative_path::{RelativePath, RelativePathBuf};
 
+use self::links::Links;
+use self::script::{Finder, Finds, PROGRAM};
 use crate::assets;
 use crate::db::{Checksum, Placed};
 use crate::dirs::{Dirs, Prefix};
+use crate::edit::FileEdit;
 use crate::entry::Names;
 use crate::exe::{self, Bundled};
 use crate::format::{HEAD, is_graphical};
@@ -40,10 +52,13 @@ mkdir -p "$WINEPREFIX" || exit
 "#;
 
 /// Something which is ready to be put in place.
+#[derive(Clone)]
 pub struct Ready {
     pub link: Link,
     pub path: PathBuf,
     pub content: Content,
+    /// What it has the paths of, if it is a script.
+    finds: Option<Finds>,
 }
 
 /// What there is at a path.
@@ -71,6 +86,15 @@ impl Content {
 }
 
 impl Ready {
+    fn new(link: Link, path: PathBuf, content: Content) -> Self {
+        Self {
+            link,
+            path,
+            content,
+            finds: None,
+        }
+    }
+
     /// The checksum of the file, if one is generated.
     pub fn checksum(&self) -> Option<Checksum> {
         match &self.content {
@@ -105,6 +129,7 @@ struct Icons<'a> {
     /// Where those that the user has chosen are, by what they are for. `None`
     /// if there is something wrong with one.
     chosen: HashMap<&'a str, Option<PathBuf>>,
+    links: &'a Links<'a>,
     /// What has been read so far, by what it is bundled with.
     bundled: HashMap<&'a RelativePath, Bundled>,
 }
@@ -217,7 +242,7 @@ impl<'a> Icons<'a> {
             }
 
             let target = found.path.to_path(install);
-            let content = Content::Symlink(target);
+            let content = |path: &Path| Content::Symlink(self.links.target(path, &target));
             Some(self.ready(program, extension, found.path, LinkKind::Symlink, content))
         })
     }
@@ -234,7 +259,7 @@ impl<'a> Icons<'a> {
         };
 
         let source = program.source.clone();
-        self.ready(program, extension, source, LinkKind::Icon, content)
+        self.ready(program, extension, source, LinkKind::Icon, |_| content)
     }
 
     fn ready(
@@ -243,7 +268,7 @@ impl<'a> Icons<'a> {
         extension: &str,
         source: RelativePathBuf,
         kind: LinkKind,
-        content: Content,
+        content: impl FnOnce(&Path) -> Content,
     ) -> Ready {
         let link = Link {
             area: Area::Data,
@@ -252,11 +277,9 @@ impl<'a> Icons<'a> {
             kind,
         };
 
-        Ready {
-            path: link.dest.to_path(&self.dirs.data),
-            link,
-            content,
-        }
+        let path = link.dest.to_path(&self.dirs.data);
+        let content = content(&path);
+        Ready::new(link, path, content)
     }
 }
 
@@ -308,40 +331,53 @@ pub fn prepare(
     let mut out = Vec::new();
     let mut used = Vec::<Ready>::new();
 
+    let to = Links::new(fs, dirs);
+
     let mut icons = Icons {
         fs,
         dirs,
         name,
         from,
         names,
+        links: &to,
         chosen: HashMap::new(),
         bundled: HashMap::new(),
     };
 
     for link in links {
         let source = link.source.to_path(install);
+        let path = link.dest.to_path(dirs.area(link.area));
+        let mut finds = None;
+
+        let mut script = |(text, found): (String, Finds)| {
+            finds = Some(found);
+
+            Content::File {
+                data: text.into_bytes(),
+                executable: true,
+            }
+        };
 
         let content = match link.kind {
-            LinkKind::Symlink => Content::Symlink(source),
-            LinkKind::Wrapper => Content::File {
-                data: wrapper(name, &source)?.into_bytes(),
-                executable: true,
-            },
-            LinkKind::WineWrapper => Content::File {
-                data: {
-                    let chosen = names.prefix(link.dest.as_str());
-                    let prefix = dirs.prefix(name).chosen(chosen);
-                    wine_wrapper(name, &source, &prefix)?.into_bytes()
-                },
-                executable: true,
-            },
+            LinkKind::Symlink => Content::Symlink(to.target(&path, &source)),
+            LinkKind::Wrapper => script(wrapper(Finder::new(&to, &path), name, &source)?),
+            LinkKind::WineWrapper => {
+                let chosen = names.prefix(link.dest.as_str());
+                let prefix = dirs.prefix(name).chosen(chosen);
+                script(wine_wrapper(
+                    Finder::new(&to, &path),
+                    name,
+                    &source,
+                    &prefix,
+                )?)
+            }
             LinkKind::Wine => {
-                let path = link.source.to_path(dir);
+                let program = link.source.to_path(dir);
                 let mut head = Vec::new();
 
-                fs.open(&path)
+                fs.open(&program)
                     .and_then(|file| file.take(HEAD as u64).read_to_end(&mut head))
-                    .with_context(|| format!("reading {}", path.display()))?;
+                    .with_context(|| format!("reading {}", program.display()))?;
 
                 let command = link.dest.as_str();
                 let prefix = dirs.prefix(name).chosen(names.prefix(command));
@@ -352,10 +388,8 @@ pub fn prepare(
                     prefix: &prefix,
                 };
 
-                Content::File {
-                    data: wine(name, &source, is_graphical(&head), &with)?.into_bytes(),
-                    executable: true,
-                }
+                let finder = Finder::new(&to, &path);
+                script(wine(finder, name, &source, is_graphical(&head), &with)?)
             }
             LinkKind::Desktop => {
                 let path = link.source.to_path(dir);
@@ -437,9 +471,8 @@ pub fn prepare(
         };
 
         out.push(Ready {
-            path: link.dest.to_path(dirs.area(link.area)),
-            link: link.clone(),
-            content,
+            finds,
+            ..Ready::new(link.clone(), path, content)
         });
     }
 
@@ -459,11 +492,7 @@ pub fn current(fs: &dyn Filesystem, placed: Placed) -> Result<Option<Ready>> {
     let content =
         Content::read(fs, &path).with_context(|| format!("reading {}", path.display()))?;
 
-    Ok(content.map(|content| Ready {
-        link: placed.link,
-        path,
-        content,
-    }))
+    Ok(content.map(|content| Ready::new(placed.link, path, content)))
 }
 
 /// Determine what is at `path`, and if it was put there for the package `name`.
@@ -476,10 +505,11 @@ pub fn occupant(fs: &dyn Filesystem, dirs: &Dirs, name: &str, path: &Path) -> Re
 
     let ours = match metadata.kind {
         Kind::Dir => return Ok(Occupant::Directory),
-        Kind::Symlink => fs
-            .read_link(path)
-            .with_context(context)?
-            .starts_with(dirs.packages.join(name)),
+        Kind::Symlink => {
+            let target = fs.read_link(path).with_context(context)?;
+            let target = Links::new(fs, dirs).leads_to(path, &target);
+            target.starts_with(dirs.packages.join(name))
+        }
         Kind::File => {
             let mut head = Vec::new();
 
@@ -559,8 +589,21 @@ pub fn remove(fs: &dyn Filesystem, dirs: &Dirs, name: &str, path: &Path) -> Resu
     Ok(())
 }
 
+/// Whether a link that is replaced by another one already leads to the same
+/// thing.
+pub fn is_same_link(fs: &dyn Filesystem, dirs: &Dirs, edit: &FileEdit) -> bool {
+    let (Some(Content::Symlink(before)), Some(Content::Symlink(after))) =
+        (&edit.before, &edit.after)
+    else {
+        return false;
+    };
+
+    let links = Links::new(fs, dirs);
+    links.leads_to(&edit.path, before) == links.leads_to(&edit.path, after)
+}
+
 /// Test if something is still exposed the way it was.
-pub fn intact(fs: &dyn Filesystem, install: &Path, placed: &Placed) -> bool {
+pub fn intact(fs: &dyn Filesystem, dirs: &Dirs, install: &Path, placed: &Placed) -> bool {
     let path = Path::new(&placed.path);
 
     match placed.checksum {
@@ -568,28 +611,39 @@ pub fn intact(fs: &dyn Filesystem, install: &Path, placed: &Placed) -> bool {
             fs.metadata(path).is_ok_and(|m| m.kind == Kind::File)
                 && fs.read(path).is_ok_and(|data| checksum(&data) == expected)
         }
-        None => fs
-            .read_link(path)
-            .is_ok_and(|target| target == placed.link.source.to_path(install)),
+        None => fs.read_link(path).is_ok_and(|target| {
+            let target = Links::new(fs, dirs).leads_to(path, &target);
+            target == placed.link.source.to_path(install)
+        }),
     }
 }
 
 /// A script which runs the program at `path` by that path, and not by that of a link.
-fn wrapper(name: &str, path: &Path) -> Result<String> {
-    let path = quote_path(path)?;
-    Ok(format!("{}exec {path} \"$@\"\n", script(name)))
+fn wrapper(mut finder: Finder<'_>, name: &str, path: &Path) -> Result<(String, Finds)> {
+    finder.set(PROGRAM, path)?;
+    let (lines, finds) = finder.finish();
+    let text = format!("{}{lines}\nexec \"${PROGRAM}\" \"$@\"\n", script(name));
+    Ok((text, finds))
 }
 
 /// A script which runs the one at `path` in the same way, with the prefix that
 /// it is to use for what it runs through Wine.
-fn wine_wrapper(name: &str, path: &Path, prefix: &Prefix) -> Result<String> {
-    let path = quote_path(path)?;
-    let prefix = quote_path(&prefix.scripts)?;
+fn wine_wrapper(
+    mut finder: Finder<'_>,
+    name: &str,
+    path: &Path,
+    prefix: &Prefix,
+) -> Result<(String, Finds)> {
+    finder.set(PROGRAM, path)?;
+    finder.set("wine_prefix", &prefix.scripts)?;
+    let (lines, finds) = finder.finish();
 
-    Ok(format!(
-        "{}wine_prefix={prefix}\n\n{WINE_WRAPPER}exec {path} \"$@\"\n",
+    let text = format!(
+        "{}{lines}\n{WINE_WRAPPER}exec \"${PROGRAM}\" \"$@\"\n",
         script(name)
-    ))
+    );
+
+    Ok((text, finds))
 }
 
 /// What to run a program for Windows with.
@@ -602,12 +656,26 @@ struct With<'a> {
 }
 
 /// A script which runs the program for Windows at `path` through Wine.
-fn wine(name: &str, path: &Path, graphical: bool, with: &With<'_>) -> Result<String> {
-    let path = quote_path(path)?;
-    let wine = quote_path(&with.prefix.wine)?;
-    let proton = quote_path(&with.prefix.proton)?;
+fn wine(
+    mut finder: Finder<'_>,
+    name: &str,
+    path: &Path,
+    graphical: bool,
+    with: &With<'_>,
+) -> Result<(String, Finds)> {
+    finder.set("program", path)?;
+    finder.set("wine_prefix", &with.prefix.wine)?;
+    finder.set("proton_prefix", &with.prefix.proton)?;
+
+    match with.chosen {
+        Some(Runner::Path(path)) => finder.set("chosen", Path::new(path))?,
+        chosen => {
+            let chosen = quote_shell(chosen.map_or("", Runner::as_str));
+            finder.line(&format!("chosen={chosen}"));
+        }
+    }
+
     let graphical = if graphical { "yes" } else { "no" };
-    let chosen = quote_shell(with.chosen.map_or("", Runner::as_str));
 
     let edit = quote_shell(&format!(
         "stuva entry edit {} {} --wine {RUNNERS}",
@@ -615,15 +683,16 @@ fn wine(name: &str, path: &Path, graphical: bool, with: &With<'_>) -> Result<Str
         argument(with.command)
     ));
 
-    Ok(format!(
-        "{}program={path}\ngraphical={graphical}\nwine_prefix={wine}\nproton_prefix={proton}\nchosen={chosen}\nedit={edit}\n\n{WINE}",
-        script(name)
-    ))
+    finder.line(&format!("graphical={graphical}"));
+    finder.line(&format!("edit={edit}"));
+    let (lines, finds) = finder.finish();
+    let text = format!("{}{lines}\n{WINE}", script(name));
+    Ok((text, finds))
 }
 
 /// The start of a generated script.
 fn script(name: &str) -> String {
-    format!("#!/bin/sh\n{MARKER}{name}\n# Generated by stuva, changes are going to be lost.\n")
+    format!("#!/bin/sh\n{MARKER}{name}\n# Generated by stuva, changes are going to be lost.\n\n")
 }
 
 fn quote_path(path: &Path) -> Result<String> {
@@ -1019,12 +1088,17 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::{With, commands, desktop, has_icon, launcher, quote_exec, wrapper};
+    use super::links::Links;
+    use super::script::Finder;
+    use super::{With, commands, desktop, has_icon, launcher, quote_exec};
     use crate::config::Config;
     use crate::dirs::{Dirs, Prefix};
     use crate::fs::RealFs;
     use crate::system::Env;
     use crate::wine::{Runner, Wines};
+
+    /// What is run through Wine, in the package.
+    const PROGRAM: &str = "o'a b/x.exe";
 
     /// Write a script which tells how it was run.
     fn fake(path: &Path, text: &str) {
@@ -1085,6 +1159,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
                 symlink(path, this.path("bin").join(tool)).unwrap();
             }
 
+            fake_script(&this.program(), "");
             this
         }
 
@@ -1092,15 +1167,21 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             self.dir.path().join(path)
         }
 
-        fn prefix(&self) -> Prefix {
-            let dir = self.path("it's a prefix");
+        /// Those that scripts are generated for. What Steam has is not to be
+        /// looked for there.
+        fn dirs(&self) -> Dirs {
+            let mut env = Env::default();
+            env.home = Some(self.path("home"));
+            env.set("XDG_DATA_HOME", self.path("it's own"));
+            Dirs::new(&env, &Config::default()).unwrap()
+        }
 
-            Prefix {
-                wine: dir.join("wine"),
-                proton: dir.join("proton"),
-                scripts: dir.join("scripts"),
-                dir,
-            }
+        fn prefix(&self) -> Prefix {
+            self.dirs().prefix("a")
+        }
+
+        fn program(&self) -> PathBuf {
+            self.dirs().current("a").join(PROGRAM)
         }
 
         fn run(&self, graphical: bool, wine: Option<&str>) -> String {
@@ -1126,10 +1207,14 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             };
 
             let system = self.path("system");
-            let script = super::wine("a", Path::new("/o'a b/x.exe"), graphical, &with)
-                .unwrap()
-                .replace("/usr/share/steam", system.to_str().unwrap());
             let path = self.path("script");
+            let dirs = self.dirs();
+            let links = Links::new(&RealFs, &dirs);
+            let finder = Finder::new(&links, &path);
+            let script = super::wine(finder, "a", &self.program(), graphical, &with)
+                .unwrap()
+                .0
+                .replace("/usr/share/steam", system.to_str().unwrap());
             fs::write(&path, script).unwrap();
 
             let mut command = Command::new("/bin/sh");
@@ -1177,6 +1262,8 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
         assert!(run(None).contains("needs Wine"));
 
         let prefix = scripts.prefix();
+        let program = scripts.program();
+        let program = program.display();
 
         let finds = |path: &Path| {
             let name = path.file_name().unwrap().to_str().unwrap();
@@ -1184,10 +1271,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
 
             assert_eq!(
                 run(None),
-                format!(
-                    "{name}: {} run /o'a b/x.exe 1 2 3\n",
-                    prefix.proton.display()
-                )
+                format!("{name}: {} run {program} 1 2 3\n", prefix.proton.display())
             );
         };
 
@@ -1215,16 +1299,17 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
         }
 
         fake(&scripts.path("bin/wine"), "wine");
-        assert_eq!(run(None), "wine /o'a b/x.exe 1 2 3\n");
+        assert_eq!(run(None), format!("wine {program} 1 2 3\n"));
         assert!(run(Some("proton")).starts_with("Proton 10.0: "));
 
         let other = scripts.path("other/proton");
         fake(&other, "other");
-        assert_eq!(run(other.to_str()), "other run /o'a b/x.exe 1 2 3\n");
+        let expected = format!("other run {program} 1 2 3\n");
+        assert_eq!(run(other.to_str()), expected);
 
         let other = scripts.path("other/wine");
         fake(&other, "wine 2");
-        assert_eq!(run(other.to_str()), "wine 2 /o'a b/x.exe 1 2 3\n");
+        assert_eq!(run(other.to_str()), format!("wine 2 {program} 1 2 3\n"));
     }
 
     /// What programs find when they start has to be what is listed, and in the
@@ -1304,6 +1389,10 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             for (name, value) in vars {
                 env.set(*name, *value);
                 command.env(name, value);
+
+                if *name == "HOME" {
+                    env.home = None;
+                }
             }
 
             let mut dirs = Dirs::new(&env, &Config::default()).unwrap();
@@ -1356,6 +1445,17 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
         assert!(newest[0].ends_with("Proton 10.0/proton"), "{newest:?}");
         assert!(is_used(&[("STUVA_WINE", Path::new("/missing/wine"))]).is_empty());
         assert!(is_used(&[("STUVA_WINE", Path::new("missing"))]).is_empty());
+
+        // Nothing is looked for in the root without a home directory.
+        let homeless = [
+            ("HOME", Path::new("")),
+            ("XDG_DATA_HOME", &data),
+            ("XDG_CACHE_HOME", &data),
+            ("XDG_CONFIG_HOME", &data),
+            ("STUVA_WINE", Path::new("proton")),
+        ];
+        let newest = is_used(&homeless);
+        assert!(newest[0].starts_with(&data), "{newest:?}");
 
         // Remove what is used until there is nothing left.
         let uses_all = |vars: &[(&str, &Path)]| {
@@ -1504,12 +1604,15 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
         let prefix = scripts.prefix();
         let chosen = scripts.path("chosen/by me");
 
-        let target = scripts.path("it's/run.sh");
+        let target = scripts.dirs().current("a").join("it's/run.sh");
         fake(&target, "$0 $WINEPREFIX:");
 
-        let text = super::wine_wrapper("a", &target, &prefix).unwrap();
-        assert!(text.contains("\n# stuva-package: a\n"), "{text}");
         let path = scripts.path("script");
+        let dirs = scripts.dirs();
+        let links = Links::new(&RealFs, &dirs);
+        let finder = Finder::new(&links, &path);
+        let (text, _) = super::wine_wrapper(finder, "a", &target, &prefix).unwrap();
+        assert!(text.contains("\n# stuva-package: a\n"), "{text}");
         fs::write(&path, text).unwrap();
 
         for (own, expected) in [(None, &prefix.scripts), (Some(&chosen), &chosen)] {
@@ -1554,9 +1657,10 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             assert_eq!(
                 scripts.run(false, proton.to_str()),
                 format!(
-                    "{}: {} runinprefix /o'a b/x.exe 1 2 3\n",
+                    "{}: {} runinprefix {} 1 2 3\n",
                     name.display(),
-                    prefix.display()
+                    prefix.display(),
+                    scripts.program().display()
                 )
             );
 
@@ -1572,16 +1676,6 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
         // Updated since.
         set_modified(&b, SystemTime::now() + Duration::from_secs(60));
         assert_eq!(run(&b), 3);
-    }
-
-    #[test]
-    fn wrappers() {
-        let text = wrapper("a", Path::new("/home/o'a b/x")).unwrap();
-        assert!(text.contains("\n# stuva-package: a\n"), "{text}");
-        assert!(
-            text.ends_with("exec '/home/o'\\''a b/x' \"$@\"\n"),
-            "{text}"
-        );
     }
 
     /// For when nothing that a desktop entry names is in the package.

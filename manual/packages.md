@@ -323,6 +323,11 @@ Files can be `modified`, `missing` or `added`. What is exposed can be `missing`
 as well if it has been removed, or `replaced` if it is no longer what stuva put
 there. Use `stuva install --force` to restore it.
 
+If you have [moved everything](configuration.md#moving-an-installation) to another
+directory, desktop entries still lead to where it was. Those are corrected before
+anything is compared, as long as you have not changed them. One that can't be,
+such as if what it is made from is missing, is listed as `stale`.
+
 The same goes for [the directory that programs are run
 from](strategies.md#the-version-in-use). If all of that is gone, switching to the
 version that you have is enough to get it back:

@@ -24,7 +24,7 @@ mod windows;
 mod wine;
 
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use clap::Parser;
@@ -318,7 +318,7 @@ impl Env {
             .list(self.path("bin"))
             .into_iter()
             .map(|path| {
-                let target = self.fs.read_link(&path).unwrap_or_default();
+                let target = self.leads_to(&path).unwrap_or_default();
 
                 let target = match target.strip_prefix(&packages) {
                     Ok(target) => self.versioned(target.to_str().unwrap()),
@@ -331,6 +331,52 @@ impl Env {
                 )
             })
             .collect()
+    }
+
+    /// The full path of what a link is to, if there is one.
+    fn leads_to(&self, path: impl AsRef<Path>) -> Option<PathBuf> {
+        let path = path.as_ref();
+        let target = self.fs.read_link(path).ok()?;
+        Some(follow(path.parent().unwrap(), &target))
+    }
+
+    /// What a script that is exposed sets a variable to when it is run.
+    fn finds(&self, script: &str, name: &str) -> String {
+        let path = self.path(script);
+        let text = String::from_utf8(self.read(&path)).unwrap();
+
+        let set_to = |name: &str| {
+            let start = format!("{name}=");
+            text.lines().find_map(|line| line.strip_prefix(&start))
+        };
+
+        let unquote = |text: &str| {
+            let text = text.strip_prefix('\'').unwrap().strip_suffix('\'').unwrap();
+            text.replace(r"'\''", "'")
+        };
+
+        let Some(value) = set_to(name) else {
+            panic!("{script} does not set {name}: {text}");
+        };
+
+        let path = match value.strip_prefix("$stuva_dir/") {
+            Some(rest) => {
+                let up = set_to("stuva_dir").unwrap();
+                let up = up.strip_prefix("$(stuva_find ").unwrap();
+                let (up, _) = up.split_once(')').unwrap();
+                follow(path.parent().unwrap(), &Path::new(up).join(unquote(rest)))
+            }
+            None => PathBuf::from(unquote(value)),
+        };
+
+        let packages = self.unpacked("");
+
+        let path = match path.strip_prefix(&packages) {
+            Ok(rest) => packages.join(self.versioned(rest.to_str().unwrap())),
+            Err(..) => path,
+        };
+
+        path.to_str().unwrap().to_owned()
     }
 
     fn cached(&self) -> Vec<String> {
@@ -367,6 +413,21 @@ impl Env {
             )],
         );
     }
+}
+
+/// The path that another one leads to from a directory.
+fn follow(dir: &Path, path: &Path) -> PathBuf {
+    let mut out = dir.to_owned();
+
+    for component in path.components() {
+        if component == Component::ParentDir {
+            out.pop();
+        } else {
+            out.push(component);
+        }
+    }
+
+    out
 }
 
 fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -788,9 +849,19 @@ async fn prefix_with_scripts() {
         let path = env.path("bin").join(name);
         let text = String::from_utf8(env.read(&path)).unwrap();
         let real = env.unpacked("tool/current/bin").join(name);
-        let exec = format!("\nexec '{}' \"$@\"\n", real.display());
+        let real = env.versioned(
+            real.strip_prefix(env.unpacked(""))
+                .unwrap()
+                .to_str()
+                .unwrap(),
+        );
         assert!(text.starts_with("#!/bin/sh\n"), "{text}");
-        assert!(text.ends_with(&exec), "{text}");
+        assert!(
+            text.ends_with("\nexec \"$stuva_program\" \"$@\"\n"),
+            "{text}"
+        );
+        let program = env.finds(&format!("bin/{name}"), "stuva_program");
+        assert_eq!(Path::new(&program), env.unpacked(&real));
         assert!(env.fs.metadata(&path).unwrap().executable);
     }
 
@@ -1380,12 +1451,13 @@ impl Env {
     /// if they go through `current`.
     fn text(&self, path: &str) -> String {
         let text = String::from_utf8(self.read(self.path(path))).unwrap();
-        let packages = self.unpacked("").to_str().unwrap().to_owned();
-        let mut parts = text.split(&packages);
+        // Paths in scripts are relative to the home directory.
+        let packages = "stuva/packages/";
+        let mut parts = text.split(packages);
         let mut out = parts.next().unwrap().to_owned();
 
         for part in parts {
-            out.push_str(&packages);
+            out.push_str(packages);
             out.push_str(&self.versioned(part));
         }
 
@@ -1429,9 +1501,8 @@ async fn windows_is_asked_about_once() {
 
     let script = env.text("bin/vodka");
     let exe = env.unpacked("vodka/0.6.1/vodka.exe");
-    let program = format!("\nprogram='{}'\n", exe.display());
     assert!(script.starts_with("#!/bin/sh\n"), "{script}");
-    assert!(script.contains(&program), "{script}");
+    assert_eq!(Path::new(&env.finds("bin/vodka", "program")), exe);
     assert!(script.contains("\ngraphical=no\n"), "{script}");
     let launcher = env.text("bin/vodka-launcher");
     assert!(launcher.contains("\ngraphical=yes\n"), "{launcher}");

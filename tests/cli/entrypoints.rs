@@ -1,5 +1,7 @@
 //! What packages are run by, and packages that are only stowed.
 
+use std::path::Path;
+
 use crate::fixtures::{Item, program, tar_gz, target};
 use crate::server::Asset;
 use crate::windows::windows_program;
@@ -136,9 +138,8 @@ async fn kinds_are_worked_out() {
     let args = ["entry", "add", "kit", "tools/go.sh", "--as", "go"];
     let output = env.ok(&args).await;
     assert!(output.stderr.contains("which runs"), "{output:#?}");
-    let script = env.text("bin/go");
     let path = env.unpacked("kit/1.0/tools/go.sh");
-    assert!(script.contains(&format!("exec '{}'", path.display())));
+    assert_eq!(Path::new(&env.finds("bin/go", "stuva_program")), path);
 
     // Which is asked about the menu, like it is when it is installed.
     let args = ["entry", "add", "kit", "extra/app.exe"];
@@ -157,10 +158,7 @@ async fn kinds_are_worked_out() {
         "{output:#?}"
     );
     let prefix = env.path("share/stuva/prefixes/kit/wine");
-    assert!(
-        env.text("bin/app")
-            .contains(&format!("wine_prefix='{}'", prefix.display()))
-    );
+    assert_eq!(Path::new(&env.finds("bin/app", "wine_prefix")), prefix);
     let desktop = env.path("share/applications/app.desktop");
     assert!(env.exists(&desktop));
     assert!(env.exists(env.path("share/stuva/icons/app.png")));

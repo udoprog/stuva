@@ -1,7 +1,5 @@
 //! Telling what files are, and what depends on it.
 
-use std::path::Path;
-
 use stuva::fs::Filesystem;
 
 use crate::editing::ENTRY;
@@ -51,13 +49,13 @@ impl Env {
         let icon = text.lines().find_map(|line| line.strip_prefix("Icon="));
         let icon = icon.unwrap();
 
-        match self.fs.read_link(Path::new(icon)) {
-            Ok(target) => {
+        match self.leads_to(icon) {
+            Some(target) => {
                 let current = self.path("share/stuva/packages/ed/current");
                 let target = target.strip_prefix(current).unwrap();
                 target.to_str().unwrap().to_owned()
             }
-            Err(..) => icon.to_owned(),
+            None => icon.to_owned(),
         }
     }
 

@@ -30,13 +30,8 @@ impl Env {
     /// What a program is run with according to the script for it: its prefixes
     /// for Wine and Proton, and what was chosen.
     fn runs_with(&self, name: &str) -> [String; 3] {
-        let text = self.text(&format!("bin/{name}"));
-
-        ["wine_prefix", "proton_prefix", "chosen"].map(|name| {
-            let start = format!("{name}='");
-            let mut lines = text.lines().filter_map(|line| line.strip_prefix(&start));
-            lines.next().unwrap().strip_suffix('\'').unwrap().to_owned()
-        })
+        let script = format!("bin/{name}");
+        ["wine_prefix", "proton_prefix", "chosen"].map(|name| self.finds(&script, name))
     }
 
     async fn shows(&self, name: &str, expected: &str) {
@@ -436,10 +431,7 @@ async fn scripts_only_have_a_prefix() {
     let expected = "larp uses the prefix in /root/mine from now on";
     assert!(output.stderr.contains(expected), "{output:#?}");
     assert!(!output.stderr.contains("has been used"), "{output:#?}");
-    assert!(
-        env.text("bin/larp")
-            .contains("\nwine_prefix='/root/mine'\n")
-    );
+    assert_eq!(env.finds("bin/larp", "wine_prefix"), "/root/mine");
     env.verifies().await;
 
     let output = env.ok(&["entry", "info", "larp", "larp"]).await.stdout;

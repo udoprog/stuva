@@ -40,7 +40,7 @@ impl Env {
 
         for dir in ["bin", "share/man/man1"] {
             for path in self.fs.list(self.path(dir)) {
-                let target = self.fs.read_link(&path).unwrap();
+                let target = self.leads_to(&path).unwrap();
                 let rest = target.strip_prefix(&current).unwrap();
                 let target = self.unpacked(package).join(version).join(rest);
                 self.remove(&path);
@@ -55,7 +55,7 @@ impl Env {
     /// Where something is exposed from, relative to the directory of the
     /// package.
     fn exposed_from(&self, package: &str, path: &str) -> PathBuf {
-        let target = self.fs.read_link(&self.path(path)).unwrap();
+        let target = self.leads_to(self.path(path)).unwrap();
         target
             .strip_prefix(self.unpacked(package))
             .unwrap()

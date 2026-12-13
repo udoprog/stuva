@@ -459,23 +459,7 @@ impl Write {
         self.deactivate.execute((name,))?;
         self.set_active.execute((id,))?;
         self.configure_install(id, [config::THROUGH_CURRENT.flag(true)])?;
-
-        for Placed {
-            link,
-            path,
-            checksum,
-        } in placed
-        {
-            self.place.execute((
-                path,
-                id,
-                link.area.as_str(),
-                link.dest.as_str(),
-                link.source.as_str(),
-                link.kind.as_str(),
-                checksum,
-            ))?;
-        }
+        self.place_all(id, placed)?;
 
         for forget in &changes.forget {
             self.delete_entrypoint.execute((name, true, forget))?;
@@ -525,6 +509,27 @@ impl Write {
         }
 
         self.delete_unchanged_entrypoints.execute((name,))?;
+        Ok(())
+    }
+
+    fn place_all(&mut self, id: InstallId, placed: &[Placed]) -> Result<(), Error> {
+        for Placed {
+            link,
+            path,
+            checksum,
+        } in placed
+        {
+            self.place.execute((
+                path,
+                id,
+                link.area.as_str(),
+                link.dest.as_str(),
+                link.source.as_str(),
+                link.kind.as_str(),
+                checksum,
+            ))?;
+        }
+
         Ok(())
     }
 
@@ -1139,6 +1144,23 @@ impl Db {
         self.write(move |w| {
             w.configure_install(id, snapshot.iter().flat_map(seen))?;
             w.activate(&name, id, &placed, &changes)
+        })
+        .await
+    }
+
+    /// Replace what is recorded about what the active install of a package
+    /// exposes, without anything else being different.
+    pub(crate) async fn correct(
+        &self,
+        name: String,
+        id: InstallId,
+        placed: Vec<Placed>,
+    ) -> Result<()> {
+        let placed = self.paths.store_placed(placed);
+
+        self.write(move |w| {
+            w.unplace.execute((name,))?;
+            w.place_all(id, &placed)
         })
         .await
     }

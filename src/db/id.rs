@@ -17,7 +17,7 @@ macro_rules! ids {
     ($($(#[$meta:meta])* $name:ident;)*) => {
         $(
             $(#[$meta])*
-            #[derive(Clone, Copy, PartialEq, Eq)]
+            #[derive(Clone, Copy, PartialEq, Eq, Hash)]
             pub struct $name(i64);
 
             impl Id for $name {

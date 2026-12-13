@@ -35,7 +35,7 @@ async fn installing() {
     let text = run(&env, &["install", "owner/tool", "--force"]).await;
     let expected = "  changed link /root/bin/other
     - a file of 5 B
-    + /root/share/stuva/packages/tool/current/bin/other
+    + ../share/stuva/packages/tool/current/bin/other
   created link /root/bin/tool
   created desktop entry /root/share/applications/org.example.Tool.desktop
 ";
@@ -150,8 +150,8 @@ async fn links() {
     let args = ["entry", "edit", "tool", "o", "--path", "bin/tool"];
     let expected = "  path of o: bin/other -> bin/tool
   changed link /root/bin/o
-    - /root/share/stuva/packages/tool/current/bin/other
-    + /root/share/stuva/packages/tool/current/bin/tool
+    - ../share/stuva/packages/tool/current/bin/other
+    + ../share/stuva/packages/tool/current/bin/tool
 ";
     tells(&run(&env, &args).await, "Changed o", expected);
 

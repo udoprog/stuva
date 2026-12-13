@@ -204,6 +204,10 @@ enum Command {
     },
     /// Check if anything has changed since it was installed.
     ///
+    /// If everything has been moved to another directory, what is exposed is
+    /// first corrected where it has the full path of where it was. Anything that
+    /// you have changed is left as it is.
+    ///
     /// Use `stuva files info` to see what is stored about the files, which is
     /// what they are compared to.
     Verify {

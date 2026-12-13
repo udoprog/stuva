@@ -76,8 +76,51 @@ The path does not have to exist. What comes after the start is used as it is, so
 a space is written as a space. `.`, `..` and empty components are not allowed.
 
 The database of stuva has its paths written like this as well, other than those
-to somewhere else like `/opt`. So it does not have to be changed if you move to
-another home directory.
+to somewhere else like `/opt`. So it does not have to be changed if you [move to
+another home directory](#moving-an-installation).
+
+## Moving an installation
+
+You can move your home directory, or copy it to another user or computer, and what
+you have installed keeps working. Scripts find what they run from where they are
+themselves, and links are relative. The same goes for a prefix or a Wine in your
+home directory that you have [chosen](windows.md#choosing-another-one) for a
+program. No environment variables are used for this, so programs also start where
+`HOME` is missing or is another directory.
+
+For this to work, the packages and what is exposed from them both have to be in
+your home directory, and to be moved together. If you want to run a script from
+somewhere else, make a link to it instead of copying it. A script that does not
+find its package stops and tells you where it was expected to be.
+
+Desktop entries have to have full paths in them. Run `stuva verify` after moving to
+correct those. It shows what it changes:
+
+```text
+> stuva verify
+✓ Corrected what sketch 1.0 exposes, which was for other directories
+  changed desktop entry /home/new/.local/share/applications/sketch.desktop
+    @@ -1,6 +1,6 @@
+      # stuva-package: sketch
+      [Desktop Entry]
+    - Icon=/home/you/.local/share/stuva/icons/sketch.svg
+    + Icon=/home/new/.local/share/stuva/icons/sketch.svg
+      Type=Application
+      Name=Sketch
+    - Exec=/home/you/.local/bin/sketch
+    + Exec=/home/new/.local/bin/sketch
+sketch 1.0: ok
+```
+
+It does the same for links and scripts if they have the full path of where they
+were, or if you have only moved a part of it. They have full paths if they or the
+packages are outside of your home directory, and if they were made by stuva 0.0.5
+or earlier and have not been changed or updated since. Run it before anything else
+in that case, since stuva otherwise does not recognize such links as its own.
+
+What you have changed yourself is left as it is, and listed by `stuva verify` as
+`replaced`. stuva does not change what programs have saved either, and some of
+them save the path of your home directory.
 
 ## The cache
 

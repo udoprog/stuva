@@ -79,6 +79,9 @@ packages, see [Installing stuva][installing].
 * **Paths stay the same.** Programs are run from one directory whichever version
   is in use, so what a program remembers about where it is still works after an
   update.
+* **It can be moved.** Move your home directory or copy it to another user, and
+  programs still run. `stuva verify` corrects your menu of applications, where
+  full paths are needed.
 * **There is a way back.** Updating keeps the previous version, and `stuva use`
   switches between them.
 * **What you saved is yours.** If a program saves something next to itself, stuva

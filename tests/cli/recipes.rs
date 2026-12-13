@@ -1,5 +1,7 @@
 //! Kinds of projects that there is a recipe for.
 
+use std::path::{Path, PathBuf};
+
 use crate::fixtures::{Item, program, tar_gz, target, zip};
 use crate::server::Asset;
 use crate::windows::windows_program;
@@ -141,12 +143,8 @@ async fn one_that_matches_is_used() {
 
     assert!(!output.stderr.contains("tool: using"), "{output:#?}");
     assert_eq!(env.commands(), ["game", "game-setup", "tool"]);
-    let script = env.text("bin/game");
     let path = env.unpacked("game/1.0/scripts/run.sh");
-    assert!(
-        script.contains(&format!("exec '{}'", path.display())),
-        "{script}"
-    );
+    assert_eq!(Path::new(&env.finds("bin/game", "stuva_program")), path);
     assert_eq!(env.ok(&["verify", "game"]).await.stdout, "game 1.0: ok\n");
 
     // The same goes for updates, where a release that lacks what it is about
@@ -555,14 +553,10 @@ async fn windows_program_with_scripts_for_linux() {
     let prefix = env.path("share/stuva/prefixes/larp");
 
     for (program, script) in [("larp", "run.sh"), ("larp-setup", "setup.sh")] {
-        let text = env.text(&format!("bin/{program}"));
         let path = env.unpacked("larp/1.3.1/linux").join(script);
-        for expected in [
-            format!("\nwine_prefix='{}/scripts'\n", prefix.display()),
-            format!("\nexec '{}' \"$@\"\n", path.display()),
-        ] {
-            assert!(text.contains(&expected), "{text}");
-        }
+        let finds = |name| PathBuf::from(env.finds(&format!("bin/{program}"), name));
+        assert_eq!(finds("wine_prefix"), prefix.join("scripts"));
+        assert_eq!(finds("stuva_program"), path);
     }
 
     // Only that prefix is of any use here.
@@ -741,8 +735,8 @@ async fn named_scripts_get_the_same_prefix() {
     env.ok(&["entry", "add", "larp", "linux/build.sh"]).await;
     let added = env.text("bin/build.sh");
     let prefix = env.path("share/stuva/prefixes/larp/scripts");
-    let expected = format!("\nwine_prefix='{}'\n", prefix.display());
-    assert!(added.contains(&expected), "{added}");
+    let finds = || PathBuf::from(env.finds("bin/build.sh", "wine_prefix"));
+    assert_eq!(finds(), prefix);
     let output = env.ok(&["entry", "list"]).await;
     assert_eq!(
         output.stdout,
@@ -752,7 +746,7 @@ async fn named_scripts_get_the_same_prefix() {
     // However it is exposed.
     release_larp(&env, "v2.0", &["linux"]);
     env.ok(&["update"]).await;
-    assert!(env.text("bin/build.sh").contains(&expected));
+    assert_eq!(finds(), prefix);
     env.ok(&["use", "larp@1.0"]).await;
     assert_eq!(env.text("bin/build.sh"), added);
 

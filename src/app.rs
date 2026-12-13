@@ -3,6 +3,7 @@
 mod classify;
 mod current;
 mod inspect;
+mod moved;
 mod wine;
 
 use std::cmp::Reverse;
@@ -298,8 +299,8 @@ pub struct Verified {
     pub kept: Vec<Group>,
     pub ignored: Vec<Group>,
     /// What is no longer exposed the way it was, and the icons that the user has
-    /// chosen which are not as they were. This is what happened to them, and
-    /// where they are.
+    /// chosen which are not as they were. This is what happened to them, which
+    /// is `stale` for what still is for other directories, and where they are.
     pub links: Vec<(&'static str, String)>,
 }
 
@@ -2320,7 +2321,18 @@ impl App {
 
             let before = self.placed(name).await?;
 
-            if self.different(name, &before, &ready).await?.is_empty() {
+            let mut files = self.different(name, &before, &ready).await?;
+
+            // Neither are its links for having the full path in them.
+            let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
+
+            let is_same = run_blocking(move || {
+                files.retain(|file| !expose::is_same_link(&*fs, &dirs, file));
+                Ok(files.is_empty())
+            })
+            .await?;
+
+            if is_same {
                 return Ok(Vec::new());
             }
 
@@ -4109,8 +4121,11 @@ impl App {
         self.differences(install, rules, true, Some(task)).await
     }
 
-    /// Check if anything has changed since it was installed.
+    /// Check if anything has changed since it was installed, after correcting
+    /// what is exposed if that has been moved.
     pub async fn verify(self: &Arc<Self>, installs: Vec<Install>) -> Result<Vec<Result<Verified>>> {
+        let (mut stale, errors) = self.correct(&installs).await?;
+
         let mut icons = BTreeMap::<String, InstallId>::new();
 
         // These are the same for every install of a package, so only one of
@@ -4125,10 +4140,14 @@ impl App {
 
         let installs = installs
             .into_iter()
-            .map(|install| (icons.get(&install.name) == Some(&install.id), install))
+            .map(|install| {
+                let has_icons = icons.get(&install.name) == Some(&install.id);
+                let stale = stale.remove(&install.id).unwrap_or_default();
+                (has_icons, install, stale)
+            })
             .collect();
 
-        self.parallel(installs, |app, (has_icons, install)| async move {
+        let mut results = self.parallel(installs, |app, (has_icons, install, stale)| async move {
             let task = app
                 .ui
                 .task("Checking", format!("{} {}", install.name, install.version));
@@ -4179,7 +4198,7 @@ impl App {
                 changed.extend(
                     exposed
                         .into_iter()
-                        .filter(|placed| !expose::intact(&*fs, &dir, placed))
+                        .filter(|placed| !expose::intact(&*fs, &dirs, &dir, placed))
                         .map(|placed| (fate(&*fs, Path::new(&placed.path)), placed.path)),
                 );
 
@@ -4194,6 +4213,9 @@ impl App {
                     .collect::<Result<BTreeSet<_>>>()?;
 
                 changed.extend(icons);
+
+                let stale = stale.into_iter().map(|path| ("stale", path));
+                changed.extend(stale);
                 Ok(changed)
             })
             .await?;
@@ -4206,7 +4228,10 @@ impl App {
                 links,
             })
         })
-        .await
+        .await?;
+
+        results.extend(errors.into_iter().map(Err));
+        Ok(results)
     }
 
     /// Look for newer versions of what is installed. Packages which are not
