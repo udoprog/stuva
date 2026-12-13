@@ -254,7 +254,7 @@ fn read_later(
                 index += 1;
                 Ok::<_, Error>(())
             })
-            .map_err(|e| io::Error::other(format!("{:#}", anyhow::Error::from(e))))?;
+            .map_err(|e| io::Error::other(e.chain().to_string()))?;
 
         found.ok_or_else(|| ErrorKind::NotFound.into())
     })

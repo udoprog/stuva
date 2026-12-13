@@ -429,7 +429,7 @@ mod tests {
         Selection::from(archive)
             .read(fs, path, &mut |entry| {
                 entry.reader().read_to_string(&mut out).unwrap();
-                Ok::<_, Error>(())
+                Ok(())
             })
             .map_err(chain)?;
 

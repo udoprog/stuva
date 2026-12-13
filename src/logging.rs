@@ -3,7 +3,7 @@
 
 use core::fmt::{self, Write};
 
-use anyhow::Result;
+use because::Context as _;
 use tracing::field::{Field, Visit};
 use tracing::{Dispatch, Event, Level, Subscriber};
 use tracing_log::NormalizeEvent;
@@ -12,6 +12,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
 
 use crate::cli::Opts;
+use crate::error::{self, Result};
 use crate::hint;
 use crate::system::System;
 use crate::ui::{Line, Tone, Ui};
@@ -27,7 +28,9 @@ const FILTERS: &[&str] = &[
 /// Start capturing everything that is logged by this process, including by
 /// crates which use `log` rather than `tracing`.
 pub fn log_globally(opts: &Opts, system: &System, ui: &Ui) -> Result<()> {
-    Ok(subscriber(opts, system, ui)?.try_init()?)
+    subscriber(opts, system, ui)?
+        .try_init()
+        .context(error::Message::Logging)
 }
 
 /// A subscriber which shows what is logged in `ui`, for capturing only what is
@@ -47,7 +50,7 @@ pub fn subscriber(opts: &Opts, system: &System, ui: &Ui) -> Result<Dispatch> {
                 .or(FILTERS.last())
                 .copied()
                 .unwrap_or_default();
-            EnvFilter::try_new(filter)?
+            EnvFilter::try_new(filter).context(error::Message::Logging)?
         }
     };
 

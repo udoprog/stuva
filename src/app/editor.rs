@@ -4,8 +4,9 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::{env, fs};
 
-use anyhow::{Context as _, Result, bail};
+use because::Context as _;
 
+use crate::error::{Message, Result, fail};
 use crate::hex;
 use crate::system::Env;
 
@@ -21,14 +22,16 @@ pub(super) fn edit(env: &Env, file: &str, text: &str) -> Result<(String, PathBuf
         .unwrap_or("vi".as_ref());
 
     let mut unique = [0; 8];
-    getrandom::fill(&mut unique).context("picking the name of a temporary directory")?;
+    getrandom::fill(&mut unique).context(Message::NamingTemporary)?;
 
     let dir = env::temp_dir().join(format!("stuva-{}", hex::encode(&unique)));
     let path = dir.join(file);
 
     let edited = fs::create_dir(&dir)
         .and_then(|()| fs::write(&path, text))
-        .with_context(|| format!("writing {}", path.display()))
+        .with_context(|| Message::Writing {
+            path: path.to_owned(),
+        })
         .and_then(|()| {
             // It can have arguments, like `code --wait`.
             let status = Command::new("/bin/sh")
@@ -36,16 +39,20 @@ pub(super) fn edit(env: &Env, file: &str, text: &str) -> Result<(String, PathBuf
                 .arg(&path)
                 .env("STUVA_EDITOR", editor)
                 .status()
-                .with_context(|| format!("running {}", editor.display()))?;
+                .with_context(|| Message::Running {
+                    program: editor.into(),
+                })?;
 
             if !status.success() {
-                bail!(
-                    "{} did not succeed ({status}), so nothing was changed",
-                    editor.display()
-                );
+                fail!(Message::EditorFailed {
+                    editor: editor.into(),
+                    status
+                });
             }
 
-            fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))
+            fs::read_to_string(&path).with_context(|| Message::Reading {
+                path: path.to_owned(),
+            })
         });
 
     match edited {

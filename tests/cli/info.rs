@@ -504,7 +504,7 @@ async fn entries_that_are_not_exposed() {
 
     env.fails(
         &["entry", "info", "run"],
-        "several packages have run, so tell which one it is about:\n  stuva entry info kit run\n  stuva entry info run run\n",
+        "several packages have run\nHint: use `stuva entry info kit run` for the one in kit\nHint: use `stuva entry info run run` for the one in run\n",
     )
     .await;
 

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
-use anyhow::{Result, bail};
+use because::Context as _;
 use relative_path::RelativePathBuf;
 
 use super::{App, EditOptions};
@@ -17,6 +17,7 @@ use crate::blocking::run_blocking;
 use crate::capabilities::Capabilities;
 use crate::db::Install;
 use crate::entry::{Choices, File};
+use crate::error::{Message, Result, fail};
 use crate::expose::argument;
 use crate::format::Format;
 use crate::fs::Lock;
@@ -162,7 +163,9 @@ impl App {
         let name = &link.dest;
 
         if self.host.os != Os::Linux {
-            bail!("there only are capabilities on Linux, so {name} can't have any");
+            fail!(Message::OnlyOnLinux {
+                name: name.to_string()
+            });
         }
 
         let is_native = link.kind == LinkKind::Symlink
@@ -172,7 +175,9 @@ impl App {
                 .is_some_and(|file| is_native(&file));
 
         if !is_native {
-            bail!("{name} is not a native program, so it can't have any capabilities");
+            fail!(Message::NotNative {
+                name: name.to_string()
+            });
         }
 
         Ok(())
@@ -228,7 +233,9 @@ impl App {
                     continue;
                 };
 
-                let has = fs.capabilities(&path)?;
+                let has = fs
+                    .capabilities(&path)
+                    .with_context(|| Message::Reading { path: path.clone() })?;
 
                 // Most of them are like this, so do not read any of those.
                 if has.is_empty() && chosen.is_none() && recommended.is_none() {
@@ -333,9 +340,8 @@ impl App {
                     let (ui, name) = (self.ui.clone(), name.clone());
 
                     run_blocking(move || {
-                        Ok::<_, anyhow::Error>(
-                            ui.confirm_capabilities(&name, &recommended.explain())?,
-                        )
+                        ui.confirm_capabilities(&name, &recommended.explain())
+                            .context(Message::Asking)
                     })
                     .await?
                 }
@@ -429,13 +435,16 @@ impl App {
 
             for source in before {
                 if let Ok(path) = fs.canonicalize(&source.to_path(&dir))
-                    && !fs.capabilities(&path)?.is_empty()
+                    && !fs
+                        .capabilities(&path)
+                        .with_context(|| Message::Reading { path: path.clone() })?
+                        .is_empty()
                 {
                     out.push((path, source));
                 }
             }
 
-            Ok::<_, anyhow::Error>(out)
+            Ok(out)
         })
         .await?;
 
@@ -473,8 +482,7 @@ impl App {
 
         let sudo = {
             let (fs, env) = (self.fs.clone(), env.clone());
-            run_blocking(move || Ok::<_, anyhow::Error>(in_path(&*fs, &env, OsStr::new("sudo"))))
-                .await?
+            run_blocking(move || Ok(in_path(&*fs, &env, OsStr::new("sudo")))).await?
         };
 
         let agreed = match &sudo {
@@ -483,7 +491,7 @@ impl App {
             None => false,
             Some(..) => {
                 let (ui, names, command) = (self.ui.clone(), names.clone(), command.clone());
-                run_blocking(move || Ok::<_, anyhow::Error>(ui.confirm_sudo(&names, &command)?))
+                run_blocking(move || ui.confirm_sudo(&names, &command).context(Message::Asking))
                     .await?
                     == Some(true)
             }
@@ -513,7 +521,7 @@ impl App {
                 })
                 .collect::<Vec<_>>();
 
-            Ok::<_, anyhow::Error>((ran, given))
+            Ok((ran, given))
         })
         .await?;
 

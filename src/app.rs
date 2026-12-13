@@ -21,7 +21,7 @@ use std::slice;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use because::Context as _;
 use relative_path::{RelativePath, RelativePathBuf};
 use reqwest::Url;
 use tokio::sync::{Mutex, OnceCell, Semaphore};
@@ -46,7 +46,7 @@ use crate::entry::{
     self, Choices, Entrypoint, Entrypoints, Exposure, File, Missing, Modified, Names, Origin,
     Wanted,
 };
-use crate::error::{self, Command, Error, Message, fail};
+use crate::error::{self, Command, Error, Message, Result, fail};
 use crate::expose::{self, Occupant, Ready, argument};
 use crate::fs::{Filesystem, Kind, Lock, StagedFs, optional};
 use crate::github::{self, Github, Pick};
@@ -384,7 +384,7 @@ pub struct Pruned {
     /// The archives that were removed from the cache.
     pub cached: Swept,
     /// Why anything else could not be removed.
-    pub errors: Vec<anyhow::Error>,
+    pub errors: Vec<Error>,
 }
 
 impl Pruned {
@@ -455,8 +455,10 @@ impl App {
 
             run_blocking(move || {
                 fs.create_dir_all(&packages)
-                    .with_context(|| format!("creating {}", packages.display()))?;
-                Ok::<_, anyhow::Error>(Host::current(&*fs))
+                    .with_context(|| Message::Creating {
+                        path: packages.to_owned(),
+                    })?;
+                Ok(Host::current(&*fs))
             })
             .await?
         };
@@ -531,7 +533,7 @@ impl App {
 
             // Anything there is from a stuva which did not get to finish.
             recover(&*fs, &staging)?;
-            Ok::<_, anyhow::Error>(lock)
+            Ok(lock)
         })
         .await?;
 
@@ -607,7 +609,7 @@ impl App {
                     let result = app
                         .install_one(source, &options, &task)
                         .await
-                        .with_context(|| format!("could not install {text}"));
+                        .with_context(|| Message::Installing { text: text.clone() });
 
                     if result.is_err() {
                         task.failed(format!("Failed to install {text}"));
@@ -708,7 +710,7 @@ impl App {
             ..
         } = inspection
         else {
-            bail!("stuva does not know how to install this archive");
+            fail!(Message::NotInstallable);
         };
 
         let (strategy, mut plan) = match outcome {
@@ -812,7 +814,11 @@ impl App {
                 };
 
                 if !there {
-                    bail!("{path} is missing from {name} {version}, install it again with --force");
+                    fail!(Message::MissingFile {
+                        path: path.clone(),
+                        name,
+                        version
+                    });
                 }
             }
 
@@ -1039,10 +1045,7 @@ impl App {
                 changes,
             };
 
-            self.db
-                .install(install, placed)
-                .await
-                .map_err(anyhow::Error::from)
+            self.db.install(install, placed).await
         }
         .await;
 
@@ -1060,9 +1063,11 @@ impl App {
                         let fs = self.fs.clone();
 
                         run_blocking(move || {
-                            fs.rename(&dir, &staging)?;
-                            fs.rename(&aside, &dir)?;
-                            Ok::<_, anyhow::Error>(())
+                            fs.rename(&dir, &staging)
+                                .with_context(|| Message::MovingAside { path: dir.clone() })?;
+                            fs.rename(&aside, &dir)
+                                .with_context(|| Message::MovingBack { path: dir.clone() })?;
+                            Ok(())
                         })
                         .await?;
 
@@ -1079,7 +1084,8 @@ impl App {
 
                 if let Err(e) = undo.await {
                     tracing::warn!(
-                        "could not restore what was there before {name} {version}: {e:#}"
+                        "could not restore what was there before {name} {version}: {}",
+                        e.chain()
                     );
                 }
 
@@ -1258,7 +1264,9 @@ impl App {
 
                 let (release, picked_release_pattern) = if options.pick_release {
                     if !self.ui.is_interactive() {
-                        bail!("--pick-release requires an interactive terminal");
+                        fail!(Message::NotInteractive {
+                            option: "--pick-release"
+                        });
                     }
 
                     let releases = self.github.releases(&repo, task).await?;
@@ -1281,7 +1289,7 @@ impl App {
                         )
                         .await?
                     else {
-                        bail!("release selection cancelled");
+                        fail!(Message::Cancelled { what: "release" });
                     };
 
                     (picked, Some(pattern))
@@ -1316,7 +1324,7 @@ impl App {
                                     )
                                     .await?
                                 else {
-                                    bail!("release selection cancelled");
+                                    fail!(Message::Cancelled { what: "release" });
                                 };
                                 (picked, Some(pattern))
                             } else if !available.is_empty() {
@@ -1332,7 +1340,7 @@ impl App {
                                     command
                                 });
                             } else {
-                                return Err(err.into());
+                                return Err(err);
                             }
                         }
                     }
@@ -1355,7 +1363,11 @@ impl App {
                 if let Some(name) = &asset {
                     let found = release
                         .asset(name)
-                        .with_context(|| format!("{} of {repo} has no {name}", release.tag_name))?
+                        .with_context(|| Message::NotInRelease {
+                            tag: release.tag_name.clone(),
+                            repo: repo.clone(),
+                            name: name.clone(),
+                        })?
                         .clone();
 
                     return Ok(Resolved {
@@ -1417,7 +1429,7 @@ impl App {
     async fn ask(&self, question: String, task: &Task) -> Result<Option<bool>> {
         task.phase("Waiting");
         let ui = self.ui.clone();
-        run_blocking(move || Ok(ui.confirm(&question)?)).await
+        run_blocking(move || ui.confirm(&question).context(Message::Asking)).await
     }
 
     /// Ask whether to stow an archive that has no automatically discovered
@@ -1430,7 +1442,7 @@ impl App {
     ) -> Result<Option<bool>> {
         task.phase("Waiting");
         let ui = self.ui.clone();
-        run_blocking(move || Ok(ui.confirm_stow(&file, &package)?)).await
+        run_blocking(move || ui.confirm_stow(&file, &package).context(Message::Asking)).await
     }
 
     /// Ask whether to install something for Windows. `None` if there is no one
@@ -1441,11 +1453,16 @@ impl App {
         let what_owned = what.to_owned();
         let host = self.host.to_string();
 
-        match run_blocking(move || Ok::<_, anyhow::Error>(ui.confirm_windows(&what_owned, &host)?))
-            .await?
+        match run_blocking(move || {
+            ui.confirm_windows(&what_owned, &host)
+                .context(Message::Asking)
+        })
+        .await?
         {
             Some(true) => Ok(Some(Platform::WINDOWS)),
-            Some(false) => bail!("{what} is only for Windows, which was declined"),
+            Some(false) => fail!(Message::WindowsDeclined {
+                what: what.to_owned()
+            }),
             None => Ok(None),
         }
     }
@@ -1466,7 +1483,8 @@ impl App {
                 let ui = self.ui.clone();
                 let warn = warning.clone();
                 let Some(entered) = run_blocking(move || {
-                    Ok::<_, anyhow::Error>(ui.prompt_line(Some(&warn), "Package name")?)
+                    ui.prompt_line(Some(&warn), "Package name")
+                        .context(Message::Asking)
                 })
                 .await?
                 else {
@@ -1504,7 +1522,8 @@ impl App {
                 let ui = self.ui.clone();
                 let warn = warning.clone();
                 let Some(entered) = run_blocking(move || {
-                    Ok::<_, anyhow::Error>(ui.prompt_line(Some(&warn), "Version")?)
+                    ui.prompt_line(Some(&warn), "Version")
+                        .context(Message::Asking)
                 })
                 .await?
                 else {
@@ -1541,7 +1560,10 @@ impl App {
         task: &Task,
     ) -> Result<Option<(github::Asset, String)>> {
         if release.assets.is_empty() {
-            bail!("{} of {repo} has no assets to pick from", release.tag_name);
+            fail!(Message::NoAssetsToPick {
+                tag: release.tag_name.clone(),
+                repo: repo.to_owned()
+            });
         }
 
         let items = release
@@ -1561,7 +1583,8 @@ impl App {
 
         task.phase("Waiting");
         let picked = run_blocking(move || {
-            Ok::<_, anyhow::Error>(ui.pick_asset(&title, &tag, &items, initial.as_deref())?)
+            ui.pick_asset(&title, &tag, &items, initial.as_deref())
+                .context(Message::Asking)
         })
         .await?;
 
@@ -1571,7 +1594,11 @@ impl App {
 
         let found = release
             .asset(&picked.asset)
-            .with_context(|| format!("{} of {repo} has no {}", release.tag_name, picked.asset))?
+            .with_context(|| Message::NotInRelease {
+                tag: release.tag_name.clone(),
+                repo: repo.to_owned(),
+                name: picked.asset.clone(),
+            })?
             .clone();
 
         Ok(Some((found, picked.pattern)))
@@ -1582,14 +1609,15 @@ impl App {
     pub async fn login(&self, env: &Env, with_token: bool) -> Result<()> {
         let token = if with_token {
             let ui = self.ui.clone();
-            let raw = run_blocking(move || Ok::<_, anyhow::Error>(ui.read_token_stdin()?)).await?;
+            let raw =
+                run_blocking(move || ui.read_token_stdin().context(Message::ReadingToken)).await?;
             raw.unwrap_or_default()
         } else {
             self.ui.write_login_guide(github::TOKEN_URL);
 
             let ui = self.ui.clone();
             let entered =
-                run_blocking(move || Ok::<_, anyhow::Error>(ui.prompt_secret("GitHub token: ")?))
+                run_blocking(move || ui.prompt_secret("GitHub token: ").context(Message::Asking))
                     .await?;
 
             let Some(entered) = entered else {
@@ -1601,7 +1629,7 @@ impl App {
 
         let token = token.trim();
         if token.is_empty() {
-            bail!("no token was provided");
+            fail!(Message::EmptyToken);
         }
 
         let task = self.ui.task("Verifying", "GitHub token");
@@ -1688,11 +1716,15 @@ impl App {
         let installs = self.db.installs_of(package).await?;
 
         let Some(install) = installs.iter().find(|i| i.active).or(installs.first()) else {
-            bail!("{package} is not installed");
+            fail!(Message::NotInstalled {
+                spec: package.to_owned()
+            });
         };
 
         let Some(repo) = install.repo.as_deref() else {
-            bail!("{package} was not installed from GitHub");
+            fail!(Message::NotFromGithub {
+                package: package.to_owned()
+            });
         };
 
         let policy = self.db.policy(package).await?;
@@ -1720,14 +1752,14 @@ impl App {
                     .tagged(repo, tag, &task)
                     .await
                     .map_err(|_| err)?,
-                None => return Err(err.into()),
+                None => return Err(err),
             },
         };
 
         let (chosen_pattern, picked_asset) = if let Some(pattern) = pattern {
             let trimmed = pattern.trim().to_owned();
             if trimmed.is_empty() {
-                bail!("asset pattern cannot be empty");
+                fail!(Message::EmptyPattern { what: "asset" });
             }
 
             let matched = github::matching_assets(&release, &trimmed)?;
@@ -1818,7 +1850,9 @@ impl App {
         }
 
         if candidates.is_empty() {
-            bail!("{repo} has no releases to pick from");
+            fail!(Message::NoReleasesToPick {
+                repo: repo.to_owned()
+            });
         }
 
         let items = candidates
@@ -1848,7 +1882,8 @@ impl App {
 
         task.phase("Waiting");
         let picked = run_blocking(move || {
-            Ok::<_, anyhow::Error>(ui.pick_release(&title, &items, initial.as_deref())?)
+            ui.pick_release(&title, &items, initial.as_deref())
+                .context(Message::Asking)
         })
         .await?;
 
@@ -1859,7 +1894,10 @@ impl App {
         let found = releases
             .iter()
             .find(|r| r.tag_name == picked.tag)
-            .with_context(|| format!("{repo} has no release tagged {}", picked.tag))?
+            .with_context(|| Message::NoTag {
+                repo: repo.to_owned(),
+                tag: picked.tag.clone(),
+            })?
             .clone();
 
         Ok(Some((found, picked.pattern)))
@@ -1877,11 +1915,15 @@ impl App {
         let installs = self.db.installs_of(package).await?;
 
         let Some(install) = installs.iter().find(|i| i.active).or(installs.first()) else {
-            bail!("{package} is not installed");
+            fail!(Message::NotInstalled {
+                spec: package.to_owned()
+            });
         };
 
         let Some(repo) = install.repo.as_deref() else {
-            bail!("{package} was not installed from GitHub");
+            fail!(Message::NotFromGithub {
+                package: package.to_owned()
+            });
         };
 
         let policy = self.db.policy(package).await?;
@@ -1906,7 +1948,7 @@ impl App {
         let (chosen_pattern, matched_tag) = if let Some(pattern) = pattern {
             let trimmed = pattern.trim().to_owned();
             if trimmed.is_empty() {
-                bail!("release pattern cannot be empty");
+                fail!(Message::EmptyPattern { what: "release" });
             }
 
             let matched = github::matching_releases(&releases, &trimmed, prereleases)?;
@@ -1987,7 +2029,7 @@ impl App {
     ) -> Result<Resolved> {
         if options.pick {
             if !self.ui.is_interactive() {
-                bail!("--pick requires an interactive terminal");
+                fail!(Message::NotInteractive { option: "--pick" });
             }
 
             let current = options.previous.as_ref().and_then(|i| i.asset.as_deref());
@@ -1995,7 +2037,7 @@ impl App {
                 .pick_asset_interactive(&repo, &release, current, task)
                 .await?
             else {
-                bail!("asset selection cancelled");
+                fail!(Message::Cancelled { what: "asset" });
             };
 
             return Ok(Resolved {
@@ -2082,10 +2124,10 @@ impl App {
                     .await?
                 {
                     Some((asset, pattern)) => Ok((asset, platform, Some(pattern))),
-                    None => bail!("asset selection cancelled"),
+                    None => fail!(Message::Cancelled { what: "asset" }),
                 }
             }
-            Err(err) => Err(err.into()),
+            Err(err) => Err(err),
         }
     }
 
@@ -2095,11 +2137,7 @@ impl App {
         options: &Options,
         platform: Option<Platform>,
     ) -> Result<&'a github::Asset> {
-        Ok(github::pick(
-            release,
-            &self.target(platform),
-            options.pick(),
-        )?)
+        github::pick(release, &self.target(platform), options.pick())
     }
 
     /// What is known about what a file in a release should be. Projects might have
@@ -2165,11 +2203,10 @@ impl App {
             if expected.iter().any(|other| {
                 other.checksum.algorithm() == checksum.algorithm() && other.checksum != checksum
             }) {
-                bail!(
-                    "{} is not what {} says it should be, GitHub has another checksum of it",
-                    asset.name,
-                    file.name
-                );
+                fail!(Message::GithubDiffers {
+                    name: asset.name.clone(),
+                    by: file.name.clone()
+                });
             }
 
             expected.push(Expected {
@@ -2219,7 +2256,7 @@ impl App {
                 _ => None,
             };
 
-            Ok::<_, anyhow::Error>((archive, bundle))
+            Ok((archive, bundle))
         })
         .await?;
 
@@ -2523,11 +2560,9 @@ impl App {
     }
 
     async fn leaving_by(&self, install: Install, rules: Rules) -> Result<Leaving> {
-        let context = || {
-            format!(
-                "looking for changes to {} {}",
-                install.name, install.version
-            )
+        let context = || Message::LookingForChanges {
+            name: install.name.clone(),
+            version: install.version.clone(),
         };
 
         let (files, differences) = match self
@@ -2538,7 +2573,7 @@ impl App {
             Ok(found) => found,
             // There only is something to warn about.
             Err(e) if !rules.keeps() => {
-                tracing::warn!("{e:#}");
+                tracing::warn!("{}", e.chain());
                 (Vec::new(), Vec::new())
             }
             Err(e) => return Err(e),
@@ -2566,7 +2601,7 @@ impl App {
 
         let (fs, dir, files) = (self.fs.clone(), dir.to_owned(), files.to_vec());
 
-        Ok(run_blocking(move || {
+        run_blocking(move || {
             let paths = leaving
                 .differences
                 .iter()
@@ -2595,7 +2630,7 @@ impl App {
 
             Ok((leaving, carried))
         })
-        .await?)
+        .await
     }
 
     /// Carry over what is kept to an install that has been unpacked to `dir`,
@@ -2773,11 +2808,11 @@ impl App {
 
             let result = run_blocking(move || {
                 undo(&*fs, carried);
-                Ok::<_, anyhow::Error>(())
+                Ok(())
             });
 
             if let Err(e) = result.await {
-                tracing::warn!("{e:#}");
+                tracing::warn!("{}", e.chain());
             }
         }
     }
@@ -2814,13 +2849,13 @@ impl App {
         let carried = carried.moved_to(self.dirs.install(name, version));
         let fs = self.fs.clone();
 
-        match run_blocking(move || Ok::<_, anyhow::Error>(carried.finish(&*fs))).await {
+        match run_blocking(move || Ok(carried.finish(&*fs))).await {
             Ok(errors) => {
                 for e in errors {
-                    tracing::warn!("{name}: {:#}", anyhow::Error::from(e));
+                    tracing::warn!("{name}: {}", e.chain());
                 }
             }
-            Err(e) => tracing::warn!("{name}: {e:#}"),
+            Err(e) => tracing::warn!("{name}: {}", e.chain()),
         }
 
         let undecided = differences
@@ -2863,7 +2898,9 @@ impl App {
         let installs = self.package(spec).await?;
 
         let Some(name) = installs.first().map(|i| i.name.clone()) else {
-            bail!("{spec} is not installed");
+            fail!(Message::NotInstalled {
+                spec: spec.to_owned()
+            });
         };
 
         let mut rules = self.db.rules(&name).await?;
@@ -2924,7 +2961,7 @@ impl App {
                 }
             }
 
-            anyhow::Ok(())
+            Ok(())
         }
         .await;
 
@@ -2967,7 +3004,7 @@ impl App {
 
             let is_same = run_blocking(move || {
                 files.retain(|file| !expose::is_same_link(&*fs, &dirs, file));
-                Ok::<_, anyhow::Error>(files.is_empty())
+                Ok(files.is_empty())
             })
             .await?;
 
@@ -2985,11 +3022,14 @@ impl App {
                 )
                 .await?;
 
-            anyhow::Ok(edits.files)
+            Ok::<_, Error>(edits.files)
         };
 
         result.await.unwrap_or_else(|e| {
-            tracing::warn!("{name}: could not make what is exposed again: {e:#}");
+            tracing::warn!(
+                "{name}: could not make what is exposed again: {}",
+                e.chain()
+            );
             error::log_hints(&e);
             Vec::new()
         })
@@ -3018,7 +3058,10 @@ impl App {
             let (leaving, carried) = self
                 .carry(leaving, &dir, &files, Conflict::Leave)
                 .await
-                .with_context(|| format!("bringing along what is kept from {name} {before}"))?;
+                .with_context(|| Message::BringingAlong {
+                    name: name.clone(),
+                    version: before.clone(),
+                })?;
 
             let moved = kept::group(carried.paths(), &leaving.files);
 
@@ -3040,8 +3083,8 @@ impl App {
 
             let fs = self.fs.clone();
 
-            for e in run_blocking(move || Ok::<_, anyhow::Error>(carried.finish(&*fs))).await? {
-                tracing::warn!("{name}: {:#}", anyhow::Error::from(e));
+            for e in run_blocking(move || Ok(carried.finish(&*fs))).await? {
+                tracing::warn!("{name}: {}", e.chain());
             }
         }
 
@@ -3142,7 +3185,7 @@ impl App {
                 paths
                     .iter()
                     .map(|path| expose::occupant(&*fs, &dirs, &name, path))
-                    .collect::<error::Result<Vec<_>>>()
+                    .collect::<Result<Vec<_>>>()
             })
             .await?
         };
@@ -3205,7 +3248,7 @@ impl App {
             let ready = exposed
                 .into_iter()
                 .filter_map(|placed| expose::current(&*fs, placed).transpose())
-                .collect::<error::Result<_>>()?;
+                .collect::<Result<_>>()?;
 
             Ok(Before { paths, ready })
         })
@@ -3352,10 +3395,7 @@ impl App {
             }
 
             let placed = self.expose(exposing).await?;
-            self.db
-                .install(install, placed)
-                .await
-                .map_err(anyhow::Error::from)
+            self.db.install(install, placed).await
         }
         .await;
 
@@ -3401,11 +3441,14 @@ impl App {
                 self.finish_replacing(switched, id).await?;
             }
 
-            anyhow::Ok(())
+            Ok::<_, Error>(())
         };
 
         if let Err(e) = result.await {
-            tracing::warn!("{name}: could not finish replacing what was in use before: {e:#}");
+            tracing::warn!(
+                "{name}: could not finish replacing what was in use before: {}",
+                e.chain()
+            );
         }
     }
 
@@ -3422,11 +3465,11 @@ impl App {
         if let Some(switched) = switched
             && let Err(e) = self.put_back(switched).await
         {
-            tracing::warn!("could not put back what was in use before: {e:#}");
+            tracing::warn!("could not put back what was in use before: {}", e.chain());
         }
 
         if let Err(e) = self.restore(name, before, ready).await {
-            tracing::warn!("could not restore what was exposed before: {e:#}");
+            tracing::warn!("could not restore what was exposed before: {}", e.chain());
         }
 
         self.uncarry(carried).await;
@@ -3441,13 +3484,16 @@ impl App {
             let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
             let package = package.map(str::to_owned);
             let clean = move || stored::clean(&*fs, &dirs, package.as_deref(), &assets);
-            Ok::<_, anyhow::Error>(run_blocking(clean).await?)
+            run_blocking(clean).await
         };
 
         result.await.unwrap_or_else(|e| {
             let of = package.map(|package| format!(" of {package}"));
             let of = of.unwrap_or_default();
-            tracing::warn!("could not remove assets{of} that are no longer used: {e:#}");
+            tracing::warn!(
+                "could not remove assets{of} that are no longer used: {}",
+                e.chain()
+            );
             Vec::new()
         })
     }
@@ -3464,17 +3510,15 @@ impl App {
 
         let there = {
             let (fs, dir) = (self.fs.clone(), dir.clone());
-            run_blocking(move || {
-                Ok::<_, anyhow::Error>(fs.metadata(&dir).is_ok_and(|m| m.kind == Kind::Dir))
-            })
-            .await?
+            run_blocking(move || Ok(fs.metadata(&dir).is_ok_and(|m| m.kind == Kind::Dir))).await?
         };
 
         if !there {
-            bail!(
-                "{name} {version} is missing from {}, install it again with --force",
-                dir.display()
-            );
+            fail!(Message::MissingInstall {
+                name: name.to_owned(),
+                version: version.to_owned(),
+                dir
+            });
         }
 
         Ok(())
@@ -3508,7 +3552,7 @@ impl App {
     /// user.
     async fn automatic(&self, install: &Install, entrypoints: &Entrypoints) -> Result<Vec<Link>> {
         if entrypoints.classified.is_empty() {
-            return Ok(self.db.links(install.id).await?);
+            return self.db.links(install.id).await;
         }
 
         // The others can be broken, which is not a problem here.
@@ -3545,7 +3589,7 @@ impl App {
         let heuristics = self.heuristics().await?.clone();
         let name = install.name.clone();
 
-        Ok(run_blocking(move || {
+        run_blocking(move || {
             let target = entry::Target {
                 name: &name,
                 resolved: &resolved,
@@ -3559,7 +3603,7 @@ impl App {
                 coming.look(path, |path| File::on_disk(&*fs, &dir, path))
             })
         })
-        .await?)
+        .await
     }
 
     /// Expose something from an install and make it the active one, unless it
@@ -3626,7 +3670,6 @@ impl App {
             self.db
                 .activate(name.clone(), install.id, placed, changes, snapshot)
                 .await
-                .map_err(anyhow::Error::from)
         }
         .await;
 
@@ -3646,7 +3689,7 @@ impl App {
     /// one of them.
     pub async fn package(&self, spec: &str) -> Result<Vec<Install>> {
         if let (name, Some(_)) = parse_spec(spec)? {
-            bail!("this is about every version of {name}, so leave out which one it is");
+            fail!(Message::EveryVersion { name });
         }
 
         self.find(spec).await
@@ -3699,8 +3742,9 @@ impl App {
 
         let path = confine(RelativePath::new(""), text)
             .filter(|path| !path.as_str().is_empty())
-            .with_context(|| {
-                format!("{text} has to be the path of a file inside of {what}, relative to it")
+            .with_context(|| Message::NotFileIn {
+                text: text.to_owned(),
+                what: what.clone(),
             })?;
 
         let file = match place.contents {
@@ -3714,7 +3758,11 @@ impl App {
             Some(file) => Ok((path, file)),
             None => {
                 let programs = self.programs(place).await?;
-                bail!("there is no file at {path} in {what}{programs}");
+                fail!(Message::NoFileAt {
+                    path,
+                    what,
+                    programs
+                });
             }
         }
     }
@@ -3819,7 +3867,7 @@ impl App {
     pub async fn file(&self, install: &Install, path: &RelativePath) -> Result<Option<File>> {
         let dir = self.live(install).await?;
         let (fs, path) = (self.fs.clone(), path.to_owned());
-        Ok(run_blocking(move || File::on_disk(&*fs, &dir, &path)).await?)
+        run_blocking(move || File::on_disk(&*fs, &dir, &path)).await
     }
 
     /// Name something to run in a package.
@@ -3858,17 +3906,17 @@ impl App {
                     let items = candidates.clone();
 
                     let Some(chosen) =
-                        run_blocking(move || Ok::<_, anyhow::Error>(ui.choose(&question, &items)?))
+                        run_blocking(move || ui.choose(&question, &items).context(Message::Asking))
                             .await?
                             .and_then(|i| candidates.get(i))
                     else {
-                        bail!("entrypoint selection cancelled");
+                        fail!(Message::Cancelled { what: "entrypoint" });
                     };
 
                     chosen.clone()
                 } else {
                     let programs = format_programs(&candidates);
-                    bail!("tell which file in {what} to run{programs}");
+                    fail!(Message::WhichFile { what, programs });
                 }
             }
         };
@@ -4244,7 +4292,7 @@ impl App {
     }
 
     /// Explain that there is nothing by a name to change.
-    async fn not_an_entrypoint(&self, install: &Install, name: &str) -> Result<anyhow::Error> {
+    async fn not_an_entrypoint(&self, install: &Install, name: &str) -> Result<Error> {
         let exposed = self
             .db
             .exposed(install.id)
@@ -4259,10 +4307,11 @@ impl App {
             exposed => format!("only has {}", exposed.join(", ")),
         };
 
-        Ok(anyhow!(
-            "{name} is not an entrypoint of {}, which {available}",
-            install.name
-        ))
+        Ok(Error::from(Message::OnlyHas {
+            name: name.to_owned(),
+            package: install.name.clone(),
+            available,
+        }))
     }
 
     /// Find what looks like runnable programs in an install or archive.
@@ -4396,7 +4445,7 @@ impl App {
                     Ok(planned) => planned,
                     // The rest of it is still of use.
                     Err(e) => {
-                        tracing::warn!("{e:#}");
+                        tracing::warn!("{}", e.chain());
                         self.db.links(install.id).await?
                     }
                 };
@@ -4459,7 +4508,11 @@ impl App {
             installs.retain(|i| i.version == version);
 
             if installs.is_empty() {
-                bail!("{name} {version} is not installed, but {available} is");
+                fail!(Message::OtherInstalled {
+                    name,
+                    version,
+                    available
+                });
             }
         }
 
@@ -4476,7 +4529,9 @@ impl App {
                 name: name.clone(),
                 versions: versions_text(&installs),
             }),
-            [] => bail!("{spec} is not installed"),
+            [] => fail!(Message::NotInstalled {
+                spec: spec.to_owned()
+            }),
         };
 
         let Install { name, version, .. } = install;
@@ -4560,10 +4615,7 @@ impl App {
         // version is installed again.
         let result = async {
             self.expose(exposing).await?;
-            self.db
-                .delete_install(name.clone(), version.clone())
-                .await
-                .map_err(anyhow::Error::from)
+            self.db.delete_install(name.clone(), version.clone()).await
         }
         .await;
 
@@ -4571,15 +4623,13 @@ impl App {
             if let Some(taken) = taken {
                 let fs = self.fs.clone();
 
-                if let Err(e) =
-                    run_blocking(move || Ok::<_, anyhow::Error>(taken.undo(&*fs)?)).await
-                {
-                    tracing::warn!("could not put back what was in use: {e:#}");
+                if let Err(e) = run_blocking(move || taken.undo(&*fs)).await {
+                    tracing::warn!("could not put back what was in use: {}", e.chain());
                 }
             }
 
             if let Err(e) = self.restore(name, &before, &[]).await {
-                tracing::warn!("could not restore what was exposed before: {e:#}");
+                tracing::warn!("could not restore what was exposed before: {}", e.chain());
             }
 
             return Err(e);
@@ -4607,7 +4657,10 @@ impl App {
 
             run_blocking(move || remove_prefix(&*fs, &path))
                 .await
-                .with_context(|| format!("{name} {version} was removed, but not its Wine prefix"))?
+                .with_context(|| Message::PrefixLeft {
+                    name: name.clone(),
+                    version: version.clone(),
+                })?
         } else {
             None
         };
@@ -4668,7 +4721,7 @@ impl App {
                 .filter(|difference| difference.is_precious() && !is_copy(difference))
                 .collect::<Vec<_>>();
 
-            Ok::<_, anyhow::Error>(precious)
+            Ok(precious)
         })
         .await?;
 
@@ -4816,11 +4869,11 @@ impl App {
 
                 errors.extend(pruned.errors);
             }
-            Err(e) => errors.push(e.into()),
+            Err(e) => errors.push(e),
         }
 
         for e in errors {
-            tracing::warn!("could not clean up old installs: {e:#}");
+            tracing::warn!("could not clean up old installs: {}", e.chain());
             error::log_hints(&e);
             hint!("use `stuva prune` to try again");
         }
@@ -4942,7 +4995,7 @@ impl App {
 
                     let stale = stale.into_iter().map(|path| ("stale", path));
                     changed.extend(stale);
-                    Ok::<_, anyhow::Error>(changed)
+                    Ok(changed)
                 })
                 .await?;
 
@@ -5008,8 +5061,9 @@ impl App {
                         all.advance(1);
                     }
 
-                    result
-                        .with_context(|| format!("could not look for updates to {}", install.name))
+                    result.with_context(|| Message::LookingForUpdates {
+                        name: install.name.clone(),
+                    })
                 }
             })
             .await?;
@@ -5058,7 +5112,7 @@ impl App {
 
             // Files are often added some time after the release itself is made.
             if let Err(e) = self.pick(release, &options, policy.platform) {
-                tracing::debug!("skipping {what}: {e:#}");
+                tracing::debug!("skipping {what}: {}", e.chain());
                 continue;
             }
 
@@ -5118,7 +5172,7 @@ impl App {
                         app.install_resolved(resolved, &options, &task).await
                     }
                     .await
-                    .with_context(|| format!("could not update {name}"));
+                    .with_context(|| Message::Updating { name: name.clone() });
 
                     if result.is_err() {
                         task.failed(format!("Failed to update {name}"));
@@ -5154,7 +5208,7 @@ impl App {
 
     /// Remove every archive from the cache.
     pub async fn clear_cache(&self) -> Result<Swept> {
-        Ok(self.cache.clear().await?)
+        self.cache.clear().await
     }
 
     /// Tell what was removed from the cache.
@@ -5185,7 +5239,9 @@ impl Rehearsal {
         let (fs, path) = (fs.clone(), dirs.lock.clone());
 
         let locked = run_blocking(move || {
-            let context = || format!("reading {}", path.display());
+            let context = || Message::Reading {
+                path: path.to_owned(),
+            };
 
             // Locking it creates the file. Nothing else can have been running if
             // that is missing.
@@ -5209,14 +5265,18 @@ async fn has_database(fs: &Arc<dyn Filesystem>, dirs: &Dirs) -> Result<bool> {
 
     run_blocking(move || {
         let found = optional(fs.metadata(&path));
-        let found = found.with_context(|| format!("reading {}", path.display()))?;
+        let found = found.with_context(|| Message::Reading {
+            path: path.to_owned(),
+        })?;
         Ok(found.is_some())
     })
     .await
 }
 
 fn take_lock(fs: &dyn Filesystem, path: &Path) -> Result<Lock> {
-    let context = || format!("locking {}", path.display());
+    let context = || Message::Locking {
+        path: path.to_owned(),
+    };
 
     if let Some(lock) = fs.try_lock(path).with_context(context)? {
         return Ok(lock);
@@ -5241,9 +5301,10 @@ fn fate(fs: &dyn Filesystem, path: &Path) -> &'static str {
 /// there is nothing instead of them. What is kept is in there.
 fn recover(fs: &dyn Filesystem, staging: &Path) -> Result<()> {
     let entries = |dir: &Path| {
-        let entries =
-            optional(fs.read_dir(dir)).with_context(|| format!("reading {}", dir.display()))?;
-        anyhow::Ok(entries.unwrap_or_default())
+        let entries = optional(fs.read_dir(dir)).with_context(|| Message::Reading {
+            path: dir.to_owned(),
+        })?;
+        Ok::<_, Error>(entries.unwrap_or_default())
     };
 
     let Some(packages) = staging.parent() else {
@@ -5259,11 +5320,20 @@ fn recover(fs: &dyn Filesystem, staging: &Path) -> Result<()> {
 
         for package in entries(&replaced.path)? {
             for install in entries(&package.path)? {
-                let path = install.path.strip_prefix(&replaced.path)?;
+                let path = install
+                    .path
+                    .strip_prefix(&replaced.path)
+                    .ok()
+                    .with_context(|| Message::NotIn {
+                        path: install.path.clone(),
+                        dir: replaced.path.clone(),
+                    })?;
                 let path = packages.join(path);
 
                 if optional(fs.metadata(&path))
-                    .with_context(|| format!("reading {}", path.display()))?
+                    .with_context(|| Message::Reading {
+                        path: path.to_owned(),
+                    })?
                     .is_some()
                 {
                     continue;
@@ -5271,11 +5341,15 @@ fn recover(fs: &dyn Filesystem, staging: &Path) -> Result<()> {
 
                 if let Some(parent) = path.parent() {
                     fs.create_dir_all(parent)
-                        .with_context(|| format!("creating {}", parent.display()))?;
+                        .with_context(|| Message::Creating {
+                            path: parent.to_owned(),
+                        })?;
                 }
 
                 fs.rename(&install.path, &path)
-                    .with_context(|| format!("putting back {}", path.display()))?;
+                    .with_context(|| Message::PuttingBackAt {
+                        path: path.to_owned(),
+                    })?;
             }
         }
     }
@@ -5288,8 +5362,8 @@ fn recover(fs: &dyn Filesystem, staging: &Path) -> Result<()> {
 fn undo(fs: &dyn Filesystem, carried: Carried) {
     if let Err(e) = carried.undo(fs) {
         tracing::warn!(
-            "could not undo what was carried over to another install: {:#}",
-            anyhow::Error::from(e)
+            "could not undo what was carried over to another install: {}",
+            e.chain()
         );
     }
 }
@@ -5324,8 +5398,9 @@ fn locate(asset: &github::Asset, release: &github::Release) -> Result<Location> 
 }
 
 fn parse_url(asset: &github::Asset) -> Result<Url> {
-    Url::parse(&asset.browser_download_url)
-        .with_context(|| format!("GitHub has an invalid URL for {}", asset.name))
+    Url::parse(&asset.browser_download_url).with_context(|| Message::BadAssetUrl {
+        name: asset.name.clone(),
+    })
 }
 
 /// The command which installs something from a release.
@@ -5480,14 +5555,18 @@ where
 /// Move `new` to `to`, moving anything there to `aside`. Returns whether there
 /// was something.
 fn swap(fs: &dyn Filesystem, new: &Path, to: &Path, aside: &Path) -> Result<bool> {
-    let context = || format!("creating {}", to.display());
+    let context = || Message::Creating {
+        path: to.to_owned(),
+    };
 
     for parent in [aside, to].into_iter().filter_map(Path::parent) {
         fs.create_dir_all(parent).with_context(context)?;
     }
 
     let result = optional(fs.rename(to, aside))
-        .with_context(|| format!("moving {}", to.display()))
+        .with_context(|| Message::MovingOne {
+            path: to.to_owned(),
+        })
         .and_then(|replaced| {
             let replaced = replaced.is_some();
 
@@ -5514,7 +5593,9 @@ fn swap(fs: &dyn Filesystem, new: &Path, to: &Path, aside: &Path) -> Result<bool
 
 /// Remove a directory, which might not be there.
 fn remove_dir(fs: &dyn Filesystem, path: &Path) -> Result<()> {
-    optional(fs.remove_dir_all(path)).with_context(|| format!("removing {}", path.display()))?;
+    optional(fs.remove_dir_all(path)).with_context(|| Message::Removing {
+        path: path.to_owned(),
+    })?;
     Ok(())
 }
 
@@ -5530,7 +5611,9 @@ fn dir_size(fs: &dyn Filesystem, paths: &[&Path]) -> Result<u64> {
         .collect::<Vec<_>>();
 
     while let Some(next) = queue.pop() {
-        let context = || format!("reading {}", next.display());
+        let context = || Message::Reading {
+            path: next.to_owned(),
+        };
 
         for entry in optional(fs.read_dir(&next))
             .with_context(context)?
@@ -5587,7 +5670,9 @@ fn remove_unpacked(fs: &dyn Filesystem, dir: &Path) -> Result<()> {
 /// These have links to the rest of the system in them, none of which are
 /// followed.
 fn remove_prefix(fs: &dyn Filesystem, dir: &Path) -> Result<Option<String>> {
-    let context = || format!("removing {}", dir.display());
+    let context = || Message::Removing {
+        path: dir.to_owned(),
+    };
 
     let Some(metadata) = optional(fs.metadata(dir)).with_context(context)? else {
         return Ok(None);
@@ -5609,13 +5694,15 @@ fn remove_prefix(fs: &dyn Filesystem, dir: &Path) -> Result<Option<String>> {
 }
 
 fn path_text(path: &Path) -> Result<String> {
-    path.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| anyhow!("{} is not valid unicode", path.display()))
+    path.to_str().map(str::to_owned).ok_or_else(|| {
+        Error::from(Message::NotUnicode {
+            path: path.to_owned(),
+        })
+    })
 }
 
 /// Normalize a path which is given as one inside of the package `name`.
-pub fn inside(name: &str, text: &str) -> error::Result<String> {
+pub fn inside(name: &str, text: &str) -> Result<String> {
     confine(RelativePath::new(""), text)
         .map(RelativePathBuf::into_string)
         .filter(|path| !path.is_empty())
@@ -5639,7 +5726,9 @@ pub fn parse_spec(spec: &str) -> Result<(String, Option<String>)> {
 
     match name {
         Some(name) if valid => Ok((name, version.map(str::to_owned))),
-        _ => bail!("expected <name> or <name>@<version>, but got {spec}"),
+        _ => fail!(Message::BadSpec {
+            spec: spec.to_owned()
+        }),
     }
 }
 
@@ -5659,7 +5748,9 @@ fn installed_name<'a>(installs: &'a [Install], name: &str) -> Result<&'a str> {
         .collect::<Vec<_>>();
 
     match names.as_slice() {
-        [] => bail!("{name} is not installed"),
+        [] => fail!(Message::NotInstalled {
+            spec: name.to_owned()
+        }),
         [name] => Ok(name),
         _ => fail!(Message::SeveralPackages {
             repo: name.to_owned(),

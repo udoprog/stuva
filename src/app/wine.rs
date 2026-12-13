@@ -3,12 +3,10 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
-
 use super::{App, path_text};
 use crate::blocking::run_blocking;
 use crate::entry::Choices;
-use crate::error::{Message, fail};
+use crate::error::{Message, Result, fail};
 use crate::expose::argument;
 use crate::hint::hint;
 use crate::report;
@@ -28,7 +26,7 @@ impl App {
     pub async fn choose_wine(&self, env: &Env, text: String) -> Result<Runner> {
         let wines = self.wines(env).await?;
         let (fs, env) = (self.fs.clone(), env.clone());
-        Ok(run_blocking(move || wines.choose(&*fs, &env, &text)).await?)
+        run_blocking(move || wines.choose(&*fs, &env, &text)).await
     }
 
     /// Make sure that a directory can be used as the Wine prefix of something.
@@ -67,20 +65,21 @@ impl App {
         match link.kind {
             LinkKind::Wine => Ok(()),
             LinkKind::WineWrapper if !wine => Ok(()),
-            LinkKind::WineWrapper => bail!(
-                "{name} is a script which chooses what to run with on its own, so --wine makes no difference to it while --prefix does"
-            ),
+            LinkKind::WineWrapper => fail!(Message::OnlyPrefix {
+                name: name.to_string()
+            }),
             LinkKind::Wrapper if !wine => fail!(Message::MaybeWineScript {
                 option,
                 name: name.to_string(),
                 how: report::how(link.kind).to_owned(),
                 path: link.source.clone()
             }),
-            _ => bail!(
-                "{option} for what is run through Wine, while {name} {} {}",
-                report::how(link.kind),
-                link.source
-            ),
+            _ => fail!(Message::NotThroughWine {
+                option,
+                name: name.to_string(),
+                how: report::how(link.kind).to_owned(),
+                path: link.source.clone()
+            }),
         }
     }
 
@@ -149,7 +148,7 @@ impl App {
                 .filter(|old| *old != new)
                 .map(|old| (fs.canonicalize(&old).is_ok(), old));
             let other = kind.and_then(|kind| wine::other_prefix(&*fs, &new, kind));
-            Ok::<_, anyhow::Error>((new, old, other))
+            Ok((new, old, other))
         })
         .await?;
 
@@ -224,10 +223,10 @@ impl App {
         let path = wine.path.display();
 
         if wine.origin != Origin::Added {
-            bail!(
-                "{} is not something that you have added, but what is at {path}",
-                wine.name
-            );
+            fail!(Message::WineNotAdded {
+                name: wine.name.clone(),
+                path: wine.path.clone()
+            });
         }
 
         let users = self.run_with(wine).await?;

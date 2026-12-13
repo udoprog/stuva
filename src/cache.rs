@@ -255,7 +255,7 @@ impl Cache {
                 partial.write(&chunk)?;
             }
 
-            Ok::<_, Error>(partial)
+            Ok(partial)
         });
 
         // Both have to end even if one fails, so that nothing is being written
@@ -401,7 +401,7 @@ impl Cache {
         let (mut file, total) = run_blocking(move || {
             let context = || Message::Reading { path: from.clone() };
             let total = fs.metadata(&from).with_context(context)?.size;
-            Ok::<_, Error>((fs.open(&from).with_context(context)?, total))
+            Ok((fs.open(&from).with_context(context)?, total))
         })
         .await?;
 
@@ -418,7 +418,7 @@ impl Cache {
                 Ok(())
             })?;
 
-            Ok::<_, Error>(partial)
+            Ok(partial)
         })
         .await?;
 
@@ -496,7 +496,7 @@ impl Cache {
 
             run_blocking(move || {
                 _ = fs.remove_file(&replaces.path);
-                Ok::<_, Error>(())
+                Ok(())
             })
             .await?;
         }
@@ -543,7 +543,7 @@ impl Cache {
         let swept = run_blocking(move || {
             let swept = sweep(&staged, &dir, &keep)?;
             staged.apply().context(Message::CleaningCache)?;
-            Ok::<_, Error>(swept)
+            Ok(swept)
         })
         .await?;
 

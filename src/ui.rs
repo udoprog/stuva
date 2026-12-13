@@ -627,7 +627,7 @@ impl Ui {
         let prefix = self.theme().paint_mark(Role::Bad, "error:");
         _ = writeln!(lock(&self.shared.output.err), "{prefix} {text}");
 
-        for hint in error::hints(error) {
+        for hint in error::hints(error.as_ref()) {
             self.shared.output.line(&Line::hint(hint));
         }
     }

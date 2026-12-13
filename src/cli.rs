@@ -5,7 +5,6 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
 use clap::builder::{NonEmptyStringValueParser, TypedValueParser};
 use clap::{ArgAction, Args, Parser, Subcommand};
 
@@ -20,7 +19,7 @@ use crate::current::How;
 use crate::db::Install;
 use crate::dirs::Dirs;
 use crate::entry::{Choices, Kind, Wanted};
-use crate::error::{Message, fail};
+use crate::error::{Message, Result, fail};
 use crate::expose::argument;
 use crate::hint::hint;
 use crate::identify;
@@ -1064,15 +1063,17 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
             };
 
             if options.name.is_some() && sources.len() > 1 {
-                bail!("--as can only be used with a single source");
+                fail!(Message::SingleSource { option: "--as" });
             }
 
             if !options.entries.is_empty() && sources.len() > 1 {
-                bail!("--entry can only be used with a single source");
+                fail!(Message::SingleSource { option: "--entry" });
             }
 
             if (options.pick || options.pick_release) && sources.len() > 1 {
-                bail!("--pick and --pick-release can only be used with a single source");
+                fail!(Message::SingleSource {
+                    option: "--pick and --pick-release"
+                });
             }
 
             let sources = sources
@@ -1120,7 +1121,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
 
                 let source = Source::parse(&target, fs, env)?;
                 if !matches!(source, Source::Github { .. }) {
-                    bail!("expected an installed package or a GitHub repository like owner/repo");
+                    fail!(Message::ExpectedRepository);
                 }
 
                 let options = Options {
@@ -1165,7 +1166,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
 
                 let source = Source::parse(&target, fs, env)?;
                 if !matches!(source, Source::Github { .. }) {
-                    bail!("expected an installed package or a GitHub repository like owner/repo");
+                    fail!(Message::ExpectedRepository);
                 }
 
                 let options = Options {
@@ -1783,7 +1784,7 @@ fn resolve(dirs: &Dirs, text: &str) -> Result<PathBuf> {
     let uri = Uri::new(text);
 
     if !uri.is_absolute() {
-        return Ok(dirs.resolve(&uri)?);
+        return dirs.resolve(&uri);
     }
 
     let uri = dirs.uri(Path::new(text))?;
@@ -1794,7 +1795,10 @@ fn resolve(dirs: &Dirs, text: &str) -> Result<PathBuf> {
         });
     }
 
-    bail!("{text} is a path and not a URI, which would be {uri}");
+    fail!(Message::PathWithUri {
+        text: text.to_owned(),
+        uri
+    });
 }
 
 /// Tell what decides which Wine or Proton is used, and how to use another one.
@@ -1840,7 +1844,7 @@ fn check_path(app: &App, system: &System) {
 /// Find what is installed, which is all of it if there is nothing to look for.
 async fn select(app: &App, specs: &[String]) -> Result<Vec<Install>> {
     if specs.is_empty() {
-        return Ok(app.db.installs().await?);
+        return app.db.installs().await;
     }
 
     let mut out = Vec::<Install>::new();
@@ -1877,7 +1881,7 @@ fn finish(ui: &Ui, results: Vec<Result<()>>) -> bool {
     let mut ok = true;
 
     for error in results.into_iter().filter_map(Result::err) {
-        ui.error(&error);
+        ui.error(&error.into());
         ok = false;
     }
 

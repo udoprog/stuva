@@ -142,8 +142,7 @@ async fn of_one_version() {
         .await;
 
     env.ok(&["remove", "tool@2.0"]).await;
-    let expected =
-        "no version of tool is in use, tell which one to look at with tool@<version>: 1.0";
+    let expected = "no version of tool is in use, but there are: 1.0\nHint: use tool@<version> to tell which one to look at";
     env.fails(&["files", "info", "tool"], expected).await;
     env.ok(&["files", "info", "tool@1.0"]).await;
 }

@@ -3,11 +3,11 @@
 
 use std::sync::Mutex;
 
-use anyhow::Result;
+use because::Context as _;
 use reinstallme::reinstall::{Check, Event, Reporter, Update};
 
 use crate::dirs::Dirs;
-use crate::error::{Message, fail};
+use crate::error::{Message, Result, fail};
 use crate::ui::Ui;
 
 /// The repository that stuva is released from.
@@ -15,7 +15,9 @@ const REPO: &str = "udoprog/stuva";
 
 /// Replace the running stuva. This blocks.
 pub fn run(ui: &Ui, dirs: &Dirs, force: bool) -> Result<()> {
-    let exe = std::env::current_exe()?.canonicalize()?;
+    let exe = std::env::current_exe()
+        .and_then(|exe| exe.canonicalize())
+        .context(Message::FindingItself)?;
 
     if let Ok(packages) = dirs.packages.canonicalize()
         && exe.starts_with(packages)
@@ -50,13 +52,13 @@ pub fn run(ui: &Ui, dirs: &Dirs, force: bool) -> Result<()> {
         .force(force)
         .reporter(reporter);
 
-    match update.check()? {
+    match update.check().context(Message::CheckingItself)? {
         Check::UpToDate { current, .. } => {
             tracing::info!("stuva {current} is up to date");
         }
         Check::Available(pending) => {
             let (from, to) = (pending.current().to_owned(), pending.latest().to_owned());
-            pending.install()?;
+            pending.install().context(Message::UpdatingItself)?;
             tracing::info!("updated stuva from {from} to {to}");
         }
     }

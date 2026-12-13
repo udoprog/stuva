@@ -2770,7 +2770,7 @@ mod tests {
             assert_eq!(db.owner(String::from("/h/x/bin/b")).await.unwrap(), None);
             assert_eq!(db.archive(url()).await.unwrap(), Some(archive(1)));
             let error = db.add_wine(String::from("b"), wine()).await.unwrap_err();
-            let error = format!("{:#}", anyhow::Error::from(error));
+            let error = error.chain().to_string();
             assert!(
                 error.contains("/h/x/wine has already been added"),
                 "{error}"
@@ -2816,13 +2816,10 @@ mod tests {
         homeless.home = None;
         let db = stored.within(&homeless).await.unwrap();
 
-        let error = format!(
-            "{:#}",
-            anyhow::Error::from(db.entrypoints("a").await.unwrap_err())
-        );
+        let error = db.entrypoints("a").await.unwrap_err().chain().to_string();
         assert!(error.contains("the entrypoint x of a"), "{error}");
         assert!(error.contains("is HOME set?"), "{error}");
-        let error = format!("{:#}", anyhow::Error::from(db.wines().await.unwrap_err()));
+        let error = db.wines().await.unwrap_err().chain().to_string();
         assert!(error.contains("looking for w"), "{error}");
 
         // This only tells where it came from, so it is not in the way.

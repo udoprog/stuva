@@ -2,13 +2,13 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, bail};
+use because::Context as _;
 
 use super::{App, inside};
 use crate::assets::{Address, Asset, Kind, Picked, clean_name};
 use crate::blocking::run_blocking;
 use crate::db::Db;
-use crate::error::{Error, Message, fail};
+use crate::error::{Error, Message, Result, fail};
 use crate::icon::Image;
 use crate::system::Env;
 
@@ -60,7 +60,7 @@ impl App {
                     return self
                         .import_icon(package, &assets, places)
                         .await
-                        .with_context(|| format!("there is no asset or file called {name}"));
+                        .with_context(|| Message::NoAssetOrFile { name });
                 }
                 ([asset], None) => {
                     return Ok(Picked {
@@ -73,7 +73,10 @@ impl App {
                     let named = named.iter().map(|asset| asset.to_string());
                     let file = file.iter().map(|path| path.display().to_string());
                     let all = named.chain(file).collect::<Vec<_>>();
-                    bail!("{name} could be any of {}", all.join(", "));
+                    fail!(Message::SeveralAssets {
+                        text: name,
+                        all: all.join(", ")
+                    });
                 }
             }
         }
@@ -143,7 +146,7 @@ impl App {
     /// Read an icon, along with what it could be called.
     pub(super) async fn read_icon(&self, places: Vec<PathBuf>) -> Result<(Image, String)> {
         let fs = self.fs.clone();
-        Ok(run_blocking(move || Image::choose(&*fs, &places)).await?)
+        run_blocking(move || Image::choose(&*fs, &places)).await
     }
 }
 
@@ -157,8 +160,10 @@ pub(super) fn in_current_dir(env: &Env, path: &Path) -> PathBuf {
 
 /// Find an asset that can be used for a package.
 fn by_uri(assets: Vec<Asset>, package: &str, text: &str) -> Result<Asset> {
-    let address = Address::parse(text)
-        .with_context(|| format!("expected {}, but got {text}", Address::EXPECTED))?;
+    let address = Address::parse(text).with_context(|| Message::NotAddress {
+        expected: Address::EXPECTED,
+        text: text.to_owned(),
+    })?;
 
     if let Some(other) = address.package.as_deref()
         && other != package
@@ -172,11 +177,11 @@ fn by_uri(assets: Vec<Asset>, package: &str, text: &str) -> Result<Asset> {
 
     let mut assets = assets.into_iter();
 
-    Ok(assets
+    assets
         .find(|asset| asset.address == address)
         .ok_or_else(|| {
             Error::from(Message::NoAsset {
                 text: address.to_string(),
             })
-        })?)
+        })
 }

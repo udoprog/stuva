@@ -2,13 +2,13 @@
 
 use std::path::Path;
 
-use anyhow::{Context as _, Result};
+use because::Context as _;
 
 use super::App;
 use super::editor::{discard, edit};
 use super::icon::in_current_dir;
 use crate::blocking::run_blocking;
-use crate::error::{Message, fail};
+use crate::error::{Message, Result, fail};
 use crate::expose::argument;
 use crate::hint::hint;
 use crate::recipe::{self, Recipe, Recipes, State, TEMPLATE};
@@ -19,7 +19,7 @@ impl App {
     /// Every recipe there is, as they are right now.
     pub async fn recipes(&self) -> Result<Recipes> {
         let (fs, dir) = (self.fs.clone(), self.dirs.recipes.clone());
-        Ok(run_blocking(move || Recipes::load(&*fs, &dir)).await?)
+        run_blocking(move || Recipes::load(&*fs, &dir)).await
     }
 
     /// Change a recipe, or add one if there is none by that name. What to have
@@ -40,8 +40,9 @@ impl App {
                 let (fs, path) = (self.fs.clone(), in_current_dir(env, path));
 
                 let text = run_blocking(move || {
-                    fs.read_to_string(&path)
-                        .with_context(|| format!("reading {}", path.display()))
+                    fs.read_to_string(&path).with_context(|| Message::Reading {
+                        path: path.to_owned(),
+                    })
                 })
                 .await?;
 
@@ -83,9 +84,7 @@ impl App {
             let _lock = self.lock().await?;
             let (fs, dir) = (self.fs.clone(), self.dirs.recipes.clone());
             let (name, before) = (name.to_owned(), before.clone());
-            run_blocking(move || recipe::save(&*fs, &dir, before.as_ref(), &name, &edited))
-                .await
-                .map_err(anyhow::Error::from)
+            run_blocking(move || recipe::save(&*fs, &dir, before.as_ref(), &name, &edited)).await
         }
         .await;
 

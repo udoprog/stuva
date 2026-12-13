@@ -4,13 +4,14 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use anyhow::Result;
+use because::Context as _;
 
 use super::{App, Before};
 use crate::blocking::run_blocking;
 use crate::db::{Install, InstallId};
 use crate::edit::Edits;
 use crate::entry::Exposure;
+use crate::error::{Error, Message, Result};
 use crate::expose::moved::{Correction, Exposed};
 use crate::expose::{self, Ready};
 use crate::strategy::LinkKind;
@@ -22,10 +23,7 @@ pub(super) type Stale = HashMap<InstallId, Vec<String>>;
 impl App {
     /// Generate what is exposed again if it is as stuva made it, but for other
     /// directories. Returns what could not be, and why if it should have been.
-    pub(super) async fn correct(
-        &self,
-        installs: &[Install],
-    ) -> Result<(Stale, Vec<anyhow::Error>)> {
+    pub(super) async fn correct(&self, installs: &[Install]) -> Result<(Stale, Vec<Error>)> {
         let mut stale = Stale::new();
         let mut moved = Vec::new();
 
@@ -71,7 +69,11 @@ impl App {
             if let Err(e) = self.apply_correction(install, correction).await {
                 left.extend(scripts_and_entries);
                 let Install { name, version, .. } = install;
-                errors.push(e.context(format!("correcting what {name} {version} exposes")));
+                let result = Err::<(), _>(e).with_context(|| Message::Correcting {
+                    name: name.clone(),
+                    version: version.clone(),
+                });
+                errors.extend(result.err());
             }
         }
 
@@ -96,7 +98,7 @@ impl App {
 
         let entries = {
             let exposed = exposed.clone();
-            run_blocking(move || Ok::<_, anyhow::Error>(exposed.has_wrong_entries())).await?
+            run_blocking(move || Ok(exposed.has_wrong_entries())).await?
         };
 
         // What is missing from the package is told about on its own.
@@ -104,8 +106,9 @@ impl App {
             Ok(ready) => ready,
             Err(e) => {
                 tracing::debug!(
-                    "{}: could not generate what is exposed: {e:#}",
-                    install.name
+                    "{}: could not generate what is exposed: {}",
+                    install.name,
+                    e.chain()
                 );
                 Arc::default()
             }
@@ -185,17 +188,14 @@ impl App {
 
         let result = async {
             self.apply(staged).await?;
-            self.db
-                .correct(name.clone(), install.id, placed)
-                .await
-                .map_err(anyhow::Error::from)
+            self.db.correct(name.clone(), install.id, placed).await
         }
         .await;
 
         if result.is_err()
             && let Err(e) = self.restore(name, &before, &ready).await
         {
-            tracing::warn!("could not restore what was exposed before: {e:#}");
+            tracing::warn!("could not restore what was exposed before: {}", e.chain());
         }
 
         result?;

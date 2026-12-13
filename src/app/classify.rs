@@ -1,14 +1,12 @@
 //! Telling what the files in a package are.
 
-use anyhow::{Result, bail};
-
 use super::{App, Changes, inside};
 use crate::blocking::run_blocking;
 use crate::classify::Kind;
 use crate::classify::chosen::{Classification, Unused};
 use crate::db::Install;
 use crate::entry::{Entrypoints, Exposure};
-use crate::error::{Message, fail};
+use crate::error::{Message, Result, fail};
 use crate::expose::argument;
 use crate::hint::hint;
 use crate::icon::Image;
@@ -27,7 +25,7 @@ impl App {
         force: bool,
     ) -> Result<()> {
         if kind == Some(Kind::None) && priority.is_some() {
-            bail!("--priority makes no difference to what is not used as anything");
+            fail!(Message::PriorityOfNone);
         }
 
         let _guard = self.commit.lock().await;
@@ -81,7 +79,9 @@ impl App {
                 reason,
                 ..
             }) => tracing::warn!("it makes no difference to {what}, since {reason}"),
-            Some(Unused { reason, .. }) => bail!("{reason}"),
+            Some(Unused { reason, .. }) => fail!(Message::NotUsed {
+                reason: reason.clone()
+            }),
             None => self.check_icons(&install, &exposure, &path).await?,
         }
 
@@ -144,7 +144,7 @@ impl App {
                 }
             }
 
-            error.map_or(Ok(()), |e| Err(e.into()))
+            error.map_or(Ok(()), Err)
         })
         .await
     }

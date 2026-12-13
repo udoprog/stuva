@@ -3,9 +3,13 @@
 //! A [`Message`] says what did, and only that. What can be done about it is up to
 //! [`Message::hints`], which is shown separately from it.
 
+use std::error::Error as StdError;
+use std::fmt;
 use std::io;
+use std::iter;
 use std::num::TryFromIntError;
 use std::path::PathBuf;
+use std::process::ExitStatus;
 use std::string::FromUtf8Error;
 
 use relative_path::RelativePathBuf;
@@ -15,7 +19,7 @@ use tokio::task::JoinError;
 use crate::archive;
 use crate::db::{AssetId, InstallId};
 use crate::expose::argument;
-use crate::fs::ApplyError;
+use crate::fs::{ApplyError, Reason};
 use crate::hint::hint;
 use crate::platform::Host;
 use crate::uri::Uri;
@@ -34,6 +38,16 @@ impl Error {
     /// What can be done about it.
     pub(crate) fn hints(&self) -> Vec<String> {
         self.message.hints()
+    }
+
+    /// Show it along with everything that led to it.
+    pub(crate) fn chain(&self) -> impl fmt::Display {
+        fmt::from_fn(move |f| {
+            write!(f, "{self}")?;
+            causes(self)
+                .skip(1)
+                .try_for_each(|cause| write!(f, ": {cause}"))
+        })
     }
 }
 
@@ -55,10 +69,25 @@ impl From<archive::Error> for Error {
     }
 }
 
+impl From<fmt::Error> for Error {
+    fn from(error: fmt::Error) -> Self {
+        Self {
+            message: Message::Formatting,
+            source: Some(Box::new(Source::from(error))),
+        }
+    }
+}
+
+/// An error followed by everything that led to it.
+fn causes<'a>(
+    error: &'a (dyn StdError + 'static),
+) -> impl Iterator<Item = &'a (dyn StdError + 'static)> {
+    iter::successors(Some(error), |&error| error.source())
+}
+
 /// What can be done about an error, and everything that led to it.
-pub(crate) fn hints(error: &anyhow::Error) -> Vec<String> {
-    error
-        .chain()
+pub(crate) fn hints(error: &(dyn StdError + 'static)) -> Vec<String> {
+    causes(error)
         .filter_map(|cause| cause.downcast_ref::<Error>())
         .flat_map(Error::hints)
         .collect()
@@ -66,7 +95,7 @@ pub(crate) fn hints(error: &anyhow::Error) -> Vec<String> {
 
 /// Show what can be done about an error that only is warned about, which goes
 /// after the warning.
-pub(crate) fn log_hints(error: &anyhow::Error) {
+pub(crate) fn log_hints(error: &Error) {
     for text in hints(error) {
         hint!("{text}");
     }
@@ -117,6 +146,12 @@ enum Source {
     Database(sqll::Error),
     Pool(sqll::PoolError),
     Apply(ApplyError),
+    Reason(Reason),
+    Random(getrandom::Error),
+    Format(fmt::Error),
+    Filter(tracing_subscriber::filter::ParseError),
+    Subscriber(tracing_subscriber::util::TryInitError),
+    Update(reinstallme::reinstall::Error),
 }
 
 /// Everything an [`Error`] can say.
@@ -676,6 +711,174 @@ pub(crate) enum Message {
     WineDirectory { path: PathBuf },
     #[message("{path} is in the directory of stuva, where things are removed along with packages")]
     PrefixInside { path: PathBuf, is_new: bool },
+    #[message("asking in the terminal")]
+    Asking,
+    #[message("reading the token")]
+    ReadingToken,
+    #[message("writing down what to show")]
+    Formatting,
+    #[message("setting up logging")]
+    Logging,
+    #[message("making the changes")]
+    Applying,
+    #[message("determining where stuva is")]
+    FindingItself,
+    #[message("looking for a newer stuva")]
+    CheckingItself,
+    #[message("updating stuva")]
+    UpdatingItself,
+    #[message("locking {path}")]
+    Locking { path: PathBuf },
+    #[message("moving {path}")]
+    MovingOne { path: PathBuf },
+    #[message("putting back {path}")]
+    PuttingBackAt { path: PathBuf },
+    #[message("{path} is not in {dir}")]
+    NotIn { path: PathBuf, dir: PathBuf },
+    #[message("picking the name of a temporary directory")]
+    NamingTemporary,
+    #[message("running {program}")]
+    Running { program: PathBuf },
+    #[message("{editor} did not succeed ({status}), so nothing was changed")]
+    EditorFailed { editor: PathBuf, status: ExitStatus },
+    #[message("nothing was changed, and what you wrote is still in {dir}")]
+    StillIn { dir: PathBuf },
+    #[message("--priority makes no difference to what is not used as anything")]
+    PriorityOfNone,
+    #[message("{reason}")]
+    NotUsed { reason: String },
+    #[message("there only are capabilities on Linux, so {name} can't have any")]
+    OnlyOnLinux { name: String },
+    #[message("{name} is not a native program, so it can't have any capabilities")]
+    NotNative { name: String },
+    #[message("expected {expected}, but got {text}")]
+    NotAddress {
+        expected: &'static str,
+        text: String,
+    },
+    #[message("{text} could be any of {all}")]
+    SeveralAssets { text: String, all: String },
+    #[message("tell what to change about {text}")]
+    NothingToEditAsset { text: String },
+    #[message(
+        "{name} can't be the name of an asset, which has letters, digits and any of `._+-` in it"
+    )]
+    BadNewAssetName { name: String },
+    #[message("{package} could not be changed along with {asset}")]
+    AlongWith { package: String, asset: String },
+    #[message("there is no asset or file called {name}")]
+    NoAssetOrFile { name: String },
+    #[message("{path} is not from stuva, but that is where the version of {name} in use has to be")]
+    NotOurs { path: PathBuf, name: String },
+    #[message("recovering from switching versions of {name}")]
+    Recovering { name: String },
+    #[message("correcting what {name} {version} exposes")]
+    Correcting { name: String, version: String },
+    #[message("{spec} is not installed")]
+    NotInstalled { spec: String },
+    #[message("{name} {version} is not installed, but {available} is")]
+    OtherInstalled {
+        name: String,
+        version: String,
+        available: String,
+    },
+    #[message("expected <name> or <name>@<version>, but got {spec}")]
+    BadSpec { spec: String },
+    #[message("this is about every version of {name}")]
+    EveryVersion { name: String },
+    #[message("no version of {name} is in use, but there are: {versions}")]
+    NoneInUse { name: String, versions: String },
+    #[message("{text} is already installed, so there is nothing to decide about how to install it")]
+    NothingToDecide { text: String },
+    #[message(
+        "{name} is a script which chooses what to run with on its own, so --wine makes no difference to it while --prefix does"
+    )]
+    OnlyPrefix { name: String },
+    #[message("{option} for what is run through Wine, while {name} {how} {path}")]
+    NotThroughWine {
+        option: &'static str,
+        name: String,
+        how: String,
+        path: RelativePathBuf,
+    },
+    #[message("{name} is not something that you have added, but what is at {path}")]
+    WineNotAdded { name: String, path: PathBuf },
+    #[message("several packages have {name}")]
+    SeveralEntrypoints { name: String, packages: Vec<String> },
+    #[message("{option} can only be used with a single source")]
+    SingleSource { option: &'static str },
+    #[message("{option} requires an interactive terminal")]
+    NotInteractive { option: &'static str },
+    #[message("{what} selection cancelled")]
+    Cancelled { what: &'static str },
+    #[message("{what} pattern cannot be empty")]
+    EmptyPattern { what: &'static str },
+    #[message("expected an installed package or a GitHub repository like owner/repo")]
+    ExpectedRepository,
+    #[message("{text} is a path and not a URI, which would be {uri}")]
+    PathWithUri { text: String, uri: Uri },
+    #[message("could not install {text}")]
+    Installing { text: String },
+    #[message("could not update {name}")]
+    Updating { name: String },
+    #[message("could not look for updates to {name}")]
+    LookingForUpdates { name: String },
+    #[message("stuva does not know how to install this archive")]
+    NotInstallable,
+    #[message("{path} is missing from {name} {version}")]
+    MissingFile {
+        path: RelativePathBuf,
+        name: String,
+        version: String,
+    },
+    #[message("{name} {version} is missing from {dir}")]
+    MissingInstall {
+        name: String,
+        version: String,
+        dir: PathBuf,
+    },
+    #[message("{what} is only for Windows, which was declined")]
+    WindowsDeclined { what: String },
+    #[message("{tag} of {repo} has no {name}")]
+    NotInRelease {
+        tag: String,
+        repo: String,
+        name: String,
+    },
+    #[message("{tag} of {repo} has no assets to pick from")]
+    NoAssetsToPick { tag: String, repo: String },
+    #[message("{repo} has no releases to pick from")]
+    NoReleasesToPick { repo: String },
+    #[message("{package} was not installed from GitHub")]
+    NotFromGithub { package: String },
+    #[message("GitHub has an invalid URL for {name}")]
+    BadAssetUrl { name: String },
+    #[message("{name} is not what {by} says it should be, GitHub has another checksum of it")]
+    GithubDiffers { name: String, by: String },
+    #[message("no token was provided")]
+    EmptyToken,
+    #[message("looking for changes to {name} {version}")]
+    LookingForChanges { name: String, version: String },
+    #[message("bringing along what is kept from {name} {version}")]
+    BringingAlong { name: String, version: String },
+    #[message("{text} has to be the path of a file inside of {what}, relative to it")]
+    NotFileIn { text: String, what: String },
+    #[message("there is no file at {path} in {what}{programs}")]
+    NoFileAt {
+        path: RelativePathBuf,
+        what: String,
+        programs: String,
+    },
+    #[message("tell which file in {what} to run{programs}")]
+    WhichFile { what: String, programs: String },
+    #[message("{name} is not an entrypoint of {package}, which {available}")]
+    OnlyHas {
+        name: String,
+        package: String,
+        available: String,
+    },
+    #[message("{name} {version} was removed, but not its Wine prefix")]
+    PrefixLeft { name: String, version: String },
 }
 
 impl Message {
@@ -946,6 +1149,27 @@ impl Message {
                     "use one that is somewhere else, or --no-prefix for the one that belongs to the package"
                 }
             }),
+            Self::NothingToEditAsset { .. } => hint("use --as or --path"),
+            Self::NotOurs { .. } => hint("move it somewhere else first"),
+            Self::EveryVersion { .. } => hint("leave out which one it is"),
+            Self::NoneInUse { name, .. } => vec![format!(
+                "use {}@<version> to tell which one to look at",
+                argument(name)
+            )],
+            Self::NothingToDecide { .. } => hint("leave out the options to look at it"),
+            Self::SeveralEntrypoints { name, packages } => {
+                let packages = packages.iter().map(|package| {
+                    format!(
+                        "use `stuva entry info {} {}` for the one in {package}",
+                        argument(package),
+                        argument(name)
+                    )
+                });
+                packages.collect()
+            }
+            Self::MissingFile { .. } | Self::MissingInstall { .. } => {
+                hint("install it again with --force")
+            }
             // Most only tell what is wrong.
             _ => Vec::new(),
         }
@@ -968,7 +1192,11 @@ mod tests {
 
         let outer = because::Context::context(Err::<(), _>(inner()), unusable()).unwrap_err();
         assert!(outer.hints().is_empty());
-        assert_eq!(hints(&outer.into()), expected);
+        assert_eq!(hints(&outer), expected);
+        assert_eq!(
+            outer.chain().to_string(),
+            format!("a can't be used: {}", inner())
+        );
 
         // With something else around each of them.
         let outer = because::Context::context(Err::<(), _>(inner()), unusable());
@@ -977,6 +1205,6 @@ mod tests {
             format!("{outer:#}"),
             format!("b: a can't be used: {}", inner())
         );
-        assert_eq!(hints(&outer), expected);
+        assert_eq!(hints(outer.as_ref()), expected);
     }
 }

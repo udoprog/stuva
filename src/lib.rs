@@ -190,7 +190,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> bool {
     match result {
         Ok(ok) => ok,
         Err(error) => {
-            ui.error(&error);
+            ui.error(&error.into());
             false
         }
     }

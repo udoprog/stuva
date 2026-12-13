@@ -1409,11 +1409,7 @@ impl Switch {
 
         if let Err(e) = result {
             if let Err(undo) = switch.undo(fs) {
-                tracing::warn!(
-                    "could not put back {}: {:#}",
-                    current.display(),
-                    anyhow::Error::from(undo)
-                );
+                tracing::warn!("could not put back {}: {}", current.display(), undo.chain());
             } else {
                 switch.discard(fs);
             }

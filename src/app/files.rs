@@ -2,13 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::{Result, bail};
+use because::Context as _;
 
 use super::editor::{discard, edit};
 use super::{App, SHOWN};
 use crate::blocking::run_blocking;
 use crate::db::{FileRow, Install};
-use crate::error::{Message, fail};
+use crate::error::{Message, Result, fail};
 use crate::kept::asking;
 use crate::kept::listing::{self, Row};
 use crate::kept::{self, Decision, Difference, Matcher, Rules};
@@ -176,7 +176,9 @@ impl App {
         let installs = self.package(spec).await?;
 
         let Some(name) = installs.first().map(|i| i.name.clone()) else {
-            bail!("{spec} is not installed");
+            fail!(Message::NotInstalled {
+                spec: spec.to_owned()
+            });
         };
 
         let rules = self.db.rules(&name).await?;
@@ -310,7 +312,8 @@ impl App {
 
         let decided = run_blocking(move || {
             let theme = ui.theme();
-            Ok::<_, anyhow::Error>(ui.prompt(|ask| asking::ask(rows, theme, ask))?)
+            ui.prompt(|ask| asking::ask(rows, theme, ask))
+                .context(Message::Asking)
         })
         .await?;
 
@@ -359,15 +362,13 @@ impl App {
                     let ui = self.ui.clone();
 
                     let again = run_blocking(move || {
-                        Ok::<_, anyhow::Error>(ui.confirm("Go back to editing it?")?)
+                        ui.confirm("Go back to editing it?")
+                            .context(Message::Asking)
                     })
                     .await?;
 
                     if again != Some(true) {
-                        bail!(
-                            "nothing was changed, and what you wrote is still in {}",
-                            dir.display()
-                        );
+                        fail!(Message::StillIn { dir });
                     }
 
                     discard(Some(dir));

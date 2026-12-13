@@ -4,13 +4,13 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, bail};
+use because::Context as _;
 
 use super::{App, Changes, Force, STAGING};
 use crate::blocking::run_blocking;
 use crate::current::{self, Base, CURRENT, How, Merge, Snapshot, Switch, Tree};
 use crate::db::{FileRow, Install, InstallId};
-use crate::error;
+use crate::error::{self, Error, Message, Result, fail};
 use crate::fs::{Filesystem, Kind, optional};
 use crate::hint::hint;
 use crate::kept::{self, Conflict, Decision, Difference, Place, Rules};
@@ -102,7 +102,9 @@ enum There {
 }
 
 fn there(fs: &dyn Filesystem, current: &Path) -> Result<There> {
-    let context = || format!("reading {}", current.display());
+    let context = || Message::Reading {
+        path: current.to_owned(),
+    };
 
     let Some(metadata) = optional(fs.metadata(current)).with_context(context)? else {
         return Ok(There::Nothing);
@@ -262,10 +264,10 @@ impl App {
         let source = active.as_ref().filter(|active| active.through_current);
 
         if there == There::Other || (there == There::Dir && source.is_none()) {
-            bail!(
-                "{} is not from stuva, but that is where the version of {name} in use has to be; move it somewhere else first",
-                current.display()
-            );
+            fail!(Message::NotOurs {
+                path: current,
+                name: name.to_owned()
+            });
         }
 
         let from = match source {
@@ -352,7 +354,9 @@ impl App {
             };
 
             let (switch, built) = Switch::place(&*fs, dir, &current, (&label, &to.version), build)
-                .with_context(|| format!("creating {}", current.display()))?;
+                .with_context(|| Message::Creating {
+                    path: current.to_owned(),
+                })?;
 
             if let Some(e) = built.copied {
                 tracing::info!(
@@ -508,7 +512,7 @@ impl App {
             } = replaced;
 
             let Some((from, before)) = from.zip(before) else {
-                return Ok::<_, anyhow::Error>(None);
+                return Ok(None);
             };
 
             let is_same = from.install.version == to.version;
@@ -546,7 +550,7 @@ impl App {
         );
 
         run_blocking(move || match there(&*fs, &current)? {
-            There::Nothing => Ok::<_, anyhow::Error>(None),
+            There::Nothing => Ok(None),
             There::Dir | There::Link => {
                 let switch = Switch::take_away(&*fs, dir, &current, (&label, &version))?;
                 Ok(Some(switch))
@@ -570,9 +574,10 @@ impl App {
 
         let found = run_blocking(move || {
             let entries = |dir: &Path| {
-                let entries = optional(fs.read_dir(dir))
-                    .with_context(|| format!("reading {}", dir.display()))?;
-                anyhow::Ok(entries.unwrap_or_default())
+                let entries = optional(fs.read_dir(dir)).with_context(|| Message::Reading {
+                    path: dir.to_owned(),
+                })?;
+                Ok::<_, Error>(entries.unwrap_or_default())
             };
 
             let mut found = Vec::new();
@@ -594,14 +599,14 @@ impl App {
                 }
             }
 
-            Ok::<_, anyhow::Error>(found)
+            Ok(found)
         })
         .await?;
 
         let mut undone = Vec::new();
 
         for (name, dir) in found {
-            let context = || format!("recovering from switching versions of {name}");
+            let context = || Message::Recovering { name: name.clone() };
 
             if self
                 .recover_switch(&name, dir)
@@ -624,7 +629,7 @@ impl App {
             run_blocking(move || match Switch::find(&*fs, dir, &current)? {
                 Some(switch) => {
                     let placed = switch.is_placed(&*fs)?;
-                    Ok::<_, anyhow::Error>(Some((switch, placed)))
+                    Ok(Some((switch, placed)))
                 }
                 None => Ok(None),
             })
@@ -665,7 +670,7 @@ impl App {
                     tell(&name, notes);
                 }
 
-                Ok::<_, anyhow::Error>(switch.finish(&*fs)?)
+                switch.finish(&*fs)
             })
             .await?;
 
@@ -724,7 +729,8 @@ impl App {
 
         if let Err(e) = result.await {
             tracing::warn!(
-                "{name} might not work, since it could not be exposed again after being interrupted: {e:#}"
+                "{name} might not work, since it could not be exposed again after being interrupted: {}",
+                e.chain()
             );
             error::log_hints(&e);
             hint!("use `stuva use {name}@<version>` to fix it");
@@ -749,8 +755,9 @@ impl App {
                 let fs = self.fs.clone();
 
                 run_blocking(move || {
-                    fs.rename(&before, &dir).with_context(|| {
-                        format!("moving {} to {}", before.display(), dir.display())
+                    fs.rename(&before, &dir).with_context(|| Message::Moving {
+                        from: before.clone(),
+                        to: dir.clone(),
                     })
                 })
                 .await?;
@@ -774,10 +781,12 @@ fn gather(
 ) -> Result<Vec<String>> {
     if let Some(parent) = temporary.parent() {
         fs.create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
+            .with_context(|| Message::Creating {
+                path: parent.to_owned(),
+            })?;
     }
 
-    Ok(current::gather(fs, install, current, base, temporary)?)
+    current::gather(fs, install, current, base, temporary)
 }
 
 /// An install which was not switched to after all.
@@ -799,7 +808,7 @@ impl Abandoned {
     /// Save what programs have saved in what was made from it, which has been in
     /// use for a while. What they are run from by now is `current`.
     fn save(&self, fs: &dyn Filesystem, switch: &Switch, current: &Path) -> Result<()> {
-        let is_dir = |path: &Path| anyhow::Ok(there(fs, path)? == There::Dir);
+        let is_dir = |path: &Path| Ok::<_, Error>(there(fs, path)? == There::Dir);
         let built = &switch.built();
         let found = there(fs, built)?;
 
@@ -826,7 +835,9 @@ impl Abandoned {
 
         if let Some(parent) = temporary.parent() {
             fs.create_dir_all(parent)
-                .with_context(|| format!("creating {}", parent.display()))?;
+                .with_context(|| Message::Creating {
+                    path: parent.to_owned(),
+                })?;
         }
 
         let saved = match (found, switch.since(fs)?) {

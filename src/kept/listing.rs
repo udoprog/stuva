@@ -301,10 +301,7 @@ mod tests {
             ("keep \"a\" b", "something after the path"),
             ("keep a\nignore a/", "line 2: ignore a/: a already is keep"),
         ] {
-            let error = format!(
-                "{:#}",
-                anyhow::Error::from(parse("tool", text).unwrap_err())
-            );
+            let error = parse("tool", text).unwrap_err().chain().to_string();
             assert!(error.contains(expected), "{error}");
         }
     }

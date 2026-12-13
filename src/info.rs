@@ -4,7 +4,7 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::slice;
 
-use anyhow::{Context as _, Result, bail};
+use because::Context as _;
 
 use crate::app::assets::Described;
 use crate::app::capabilities::Capable;
@@ -14,7 +14,7 @@ use crate::blocking::run_blocking;
 use crate::current::How;
 use crate::db::{FileRow, Install, Placed, Policy};
 use crate::entry::{Choices, Entrypoints, Exposure, Kind, Origin};
-use crate::error::{self, Message, fail};
+use crate::error::{Message, Result, fail};
 use crate::expose::{any_size, argument, shown_in_menu};
 use crate::hex;
 use crate::hint::{self, Hints};
@@ -472,9 +472,7 @@ async fn wine(
 
         if let Some(path) = path {
             let (fs, there) = (app.fs.clone(), path.clone());
-            let there =
-                run_blocking(move || Ok::<_, anyhow::Error>(fs.canonicalize(&there).is_ok()))
-                    .await?;
+            let there = run_blocking(move || Ok(fs.canonicalize(&there).is_ok())).await?;
             let chosen = if chosen.is_some() { ", as chosen" } else { "" };
             let state = if there { "" } else { " (not used yet)" };
             let value = format!("{}{chosen}{state}", path.display());
@@ -493,13 +491,10 @@ async fn find_entry(app: &App, spec: Option<&str>, name: &str) -> Result<Listed>
     found.retain(|listed| listed.name == name);
 
     if found.len() > 1 {
-        let commands = found.iter().fold(String::new(), |mut out, listed| {
-            let (package, name) = (argument(&listed.package), argument(name));
-            out.push_str(&format!("\n  stuva entry info {package} {name}"));
-            out
+        fail!(Message::SeveralEntrypoints {
+            name: name.to_owned(),
+            packages: found.into_iter().map(|listed| listed.package).collect()
         });
-
-        bail!("several packages have {name}, so tell which one it is about:{commands}");
     }
 
     if let Some(listed) = found.pop() {
@@ -569,7 +564,7 @@ pub async fn describe_entry(
                 Ok(exposure) => exposure,
                 // The rest of it is still of use.
                 Err(e) => {
-                    tracing::warn!("{e:#}");
+                    tracing::warn!("{}", e.chain());
                     Exposure::default()
                 }
             };
@@ -610,7 +605,9 @@ pub async fn describe_entry(
     let [title, description, icon] = match menu {
         Some(placed) => {
             let (fs, path) = (app.fs.clone(), PathBuf::from(&placed.path));
-            let text = run_blocking(move || Ok::<_, anyhow::Error>(fs.read(&path)?)).await;
+            let text =
+                run_blocking(move || fs.read(&path).with_context(|| Message::Reading { path }))
+                    .await;
             text.map(|text| shown_in_menu(&String::from_utf8_lossy(&text)))
                 .unwrap_or_default()
         }
@@ -784,7 +781,9 @@ pub async fn describe_asset(app: &App, text: &str) -> Result<String> {
 
     let described = all
         .find(|described| described.asset == asset)
-        .with_context(|| format!("there is no asset {text}"))?;
+        .with_context(|| Message::NoAsset {
+            text: text.to_owned(),
+        })?;
 
     let mut out = String::new();
     writeln!(out, "{asset}")?;
@@ -910,10 +909,10 @@ pub async fn files(app: &App, spec: &str, paths: &[String]) -> Result<String> {
         let name = installs.first().map_or(spec, |i| i.name.as_str());
         let versions = installs.iter().map(|i| i.version.as_str());
 
-        bail!(
-            "no version of {name} is in use, tell which one to look at with {name}@<version>: {}",
-            versions.collect::<Vec<_>>().join(", ")
-        );
+        fail!(Message::NoneInUse {
+            name: name.to_owned(),
+            versions: versions.collect::<Vec<_>>().join(", ")
+        });
     };
 
     let Install { name, version, .. } = install;
@@ -921,7 +920,7 @@ pub async fn files(app: &App, spec: &str, paths: &[String]) -> Result<String> {
     let paths = paths
         .iter()
         .map(|text| app::inside(name, text))
-        .collect::<error::Result<Vec<_>>>()?;
+        .collect::<Result<Vec<_>>>()?;
 
     let mut files = app.db.files(install.id).await?;
 

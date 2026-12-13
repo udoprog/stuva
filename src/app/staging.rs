@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result};
+use because::Context as _;
 use tracing::instrument::WithSubscriber;
 use tracing::subscriber::NoSubscriber;
 
@@ -23,6 +23,7 @@ use crate::blocking::run_blocking;
 use crate::db::{Install, Placed, Policy};
 use crate::edit::Edits;
 use crate::entry::Exposure;
+use crate::error::{Message, Result};
 use crate::expose::{self, Ready};
 use crate::fs::{Filesystem, Operation, StagedFs};
 
@@ -225,7 +226,7 @@ fn apply(fs: &dyn Filesystem, staged: &StagedFs) -> Result<()> {
     };
 
     let Some((temporary, path)) = temporary.and_then(|path| names.get_key_value(path)) else {
-        return Err(e.into());
+        return Err(e).context(Message::Applying);
     };
 
     // Only what it was created by is removed, and never something that was moved.
@@ -238,5 +239,7 @@ fn apply(fs: &dyn Filesystem, staged: &StagedFs) -> Result<()> {
         _ = fs.remove_file(temporary);
     }
 
-    Err(e.reason).with_context(|| format!("creating {}", path.display()))
+    Err(e.reason).with_context(|| Message::Creating {
+        path: path.to_owned(),
+    })
 }

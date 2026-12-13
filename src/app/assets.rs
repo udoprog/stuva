@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result, bail};
+use because::Context as _;
 
 use super::icon::in_current_dir;
 use super::{App, Force};
@@ -11,7 +11,7 @@ use crate::assets::{self, Address, Asset, Kind, clean_name};
 use crate::blocking::run_blocking;
 use crate::db::{Changes, Db};
 use crate::edit::Edits;
-use crate::error::{self, Error, Message, fail};
+use crate::error::{self, Error, Message, Result, fail};
 use crate::expose::argument;
 use crate::hint::hint;
 use crate::icon::Image;
@@ -35,8 +35,10 @@ impl App {
         let mut assets = self.db.assets().await?;
 
         if Address::is_uri(text) {
-            let address = Address::parse(text)
-                .with_context(|| format!("expected {}, but got {text}", Address::EXPECTED))?;
+            let address = Address::parse(text).with_context(|| Message::NotAddress {
+                expected: Address::EXPECTED,
+                text: text.to_owned(),
+            })?;
             assets.retain(|asset| asset.address == address);
         } else {
             let name = clean_name(text).ok_or_else(|| {
@@ -54,7 +56,10 @@ impl App {
             }),
             several => {
                 let uris = several.iter().map(Asset::to_string).collect::<Vec<_>>();
-                bail!("{text} could be any of {}", uris.join(", "));
+                fail!(Message::SeveralAssets {
+                    text: text.to_owned(),
+                    all: uris.join(", ")
+                });
             }
         }
     }
@@ -150,7 +155,7 @@ impl App {
 
                 if let Err(e) = self.db.add_asset(asset.clone()).await {
                     self.clean_assets(None).await;
-                    return Err(e.into());
+                    return Err(e);
                 }
 
                 task.done(format!("Added {asset}"));
@@ -176,7 +181,9 @@ impl App {
         let _guard = self.commit.lock().await;
 
         if name.is_none() && path.is_none() {
-            bail!("tell what to change about {text}, which is --as or --path");
+            fail!(Message::NothingToEditAsset {
+                text: text.to_owned()
+            });
         }
 
         let before = self.asset(text).await?;
@@ -215,7 +222,7 @@ impl App {
 
         if let Err(e) = result {
             self.clean_assets(package).await;
-            return Err(e.into());
+            return Err(e);
         }
 
         let (edits, errors) = if after.file != before.file || is_back {
@@ -287,10 +294,7 @@ impl App {
 
     /// Expose what is in use of some packages again, since something that they
     /// use has changed. One of them failing does not stop the others.
-    async fn expose_all(
-        &self,
-        packages: BTreeSet<String>,
-    ) -> (Vec<Edits>, Vec<(String, anyhow::Error)>) {
+    async fn expose_all(&self, packages: BTreeSet<String>) -> (Vec<Edits>, Vec<(String, Error)>) {
         let mut edits = Vec::new();
         let mut errors = Vec::new();
 
@@ -329,15 +333,13 @@ impl App {
 
 /// Make sure that something can be what an asset is called.
 fn check_name(name: &str) -> Result<String> {
-    clean_name(name).with_context(|| {
-        format!(
-            "{name} can't be the name of an asset, which has letters, digits and any of `._+-` in it"
-        )
+    clean_name(name).with_context(|| Message::BadNewAssetName {
+        name: name.to_owned(),
     })
 }
 
 /// Tell about the packages that still are like they were before.
-fn failed(asset: &Asset, errors: Vec<(String, anyhow::Error)>) -> Result<()> {
+fn failed(asset: &Asset, errors: Vec<(String, Error)>) -> Result<()> {
     let mut errors = errors.into_iter();
 
     let Some((package, error)) = errors.next() else {
@@ -345,9 +347,15 @@ fn failed(asset: &Asset, errors: Vec<(String, anyhow::Error)>) -> Result<()> {
     };
 
     for (package, e) in errors {
-        tracing::warn!("{package} could not be changed along with {asset}: {e:#}");
+        tracing::warn!(
+            "{package} could not be changed along with {asset}: {}",
+            e.chain()
+        );
         error::log_hints(&e);
     }
 
-    Err(error.context(format!("{package} could not be changed along with {asset}")))
+    Err(error).with_context(|| Message::AlongWith {
+        package,
+        asset: asset.to_string(),
+    })
 }

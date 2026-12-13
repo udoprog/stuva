@@ -1,6 +1,6 @@
 //! Looking at what can be installed, and at what is.
 
-use anyhow::{Context as _, Result, bail};
+use because::Context as _;
 
 use super::{App, Inspected, Options, inside, parse_spec};
 use crate::blocking::run_blocking;
@@ -8,7 +8,7 @@ use crate::classify::chosen::Classified;
 use crate::classify::{Classes, Files, Subject};
 use crate::db::Install;
 use crate::entry::Exposure;
-use crate::error::{Message, fail};
+use crate::error::{Message, Result, fail};
 use crate::hint::hint;
 use crate::kept;
 use crate::report;
@@ -43,14 +43,16 @@ impl App {
         }
 
         let Some(install) = install? else {
-            let source = source.with_context(|| format!("{text} is not installed"))?;
+            let source = source.with_context(|| Message::NotInstalled {
+                spec: text.to_owned(),
+            })?;
             return self.inspect_source(text, source, options).await;
         };
 
         if options.decides() {
-            bail!(
-                "{text} is already installed, so there is nothing to decide about how to install it; leave out the options to look at it"
-            );
+            fail!(Message::NothingToDecide {
+                text: text.to_owned()
+            });
         }
 
         self.inspect_installed(&install).await
@@ -96,7 +98,7 @@ impl App {
             let files = Files::Archive(selection, &cached.path);
             let classes = Classes::new(&*fs, &files, &subject)?;
             inspection.classes = Some(classes);
-            Ok::<_, anyhow::Error>(inspection.result(&dirs, theme))
+            Ok(inspection.result(&dirs, theme))
         })
         .await?;
 
@@ -147,7 +149,9 @@ impl App {
         let install = installs
             .into_iter()
             .max_by_key(|install| (install.active, install.activated))
-            .with_context(|| format!("{spec} is not installed"))?;
+            .with_context(|| Message::NotInstalled {
+                spec: spec.to_owned(),
+            })?;
 
         let path = inside(&install.name, text)?;
 
