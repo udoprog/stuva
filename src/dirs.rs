@@ -8,7 +8,7 @@
 //! |-|-|-|
 //! | `XDG_DATA_HOME` | `~/.local/share` | Packages, Wine prefixes, icons, the database and what is exposed other than programs |
 //! | `XDG_CACHE_HOME` | `~/.cache` | Archives |
-//! | `XDG_CONFIG_HOME` | `~/.config` | The configuration and recipes |
+//! | `XDG_CONFIG_HOME` | `~/.config` | The configuration |
 //!
 //! There is no variable for programs in it. stuva uses `XDG_BIN_HOME`, then
 //! `bin_dir` in the configuration, then `$XDG_DATA_HOME/../bin` and at last
@@ -60,8 +60,6 @@ pub struct Dirs {
     pub lock: PathBuf,
     /// `~/.cache/stuva/archives`, where archives are downloaded to.
     pub archives: PathBuf,
-    /// `~/.config/stuva/recipes`, where the user keeps recipes.
-    pub recipes: PathBuf,
     /// Where Steam can be, starting with the one to use if it is in several.
     /// `src/expose/wine.sh` looks in the same ones.
     pub steam: Vec<PathBuf>,
@@ -195,7 +193,6 @@ impl Dirs {
             database: own.join("stuva.db"),
             lock: own.join("lock"),
             archives: cache.join("stuva/archives"),
-            recipes: config_dir.join("stuva/recipes"),
             steam: [
                 home.map(|home| home.join(".steam/root")),
                 Some(data.join("Steam")),

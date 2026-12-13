@@ -12,14 +12,13 @@
 //! Packages are laid out for the system that they are made for, so there are
 //! other lists for those: [`LINUX`] and [`WINDOWS`].
 //!
-//! What can't be recognized goes in a [`Recipe`] instead. If it tells which
-//! programs to expose, none of the strategies in the list are tried.
+//! What can't be recognized can be stowed, for the user to name what to run in
+//! it.
 
 pub(crate) mod extras;
 mod flat;
 mod lone;
 mod prefix;
-mod recipe;
 mod system;
 mod windows;
 
@@ -31,7 +30,6 @@ pub(crate) use self::extras::is_vendored;
 use crate::format::Format;
 use crate::identify;
 use crate::platform::{Host, Os, Platform, Word};
-use crate::recipe::Recipe;
 use crate::tree::{NodeKind, Tree};
 
 /// The strategies in the order they are tried.
@@ -62,8 +60,6 @@ pub struct Context<'a> {
     pub host: &'a Host,
     /// The name of the package.
     pub name: &'a str,
-    /// The recipe to use, which goes before the strategies.
-    pub recipe: Option<&'a Recipe>,
     /// The platform that it is for, if it is a package.
     pub package: Option<Platform>,
 }
@@ -196,8 +192,6 @@ pub struct Plan {
     pub links: Vec<Link>,
     /// Things worth knowing about what was left out.
     pub notes: Vec<String>,
-    /// What the recipe has to say, which is only worth repeating if it changes.
-    pub advice: Vec<String>,
 }
 
 impl Plan {
@@ -250,24 +244,20 @@ pub enum Outcome {
 pub fn decide(cx: &Context<'_>) -> Outcome {
     let mut rejections = Vec::new();
 
-    let strategies: &[&dyn Strategy] = match cx.recipe {
-        Some(recipe) if recipe.has_programs() => &[&recipe::ByRecipe],
+    let strategies: &[&dyn Strategy] = if cx.mismatch().is_some() {
         // Even what could run here expects to be on another system.
-        _ if cx.mismatch().is_some() => &[],
-        _ => match cx.package.and_then(|package| package.os) {
+        &[]
+    } else {
+        match cx.package.and_then(|package| package.os) {
             Some(Os::Linux) => LINUX,
             Some(Os::Windows) => WINDOWS,
             _ => STRATEGIES,
-        },
+        }
     };
 
     for strategy in strategies {
         match strategy.plan(cx) {
-            Ok(mut plan) => {
-                let advice = cx.recipe.iter().flat_map(|recipe| recipe.notes(cx.name));
-                plan.advice.extend(advice);
-                return Outcome::Planned(strategy.name(), plan);
-            }
+            Ok(plan) => return Outcome::Planned(strategy.name(), plan),
             Err(reason) => rejections.push((strategy.name(), reason)),
         }
     }
@@ -340,7 +330,6 @@ impl Context<'_> {
         runnable: Runnable,
     ) {
         let kind = match runnable {
-            Runnable::Script if self.recipe.is_some_and(|r| r.wine_prefix) => LinkKind::WineWrapper,
             Runnable::Script => LinkKind::Wrapper,
             _ if self.host.os == Os::Windows => LinkKind::Wine,
             _ => LinkKind::Symlink,
@@ -412,7 +401,7 @@ impl Context<'_> {
                         };
 
                         format!(
-                            ", but there are scripts for {} which a recipe can expose: {list}{more}",
+                            ", but there are scripts for {} that might do so: {list}{more}; use --stow and --entry <path> to run one of them",
                             self.host.os
                         )
                     }

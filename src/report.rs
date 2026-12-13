@@ -30,18 +30,6 @@ const MAX_CLASS: usize = 12;
 /// How many of the programs that something is for are named.
 const MAX_PROGRAMS: usize = 4;
 
-/// What is known about the recipes for an archive, by their names.
-#[derive(Default)]
-pub struct Recipes {
-    /// The one which is used, and what it says that it is for.
-    pub used: Option<(String, String)>,
-    /// What that one keeps when switching between installs.
-    pub keep: Vec<String>,
-    pub matched: Vec<String>,
-    /// Those of which only some matches, and why the rest does not.
-    pub close: Vec<(String, String)>,
-}
-
 /// Everything there is to know about an archive before installing it.
 pub struct Inspection {
     pub file: String,
@@ -49,7 +37,6 @@ pub struct Inspection {
     pub target: Host,
     pub tree: Tree,
     pub identity: Identity,
-    pub recipes: Recipes,
     pub outcome: Outcome,
     /// Whether it is only unpacked, so that it does not matter if there is a
     /// strategy for it.
@@ -100,21 +87,6 @@ impl Inspection {
             writeln!(out, "  {:<10}{}", "platform", self.identity.platform)?;
         }
 
-        let Recipes {
-            used,
-            keep,
-            matched,
-            close,
-        } = &self.recipes;
-
-        if let Some((name, description)) = used {
-            writeln!(out, "  {:<10}{name} ({})", "recipe", sanitize(description))?;
-        }
-
-        if !keep.is_empty() {
-            writeln!(out, "  {:<10}{}", "keeps", sanitize(&keep.join(", ")))?;
-        }
-
         let mut notes = Vec::from_iter(self.tree.note());
 
         match &self.outcome {
@@ -126,7 +98,7 @@ impl Inspection {
                 writeln!(out, "  {:<10}{strategy}", "strategy")?;
                 exposes(out, dirs, &self.exposure, "exposes")?;
 
-                notes.extend(plan.notes.iter().chain(&plan.advice).cloned());
+                notes.extend(plan.notes.iter().cloned());
             }
             Outcome::Rejected(reasons) => {
                 writeln!(out, "  {:<10}none of them apply", "strategy")?;
@@ -145,7 +117,6 @@ impl Inspection {
                     tree: &self.tree,
                     host: &self.target,
                     name: name.unwrap_or_default(),
-                    recipe: None,
                     package: self.identity.package(),
                 });
 
@@ -164,20 +135,6 @@ impl Inspection {
 
             for note in notes {
                 writeln!(out, "  {}", sanitize(&note))?;
-            }
-        }
-
-        if !matched.is_empty() || !close.is_empty() {
-            writeln!(out, "\nrecipes:")?;
-
-            for name in matched {
-                let used = used.as_ref().is_some_and(|(used, _)| used == name);
-                let used = if used { "is used" } else { "is not used" };
-                writeln!(out, "  {name} matches, and {used}")?;
-            }
-
-            for (name, reason) in close {
-                writeln!(out, "  {name} does not match: {}", sanitize(reason))?;
             }
         }
 

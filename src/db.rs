@@ -30,7 +30,6 @@ use crate::entry::{Choices, Entrypoint, Entrypoints, Modified};
 use crate::icon::Icon;
 use crate::kept::Rules;
 use crate::platform::Platform;
-use crate::recipe::Choice;
 use crate::strategy::{Area, Link, LinkKind};
 
 /// The schema comes first, followed by the migrations that lead up to it. See
@@ -100,8 +99,6 @@ pub struct Install {
     pub repo: Option<String>,
     pub tag: Option<String>,
     pub asset: Option<String>,
-    /// Whether its scripts are to use the Wine prefix of the package.
-    pub wine_prefix: bool,
     /// Whether what it exposes goes through `current`, unlike that of what an
     /// earlier version of stuva has switched to.
     pub through_current: bool,
@@ -125,8 +122,6 @@ pub struct Policy {
     pub platform: Option<Platform>,
     /// Whether to add graphical programs to the menu of applications.
     pub desktop: Option<bool>,
-    /// The recipe to use.
-    pub recipe: Option<Choice>,
     /// The asset pattern or filter to use for future releases.
     pub asset: Option<String>,
     /// The release tag pattern or filter to use for future releases.
@@ -298,12 +293,6 @@ pub struct NewInstall {
     pub tag: Option<String>,
     pub asset: Option<String>,
     pub policy: Policy,
-    /// What the user has been told by the recipe.
-    pub advice: String,
-    /// Whether its scripts are to use the Wine prefix of the package.
-    pub wine_prefix: bool,
-    /// What the recipe keeps of what is added or changed.
-    pub keep: Vec<String>,
     pub files: Vec<FileRow>,
     pub snapshot: Snapshot,
     /// What was planned to be exposed, regardless of what the user has decided.
@@ -915,7 +904,6 @@ impl Db {
                     repo: config.get(config::REPO)?,
                     tag: config.get(config::TAG)?,
                     asset: config.get(config::ASSET)?,
-                    wine_prefix: config.is(config::WINE_PREFIX)?,
                     through_current: config.is(config::THROUGH_CURRENT)?,
                 })
             })
@@ -1084,7 +1072,6 @@ impl Db {
         Ok(Policy {
             platform: config.get(config::PLATFORM)?,
             desktop: config.get(config::DESKTOP)?,
-            recipe: config.get(config::RECIPE)?,
             asset: config.get(config::ASSET_PATTERN)?,
             release: config.get(config::RELEASE_PATTERN)?,
             stow: config.is(config::STOW)?,
@@ -1116,12 +1103,6 @@ impl Db {
         .await
     }
 
-    /// What the user has last been told by the recipe of a package.
-    pub(crate) async fn advice(&self, name: &str) -> Result<String> {
-        let config = self.package(name).await?;
-        Ok(config.get(config::ADVICE)?.unwrap_or_default())
-    }
-
     /// What has been decided about what is added or changed in a package.
     pub(crate) async fn rules(&self, name: &str) -> Result<Rules> {
         let config = self.package(name).await?;
@@ -1129,7 +1110,6 @@ impl Db {
         Ok(Rules {
             keep: config.get(config::KEEP)?.unwrap_or_default(),
             ignore: config.get(config::IGNORE)?.unwrap_or_default(),
-            recipe: config.get(config::RECIPE_KEEP)?.unwrap_or_default(),
         })
     }
 
@@ -1182,7 +1162,6 @@ impl Db {
             let Policy {
                 platform,
                 desktop,
-                recipe,
                 asset,
                 release,
                 stow,
@@ -1194,13 +1173,10 @@ impl Db {
                 [
                     config::PLATFORM.set(platform.as_ref()),
                     config::DESKTOP.set(desktop.as_ref()),
-                    config::RECIPE.set(recipe.as_ref()),
                     config::ASSET_PATTERN.set(asset.as_ref()),
                     config::RELEASE_PATTERN.set(release.as_ref()),
                     config::STOW.flag(*stow),
                     config::CURRENT.set(Some(current).filter(|how| **how != How::default())),
-                    config::ADVICE.set(Some(&i.advice).filter(|advice| !advice.is_empty())),
-                    config::RECIPE_KEEP.list(&i.keep),
                 ],
             )?;
 
@@ -1216,7 +1192,6 @@ impl Db {
                 config::REPO.set(i.repo.as_ref()),
                 config::TAG.set(i.tag.as_ref()),
                 config::ASSET.set(i.asset.as_ref()),
-                config::WINE_PREFIX.flag(i.wine_prefix),
             ];
 
             w.configure_install(id, settings.into_iter().chain(seen(&i.snapshot)))?;
@@ -1531,7 +1506,6 @@ mod tests {
     use crate::entry::{Choices, Entrypoint, Entrypoints, Kind, Modified};
     use crate::icon::Icon;
     use crate::platform::Platform;
-    use crate::recipe::Choice;
     use crate::strategy::{Area, Link, LinkKind};
     use crate::system::Env;
     use crate::wine::Runner;
@@ -1547,9 +1521,6 @@ mod tests {
             tag: None,
             asset: None,
             policy: Policy::default(),
-            advice: String::new(),
-            wine_prefix: false,
-            keep: Vec::new(),
             snapshot: Snapshot::default(),
             files: vec![
                 FileRow {
@@ -1642,7 +1613,6 @@ mod tests {
         let policy = Policy {
             platform: Some(Platform::WINDOWS),
             desktop: Some(false),
-            recipe: Some(Choice::Named(String::from("c"))),
             asset: Some(String::from("a-*-zipapp.tar")),
             release: Some(String::from("v*")),
             stow: true,
@@ -1652,7 +1622,6 @@ mod tests {
         for version in ["1", "2"] {
             let install = NewInstall {
                 policy: policy.clone(),
-                advice: format!("told by {version}"),
                 ..install("a", version)
             };
             db.install(install, vec![]).await.unwrap();
@@ -1661,8 +1630,6 @@ mod tests {
         db.install(install("b", "1"), vec![]).await.unwrap();
         assert_eq!(db.policy("a").await.unwrap(), policy);
         assert_eq!(db.policy("b").await.unwrap(), Policy::default());
-        assert_eq!(db.advice("a").await.unwrap(), "told by 2");
-        assert_eq!(db.advice("b").await.unwrap(), "");
 
         // Kept for as long as there is any install left.
         let delete = |version: &str| db.delete_install(String::from("a"), version.to_owned());
@@ -1766,8 +1733,7 @@ mod tests {
     async fn migrates_icons() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.db");
-        let count = Schema::load().unwrap().migrations.len();
-        let c = earlier(&path, count - 1);
+        let c = earlier(&path, 6);
         let [a, b] = ["00", "11"].map(|byte| format!("{}.svg", byte.repeat(16)));
 
         c.execute(format!(
@@ -1804,6 +1770,100 @@ mod tests {
             ]
         );
         assert_eq!(db.assets().await.unwrap().len(), 3);
+    }
+
+    /// What a recipe did for a package is up to the user from now on.
+    #[tokio::test]
+    async fn migrates_recipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let c = earlier(&path, 7);
+
+        c.execute(
+            r#"INSERT INTO packages VALUES ('kept'), ('larp'), ('plain'), ('stowed');
+               INSERT INTO installs (id, package, version, active, sequence, url, sha256, installed_at)
+               VALUES (1, 'kept', '1', 1, 1, 'u', zeroblob(32), 0), (2, 'larp', '1.0', 1, 2, 'u', zeroblob(32), 0),
+                      (3, 'plain', '1', 1, 3, 'u', zeroblob(32), 0), (4, 'stowed', '1', 1, 4, 'u', zeroblob(32), 0);
+               INSERT INTO install_config
+               VALUES (1, 'strategy', '"flat"'), (2, 'strategy', '"recipe"'), (2, 'asset', '"larp-v1.0-FULL.zip"'), (2, 'wine_prefix', 'true'),
+                      (3, 'strategy', '"flat"'), (4, 'strategy', '"recipe"'), (4, 'wine_prefix', 'true');
+               INSERT INTO package_config
+               VALUES ('kept', 'keep', '["z", "mods"]'), ('kept', 'ignore', '["Cache", "logs"]'),
+                      ('kept', 'recipe_keep', '["*.ini", "mods", "cache", "logs/a", "data"]'), ('kept', 'advice', '"x"'),
+                      ('larp', 'recipe', '"wine-scripts"'), ('stowed', 'stow', 'true'), ('stowed', 'recipe_keep', '["a"]');
+               INSERT INTO entrypoints
+               VALUES (1, 'larp', 0, 'larp-setup', NULL), (2, 'larp', 0, 'larp-gone', NULL), (3, 'larp', 1, 'build', 'linux/build.sh'),
+                      (4, 'larp', 1, 'tool', 'tool'), (5, 'stowed', 1, 'run', 'run.sh');
+               INSERT INTO entrypoint_config
+               VALUES (1, 'rename', '"setup"'), (1, 'prefix', '"/p"'), (2, 'removed', 'true'), (4, 'title', '"T"');
+               INSERT INTO exposed (path, install_id, area, dest, source, kind)
+               VALUES ('a', 2, 'bin', 'larp', 'linux/run.sh', 'wine-wrapper'), ('b', 2, 'bin', 'setup', 'linux/setup.sh', 'wine-wrapper'),
+                      ('c', 2, 'bin', 'build', 'linux/build.sh', 'wine-wrapper'), ('d', 2, 'bin', 'tool', 'tool', 'symlink'),
+                      ('e', 2, 'data', 'man/man1/a.1', 'a.1', 'symlink'), ('f', 4, 'bin', 'run', 'run.sh', 'wine-wrapper'),
+                      ('g', 3, 'bin', 'plain', 'plain', 'symlink');"#,
+        )
+        .unwrap();
+        drop(c);
+
+        let db = Db::open(&path).await.unwrap();
+
+        let rules = db.rules("kept").await.unwrap();
+        assert_eq!(rules.keep, ["z", "mods", "*.ini", "data"]);
+        assert_eq!(rules.ignore, ["Cache", "logs"]);
+        assert_eq!(db.rules("stowed").await.unwrap().keep, ["a"]);
+
+        for (name, stow, asset) in [
+            ("kept", false, None),
+            ("larp", true, Some("larp-v*-FULL.zip")),
+            ("plain", false, None),
+            ("stowed", true, None),
+        ] {
+            let policy = db.policy(name).await.unwrap();
+            assert_eq!(
+                (policy.stow, policy.asset.as_deref()),
+                (stow, asset),
+                "{name}"
+            );
+        }
+
+        let mut found = Vec::new();
+
+        for name in ["kept", "larp", "plain", "stowed"] {
+            let Entrypoints {
+                explicit,
+                modified,
+                removed,
+                ..
+            } = db.entrypoints(name).await.unwrap();
+            assert!(modified.is_empty() && removed.is_empty(), "{name}");
+
+            for Entrypoint {
+                name,
+                path,
+                choices,
+            } in explicit
+            {
+                let kind = choices.kind.map_or("-", Kind::as_str);
+                let prefix = choices.prefix.unwrap_or_default();
+                found.push(format!("{name} {path} {kind} {prefix}").trim().to_owned());
+            }
+        }
+
+        assert_eq!(
+            found,
+            [
+                "build linux/build.sh wine-script",
+                "larp linux/run.sh wine-script",
+                "setup linux/setup.sh wine-script /p",
+                "tool tool -",
+                "run run.sh wine-script",
+            ]
+        );
+
+        let c = Connection::open(&path).unwrap();
+        let left = "SELECT key FROM package_config WHERE key IN ('recipe', 'recipe_keep', 'advice')
+                    UNION ALL SELECT key FROM install_config WHERE key = 'wine_prefix'";
+        assert!(rows(&c, left).is_empty());
     }
 
     #[tokio::test]
@@ -2328,14 +2388,14 @@ mod tests {
 
             let found = installs
                 .into_iter()
-                .map(|i| (i.repo, i.tag, i.asset, i.wine_prefix))
+                .map(|i| (i.repo, i.tag, i.asset))
                 .collect::<Vec<_>>();
             assert_eq!(
                 found,
                 [
-                    (text("o/a"), text("v2"), text("a \"2\" å.zip"), false),
-                    (text("o/a"), text("v1"), None, false),
-                    (None, None, None, false)
+                    (text("o/a"), text("v2"), text("a \"2\" å.zip")),
+                    (text("o/a"), text("v1"), None),
+                    (None, None, None)
                 ]
             );
 
@@ -2802,12 +2862,9 @@ mod tests {
 
         let all = NewInstall {
             repo: Some(String::from("o/a")),
-            advice: String::from("b\nc"),
-            wine_prefix: true,
             policy: Policy {
                 platform: Some(Platform::WINDOWS),
                 desktop: Some(false),
-                recipe: Some(Choice::None),
                 asset: Some(String::from("a-*.tar")),
                 release: Some(String::from("cli-v*")),
                 stow: true,
@@ -2824,21 +2881,18 @@ mod tests {
         assert_eq!(
             stored(),
             [
-                r#"advice "b\nc""#,
                 r#"asset_pattern "a-*.tar""#,
                 r#"classified [{"as":"entry","path":"x"}]"#,
                 r#"current "copy""#,
                 "d entrypoint",
                 "desktop false",
                 r#"platform "windows""#,
-                r#"recipe "none""#,
                 r#"release_pattern "cli-v*""#,
                 "removed true",
                 r#"repo "o/a""#,
                 "stow true",
                 r#"strategy "flat""#,
                 "through_current true",
-                "wine_prefix true",
             ]
         );
 
@@ -2945,7 +2999,6 @@ mod tests {
 
         for (key, value) in [
             ("platform", r#""beos""#),
-            ("recipe", "1"),
             ("stow", r#""partly""#),
             ("desktop", "null"),
         ] {

@@ -32,8 +32,6 @@ pub(super) struct Changing<'a> {
     pub exposure: &'a Exposure,
     pub changes: &'a Changes,
     pub policy: &'a Policy,
-    /// What the recipe keeps of what is added or changed.
-    pub keep: &'a [String],
     /// Replace what is in the way.
     pub force: bool,
 }
@@ -84,7 +82,6 @@ impl App {
             exposure,
             changes,
             policy,
-            keep,
             force,
         } = changing;
 
@@ -108,7 +105,7 @@ impl App {
             trial
                 .replacing(name, version, policy.current, false)
                 .await?;
-            trial.carry_to_installed(name, version, keep).await
+            trial.carry_to_installed(name, version).await
         })
         .await?;
 

@@ -113,7 +113,7 @@ CREATE TABLE exposed (
 CREATE TABLE entrypoints (
     id INTEGER PRIMARY KEY,
     package TEXT NOT NULL REFERENCES packages (name) ON DELETE CASCADE,
-    -- Whether the user has named it, rather than a recipe or a strategy. There
+    -- Whether the user has named it, rather than a strategy. There
     -- can be one of each with the same name.
     explicit INTEGER NOT NULL CHECK (explicit IN (0, 1)),
     -- What an explicit one is run by, and what an automatic one is called by

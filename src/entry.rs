@@ -1,7 +1,7 @@
 //! What programs in packages are run by, and what the user has decided about
 //! it.
 //!
-//! Entrypoints that a recipe or a strategy comes up with are automatic, and
+//! Entrypoints that a strategy comes up with are automatic, and
 //! those that the user has named are explicit. Both belong to a package rather
 //! than to an install of it. What the user changes about an automatic one is
 //! kept apart from it, so that the rest of it still is what each install comes
@@ -36,6 +36,9 @@ pub enum Kind {
     Script,
     /// Through Wine, which is for programs for Windows.
     Wine,
+    /// Like a script, for those which run something through Wine on their own.
+    /// They are told which Wine prefix to use.
+    WineScript,
 }
 
 impl Kind {
@@ -44,24 +47,24 @@ impl Kind {
             Self::Link => "link",
             Self::Script => "script",
             Self::Wine => "wine",
+            Self::WineScript => "wine-script",
         }
     }
 
     /// The inverse of [`Self::as_str`].
     pub fn from_text(text: &str) -> Option<Self> {
-        [Self::Link, Self::Script, Self::Wine]
+        [Self::Link, Self::Script, Self::Wine, Self::WineScript]
             .into_iter()
             .find(|kind| kind.as_str() == text)
     }
 
-    /// What it is exposed as, where scripts might have to be told which Wine
-    /// prefix to use.
-    pub fn link(self, wine_prefix: bool) -> LinkKind {
+    /// What it is exposed as.
+    pub fn link(self) -> LinkKind {
         match self {
             Self::Link => LinkKind::Symlink,
-            Self::Script if wine_prefix => LinkKind::WineWrapper,
             Self::Script => LinkKind::Wrapper,
             Self::Wine => LinkKind::Wine,
+            Self::WineScript => LinkKind::WineWrapper,
         }
     }
 
@@ -69,8 +72,9 @@ impl Kind {
     pub fn of(kind: LinkKind) -> Option<Self> {
         match kind {
             LinkKind::Symlink => Some(Self::Link),
-            LinkKind::Wrapper | LinkKind::WineWrapper => Some(Self::Script),
+            LinkKind::Wrapper => Some(Self::Script),
             LinkKind::Wine => Some(Self::Wine),
+            LinkKind::WineWrapper => Some(Self::WineScript),
             LinkKind::Desktop | LinkKind::Launcher | LinkKind::Icon => None,
         }
     }
@@ -148,7 +152,7 @@ impl Wanted {
 /// What the user has changed about an automatic entrypoint.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Modified {
-    /// What it is called by the recipe or strategy that comes up with it.
+    /// What it is called by the strategy that comes up with it.
     pub automatic: String,
     /// What to call it instead.
     pub name: Option<String>,
@@ -225,12 +229,10 @@ pub struct Target<'a> {
     /// The platform that stuva runs on.
     pub host: &'a Host,
     pub policy: &'a Policy,
-    /// What a recipe or a strategy came up with.
+    /// What a strategy came up with.
     pub planned: &'a [Link],
     /// What the user has told about its files.
     pub resolved: &'a Resolved,
-    /// Whether its scripts are to use the Wine prefix of the package.
-    pub wine_prefix: bool,
 }
 
 /// What an install exposes.
@@ -454,7 +456,7 @@ impl Target<'_> {
                 area: Area::Bin,
                 dest: RelativePathBuf::from(name),
                 source: path.to_owned(),
-                kind: kind.link(self.wine_prefix),
+                kind: kind.link(),
             },
             desktop: choices.desktop,
             launch: kind == Kind::Wine && file.graphical && self.policy.desktop == Some(true),
@@ -479,7 +481,7 @@ impl Target<'_> {
         }
 
         let kind = match choices.kind {
-            Some(kind) => kind.link(self.wine_prefix),
+            Some(kind) => kind.link(),
             None => planned.kind,
         };
 
@@ -571,7 +573,7 @@ impl Entrypoints {
     }
 
     /// The files that it matters for what is exposed what they are, if
-    /// `planned` is what a recipe or a strategy came up with.
+    /// `planned` is what a strategy came up with.
     pub fn paths<'a>(&'a self, planned: &'a [Link]) -> impl Iterator<Item = &'a RelativePath> {
         let explicit = self.explicit.iter().map(|entry| &entry.path);
         let modified = self.modified.iter().filter_map(|entry| entry.path.as_ref());
@@ -675,7 +677,7 @@ impl Entrypoints {
 
     /// Decide what an install exposes. What the user has named goes first, then
     /// what they have changed or removed or that it is only stowed, and then
-    /// what was planned by a recipe or else a strategy.
+    /// what was planned by a strategy.
     ///
     /// What was planned is first changed by what the user has told that the files
     /// are.

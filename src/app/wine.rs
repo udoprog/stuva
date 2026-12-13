@@ -65,6 +65,11 @@ impl App {
             LinkKind::WineWrapper => bail!(
                 "{name} is a script which chooses what to run with on its own, so --wine makes no difference to it while --prefix does"
             ),
+            LinkKind::Wrapper if !wine => bail!(
+                "{option} for what is run through Wine, while {name} {} {}; use --kind wine-script as well if it runs something through Wine",
+                report::how(link.kind),
+                link.source
+            ),
             _ => bail!(
                 "{option} for what is run through Wine, while {name} {} {}",
                 report::how(link.kind),

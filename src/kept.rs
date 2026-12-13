@@ -69,8 +69,6 @@ pub struct Rules {
     pub keep: Vec<String>,
     /// What the user ignores.
     pub ignore: Vec<String>,
-    /// What the recipe keeps, which the user goes before.
-    pub recipe: Vec<String>,
 }
 
 impl Rules {
@@ -81,7 +79,7 @@ impl Rules {
         // Keeping it is what does no harm if there is nothing to tell which one
         // goes first.
         match (keep, ignore) {
-            (None, None) => closest(&self.recipe, path).map(|_| Decision::Keep),
+            (None, None) => None,
             (keep, ignore) if keep >= ignore => Some(Decision::Keep),
             _ => Some(Decision::Ignore),
         }
@@ -89,7 +87,7 @@ impl Rules {
 
     /// Whether there is anything that is kept.
     pub fn keeps(&self) -> bool {
-        !(self.keep.is_empty() && self.recipe.is_empty())
+        !self.keep.is_empty()
     }
 }
 
@@ -875,13 +873,12 @@ mod tests {
     use super::{Decision, Group, Rules, arguments, group};
     use crate::db::FileRow;
 
-    fn rules(keep: &[&str], ignore: &[&str], recipe: &[&str]) -> Rules {
+    fn rules(keep: &[&str], ignore: &[&str]) -> Rules {
         let list = |list: &[&str]| list.iter().map(|&text| text.to_owned()).collect();
 
         Rules {
             keep: list(keep),
             ignore: list(ignore),
-            recipe: list(recipe),
         }
     }
 
@@ -892,7 +889,6 @@ mod tests {
         let rules = rules(
             &["mods", "data/save", "a/*.ini", "[x] y", "both", "logs/*"],
             &["data", "mods/cache", "a/b.ini", "both", "*.log", "logs"],
-            &["extra", "data/other", "*.log", "wide/options.ini"],
         );
 
         for (path, expected) in [
@@ -903,13 +899,8 @@ mod tests {
             ("x/mods", None),
             ("data/a", Some(Ignore)),
             ("data/save/1", Some(Keep)),
-            // The user goes before the recipe, however specific that is.
-            ("data/other", Some(Ignore)),
             ("a.log", Some(Ignore)),
             ("x/a.log", None),
-            ("extra/a/b", Some(Keep)),
-            ("wide/options.ini", Some(Keep)),
-            ("wide/other.ini", None),
             ("a/c.ini", Some(Keep)),
             ("a/b.ini", Some(Ignore)),
             ("a/b/c.ini", None),

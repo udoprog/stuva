@@ -1096,50 +1096,34 @@ async fn updates_stay_with_packages() {
 
 #[tokio::test]
 async fn archives_are_not_updated_to_packages() {
-    // This one matches by the package alone.
-    const RECIPE: &str = r#"
-        description = "Tools"
-        [release]
-        detect = ["tool*"]
-        asset = "tool*"
-        [programs]
-        tool = "tool"
-    "#;
+    let env = Env::new().await;
 
-    for recipe in [None, Some(RECIPE)] {
-        let env = Env::new().await;
+    let archive = |version: &str| {
+        let name = format!("tool-{version}-x86_64-linux.tar.gz");
+        let program = Item::Program("tool", linux_program(version));
+        Asset::new(&name, tar_gz(&[program]))
+    };
+    let package = || Asset::new("tool_1.1.0-1_amd64.deb", tool_deb("1.1.0"));
 
-        if let Some(recipe) = recipe {
-            env.put(env.path("config/stuva/recipes/tools.toml"), recipe);
-        }
+    env.server
+        .release("owner/tool", "v1.0.0", vec![archive("1.0.0")]);
+    env.ok(&[&["install", "owner/tool"], &LINUX[..]].concat())
+        .await;
+    let installed = pairs(&[("tool", "tool/1.0.0/tool")]);
+    assert_eq!(env.bin(), installed);
 
-        let archive = |version: &str| {
-            let name = format!("tool-{version}-x86_64-linux.tar.gz");
-            let program = Item::Program("tool", linux_program(version));
-            Asset::new(&name, tar_gz(&[program]))
-        };
-        let package = || Asset::new("tool_1.1.0-1_amd64.deb", tool_deb("1.1.0"));
+    // The archive has not been uploaded yet.
+    env.server.release("owner/tool", "v1.1.0", vec![package()]);
+    let downloads = env.server.downloads();
+    assert_eq!(env.ok(&["outdated"]).await.stdout, "");
+    env.ok(&["update"]).await;
+    assert_eq!(env.bin(), installed);
+    assert_eq!(env.server.downloads(), downloads);
 
-        env.server
-            .release("owner/tool", "v1.0.0", vec![archive("1.0.0")]);
-        env.ok(&[&["install", "owner/tool"], &LINUX[..]].concat())
-            .await;
-        let installed = pairs(&[("tool", "tool/1.0.0/tool")]);
-        assert_eq!(env.bin(), installed);
-
-        // The archive has not been uploaded yet.
-        env.server.release("owner/tool", "v1.1.0", vec![package()]);
-        let downloads = env.server.downloads();
-        assert_eq!(env.ok(&["outdated"]).await.stdout, "");
-        env.ok(&["update"]).await;
-        assert_eq!(env.bin(), installed);
-        assert_eq!(env.server.downloads(), downloads);
-
-        env.server
-            .release("owner/tool", "v1.1.0", vec![package(), archive("1.1.0")]);
-        env.ok(&["update"]).await;
-        assert_eq!(env.bin(), pairs(&[("tool", "tool/1.1.0/tool")]));
-    }
+    env.server
+        .release("owner/tool", "v1.1.0", vec![package(), archive("1.1.0")]);
+    env.ok(&["update"]).await;
+    assert_eq!(env.bin(), pairs(&[("tool", "tool/1.1.0/tool")]));
 }
 
 /// They name the file, since an archive in the same release goes first.

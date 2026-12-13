@@ -2,7 +2,7 @@
 //!
 //! Every file gets a [`Class`] for each thing that it could be used as, which
 //! has a priority. These come from what decides what is exposed: the links that
-//! a strategy or a recipe planned, what the user has named, and the candidates
+//! a strategy planned, what the user has named, and the candidates
 //! for icons. Only then is it picked which of them are used, in
 //! [`Classes::pick`].
 //!
@@ -37,7 +37,7 @@ use crate::tree::{NodeKind, Tree};
 
 /// What the user has decided on.
 const CHOSEN: u32 = 200;
-/// What a strategy or a recipe came up with.
+/// What a strategy came up with.
 const PLANNED: u32 = 100;
 // What is only used if the user says so, starting with what is the most likely
 // to be of use.

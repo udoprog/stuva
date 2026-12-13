@@ -60,8 +60,6 @@ impl App {
         source: Source,
         options: &Options,
     ) -> Result<String> {
-        self.recipes().await?.considered(options.recipe.as_ref())?;
-
         let task = self.ui.task("Resolving", text);
         let resolved = self.resolve(source, options, &task).await?;
 
@@ -85,7 +83,6 @@ impl App {
                     tree: &inspection.tree,
                     host: &inspection.target,
                     name,
-                    recipe: None,
                     package: None,
                 },
                 exposure: &inspection.exposure,
@@ -208,7 +205,6 @@ impl App {
                     tree: &tree,
                     host: &host,
                     name: &install.name,
-                    recipe: None,
                     package: None,
                 },
                 exposure: &exposure,

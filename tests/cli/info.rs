@@ -220,7 +220,7 @@ async fn what_is_hinted_at_works() {
                 .replace("<PATH|NAME>", path)
                 .replace("<PLATFORM>", "windows")
                 .replace("<hardlink|copy|symlink>", "copy")
-                .replace("<link|script|wine>", "script")
+                .replace("<link|script|wine|wine-script>", "script")
                 .replace("<TEXT>", "Title")
                 .replace("<wine|proton|NAME|PATH>", "proton")
                 .replace("<DIR>", "games/prefix")
@@ -258,7 +258,7 @@ async fn what_is_hinted_at_after_deciding_works() {
     let env = Env::new().await;
     release_vodka(&env, "0.6.1", 1);
     let args = ["install", "owner/vodka", "--platform", "windows"];
-    env.ok(&[&args[..], &["--recipe", "none"]].concat()).await;
+    env.ok(&args).await;
     env.ok(&["entry", "remove", "vodka", "vodka"]).await;
     env.ok(&["install", "owner/vodka", "--stow"]).await;
 
@@ -274,11 +274,6 @@ async fn what_is_hinted_at_after_deciding_works() {
             "stuva entry edit vodka vodka --reset",
             "  removed ",
         ),
-        (
-            "recipe",
-            "stuva install owner/vodka@v0.6.1 --recipe <NAME>",
-            "",
-        ),
     ] {
         let output = env.ok(&["info", "vodka"]).await.stdout;
         let hints = hints(&output);
@@ -286,17 +281,13 @@ async fn what_is_hinted_at_after_deciding_works() {
         assert_eq!(found.unwrap().1, expected, "{output}");
         assert!(output.contains(gone), "{output}");
 
-        let filled = expected
-            .replace("<PATH>", "vodka-launcher.exe")
-            .replace("<NAME>", "none");
+        let filled = expected.replace("<PATH>", "vodka-launcher.exe");
         let args = split(&filled);
         env.ok(&args.iter().map(String::as_str).collect::<Vec<_>>())
             .await;
 
-        if !gone.is_empty() {
-            let output = env.ok(&["info", "vodka"]).await.stdout;
-            assert!(!output.contains(gone), "{output}");
-        }
+        let output = env.ok(&["info", "vodka"]).await.stdout;
+        assert!(!output.contains(gone), "{output}");
     }
 }
 
@@ -411,7 +402,7 @@ async fn entries() {
   to change
     runs      stuva entry edit vodka vodka-launcher --path <PATH>
     name      stuva entry edit vodka vodka-launcher --as <NAME>
-    kind      stuva entry edit vodka vodka-launcher --kind <link|script|wine>
+    kind      stuva entry edit vodka vodka-launcher --kind <link|script|wine|wine-script>
     menu      stuva entry edit vodka vodka-launcher --no-desktop
     title     stuva entry edit vodka vodka-launcher --title <TEXT>
     about     stuva entry edit vodka vodka-launcher --description <TEXT>

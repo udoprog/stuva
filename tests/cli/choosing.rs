@@ -418,8 +418,8 @@ async fn is_only_for_what_uses_wine() {
 #[cfg(target_os = "linux")]
 async fn scripts_only_have_a_prefix() {
     let env = gamer().await;
-    crate::recipes::release_larp(&env, "v1.0", &["linux"]);
-    env.ok(&["install", "owner/larp"]).await;
+    crate::scripts::release_larp(&env, "v1.0", &["linux"]);
+    crate::scripts::install_larp(&env, "owner/larp").await;
     let edit = ["entry", "edit", "larp", "larp"];
 
     let expected = "larp is a script which chooses what to run with on its own";

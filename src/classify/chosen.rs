@@ -2,8 +2,8 @@
 //!
 //! This belongs to a package, so what it is about can be in some versions and
 //! not in others. It is first [resolved][Classified::resolve] for the files of
-//! an install, and then [applied][Resolved::apply] to what a strategy or a
-//! recipe planned for it. That is done each time that something is exposed, and
+//! an install, and then [applied][Resolved::apply] to what a strategy
+//! planned for it. That is done each time that something is exposed, and
 //! everything that is decided later goes by what comes out of it.
 
 use std::cmp::Reverse;

@@ -142,7 +142,6 @@ fn check_tree(
         tree,
         host,
         name,
-        recipe: None,
         package,
     };
 
@@ -346,7 +345,6 @@ fn graphical_programs() {
         tree: &tree,
         host: &HOST.with(Platform::WINDOWS),
         name: "vodka",
-        recipe: None,
         package: None,
     };
 
@@ -403,7 +401,6 @@ fn rejects() {
             tree: &tree,
             host: &HOST,
             name: "a",
-            recipe: None,
             package: None,
         };
 
@@ -448,7 +445,6 @@ fn rejection(tree: &Tree, host: &Host, package: Platform) -> String {
         tree,
         host,
         name: "a",
-        recipe: None,
         package: Some(package),
     };
 

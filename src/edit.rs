@@ -18,7 +18,6 @@ use crate::entry::{Choices, Entrypoints, Kind};
 use crate::expose::{self, Content, Occupant, Ready, desktop_commands};
 use crate::fs::Filesystem;
 use crate::kept::{Decision, Rules};
-use crate::recipe::Choice;
 use crate::strategy::{Link, LinkKind};
 use crate::wine::Runner;
 
@@ -268,8 +267,6 @@ fn policies(out: &mut Settings, before: &State<'_>, after: &State<'_>) {
         (new.desktop, after.in_menu(None)),
     );
 
-    let [from, to] = [old, new].map(|policy| policy.recipe.as_ref().map(Choice::as_str));
-    out.choice("recipe", from, to);
     out.put("stow", yes(old.stow), yes(new.stow));
     out.put("current", old.current.as_str(), new.current.as_str());
 }

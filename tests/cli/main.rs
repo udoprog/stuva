@@ -19,7 +19,7 @@ mod naming;
 mod packages;
 mod paths;
 mod prefixes;
-mod recipes;
+mod scripts;
 mod server;
 mod store;
 mod stored;

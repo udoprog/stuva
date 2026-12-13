@@ -146,7 +146,6 @@ mod info;
 mod kept;
 mod logging;
 mod platform;
-mod recipe;
 mod report;
 mod self_update;
 mod source;

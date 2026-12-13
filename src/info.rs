@@ -93,15 +93,6 @@ pub async fn describe(app: &App, env: &Env, installs: &[Install]) -> Result<Stri
         field(&mut out, "  ", "platform", &platform)?;
         field(&mut out, "  ", "menu", menu)?;
 
-        if let Some(recipe) = &policy.recipe {
-            field(
-                &mut out,
-                "  ",
-                "recipe",
-                &format!("{}, as chosen", recipe.as_str()),
-            )?;
-        }
-
         if let Some(asset) = &policy.asset {
             field(&mut out, "  ", "asset", &format!("{asset}, as chosen"))?;
         }
@@ -124,19 +115,7 @@ pub async fn describe(app: &App, env: &Env, installs: &[Install]) -> Result<Stri
         let rules = app.db.rules(name).await?;
 
         if rules.keeps() {
-            let recipe = rules
-                .recipe
-                .iter()
-                .filter(|rule| !rules.keep.contains(rule))
-                .map(String::as_str)
-                .collect::<Vec<_>>();
-
-            let recipe =
-                (!recipe.is_empty()).then(|| format!("{} (by the recipe)", recipe.join(", ")));
-
-            let user = (!rules.keep.is_empty()).then(|| rules.keep.join(", "));
-            let keeps = user.into_iter().chain(recipe).collect::<Vec<_>>();
-            field(&mut out, "  ", "keeps", &keeps.join("; "))?;
+            field(&mut out, "  ", "keeps", &rules.keep.join(", "))?;
         }
 
         if !rules.ignore.is_empty() {
@@ -308,10 +287,6 @@ impl InUse<'_> {
                 "menu",
                 format!("stuva entry edit {package} {entry} {option}"),
             );
-        }
-
-        if self.policy.recipe.is_some() {
-            hints.add("recipe", format!("{again} --recipe <NAME>"));
         }
 
         if self.policy.stow {
@@ -723,7 +698,7 @@ pub async fn describe_entry(
         // Nothing else can be changed until there is something to run.
         if missing.is_none() {
             hints.add("name", edit("--as <NAME>"));
-            hints.add("kind", edit("--kind <link|script|wine>"));
+            hints.add("kind", edit("--kind <link|script|wine|wine-script>"));
             hints.add("menu", edit(menu_option(menu.is_some())));
             hints.add("title", edit("--title <TEXT>"));
             hints.add("about", edit("--description <TEXT>"));

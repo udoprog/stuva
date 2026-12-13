@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::{Context as _, Result, anyhow, bail};
 use relative_path::{RelativePath, RelativePathBuf};
 use reqwest::Url;
-use tokio::sync::{Mutex, OnceCell, Semaphore};
+use tokio::sync::{Mutex, Semaphore};
 use tokio::task::JoinSet;
 use tracing::instrument::WithSubscriber;
 
@@ -50,7 +50,6 @@ use crate::kept::{
     Rules,
 };
 use crate::platform::{Host, Platform};
-use crate::recipe::{Choice, Fit, Recipe, Recipes, Subject};
 use crate::report::{self, Inspection};
 use crate::source::{self, Source};
 use crate::strategy::{self, Area, Link, LinkKind, Outcome, Plan};
@@ -90,8 +89,6 @@ pub struct Options {
     pub platform: Option<Platform>,
     /// Whether to add graphical programs to the menu of applications.
     pub desktop: Option<bool>,
-    /// The recipe to use, rather than the one which matches.
-    pub recipe: Option<Choice>,
     /// Whether to only unpack it, without exposing anything on its own.
     pub stow: Option<bool>,
     /// What the directory of the install in use is made of.
@@ -118,7 +115,6 @@ impl Options {
             || self.pick_release
             || self.platform.is_some()
             || self.desktop.is_some()
-            || self.recipe.is_some()
     }
 
     fn pick(&self) -> Pick<'_> {
@@ -143,13 +139,6 @@ struct Resolved {
     release_pattern: Option<String>,
     /// The platform to install it for, unless it is the one stuva runs on.
     platform: Option<Platform>,
-    /// The release that it is from.
-    release: Option<github::Release>,
-    /// What has been decided about the recipe to use.
-    recipe: Option<Choice>,
-    /// Whether the file was picked by a recipe, which only has been compared
-    /// with the release so far.
-    by_recipe: bool,
 }
 
 /// An archive which has been read, and what can be told about it right away.
@@ -175,10 +164,6 @@ struct Inspected {
     inspection: Inspection,
     /// What has been decided before, and what has now.
     policies: (Policy, Policy),
-    /// Whether its scripts are to use the Wine prefix of the package.
-    wine_prefix: bool,
-    /// What the recipe keeps of what is added or changed.
-    keep: Vec<String>,
     /// What is carried over to it from what is installed.
     coming: Coming,
 }
@@ -212,7 +197,7 @@ struct Decided<'a> {
     /// The version that is switched to, if that is worth telling.
     version: Option<&'a str>,
     policy: &'a Policy,
-    /// What a recipe or a strategy came up with for it.
+    /// What a strategy came up with for it.
     planned: &'a [Link],
     changes: &'a Changes,
 }
@@ -367,7 +352,6 @@ pub struct App {
     dry: Option<StagedFs>,
     cache: Cache,
     github: Github,
-    recipes: Arc<OnceCell<Recipes>>,
     /// Held while changing what is installed.
     commit: Arc<Mutex<()>>,
     /// The URLs of archives which have been used. These are kept for now even
@@ -447,22 +431,11 @@ impl App {
             dirs,
             ui,
             db,
-            recipes: Arc::default(),
             commit: Arc::default(),
             used: Arc::default(),
             staged: Arc::default(),
             locked: Arc::new(Mutex::new(locked)),
         })
-    }
-
-    /// The recipes there are, which are read once something needs them.
-    async fn recipes(&self) -> Result<&Recipes> {
-        let load = || {
-            let (fs, dir) = (self.fs.clone(), self.dirs.recipes.clone());
-            run_blocking(move || Recipes::load(&*fs, &dir))
-        };
-
-        self.recipes.get_or_try_init(load).await
     }
 
     /// Make sure that no other stuva is changing anything, for as long as the
@@ -550,8 +523,6 @@ impl App {
         sources: Vec<(String, Source)>,
         options: Options,
     ) -> Result<Vec<Result<()>>> {
-        self.recipes().await?.considered(options.recipe.as_ref())?;
-
         let results = self
             .parallel(sources, |app, (text, source)| {
                 let options = options.clone();
@@ -596,20 +567,13 @@ impl App {
             selection,
             inspection,
             policies: (before, policy),
-            wine_prefix,
-            keep,
             coming,
         } = inspected;
 
         if !inspection.is_installable() {
             let description = inspection.describe(&self.dirs);
 
-            match &inspection.recipes.used {
-                Some((recipe, _)) if is_complete(&inspection.identity, &inspection.tree) => bail!(
-                    "the recipe {recipe} does not work for this archive, use --recipe none to not use it\n\n{description}"
-                ),
-                _ => bail!("stuva does not know how to install this archive\n\n{description}"),
-            }
+            bail!("stuva does not know how to install this archive\n\n{description}");
         }
 
         let Inspection {
@@ -621,7 +585,6 @@ impl App {
                     ..
                 },
             outcome,
-            recipes,
             mut exposure,
             ..
         } = inspection
@@ -640,7 +603,6 @@ impl App {
         // None of it is of any concern to what is only stowed.
         if stow {
             plan.notes.clear();
-            plan.advice.clear();
         }
 
         // Unlike what is missing from what was unpacked.
@@ -649,15 +611,6 @@ impl App {
         task.subject(format!("{name} {version}"));
 
         let installed = self.db.installs_of(&name).await?;
-
-        let advice = plan.advice.join("\n");
-        let told = self.db.advice(&name).await? == advice;
-
-        let advise = || {
-            for advice in plan.advice.iter().filter(|_| !told) {
-                tracing::info!("{name}: {advice}");
-            }
-        };
 
         if let Some(other) = installed.iter().find(|i| i.repo != resolved.repo)
             && options.previous.is_none()
@@ -716,14 +669,7 @@ impl App {
         };
 
         let added = self
-            .add_wanted(
-                &place,
-                &plan.links,
-                wine_prefix,
-                options,
-                &mut exposure,
-                task,
-            )
+            .add_wanted(&place, &plan.links, options, &mut exposure, task)
             .await?;
 
         if let Some(same) = same {
@@ -773,9 +719,6 @@ impl App {
                     tag: resolved.tag,
                     asset: resolved.asset,
                     policy,
-                    advice: advice.clone(),
-                    wine_prefix,
-                    keep,
                     files: self.db.files(same.id).await?,
                     snapshot: self.db.snapshot(same.id).await?,
                     links: plan.links,
@@ -786,7 +729,6 @@ impl App {
                 let edits = self.expose_again(same, install, &exposure).await?;
                 forgotten(&name, &exposure.missing);
                 unused(&name, &version, &exposure.automatic);
-                advise();
                 task.done_with(done, edits.describe());
                 return Ok(());
             }
@@ -859,9 +801,7 @@ impl App {
             trial
                 .replacing(&name, &version, policy.current, true)
                 .await?;
-            trial
-                .carry_to_new(&name, &version, &staging, &files, &keep)
-                .await
+            trial.carry_to_new(&name, &version, &staging, &files).await
         })
         .await?;
 
@@ -895,9 +835,7 @@ impl App {
             .await?;
 
         // This only gives them another name, so there is nothing to undo.
-        let carried = self
-            .carry_to_new(&name, &version, &staging, &files, &keep)
-            .await?;
+        let carried = self.carry_to_new(&name, &version, &staging, &files).await?;
 
         // Kept until it is certain that this does not have to be undone.
         let aside = self
@@ -947,9 +885,6 @@ impl App {
                 tag: resolved.tag,
                 asset: resolved.asset,
                 policy,
-                advice: advice.clone(),
-                wine_prefix,
-                keep,
                 files,
                 snapshot: switched
                     .as_ref()
@@ -1013,19 +948,12 @@ impl App {
             run_blocking(move || remove_dir(&*fs, &aside)).await?;
         }
 
-        if let Some((recipe, description)) = &recipes.used
-            && !stow
-        {
-            tracing::info!("{name}: using the recipe {recipe} ({description})");
-        }
-
         for note in &plan.notes {
             tracing::info!("{name}: {note}");
         }
 
         forgotten(&name, &missing);
         unused(&name, &version, &automatic);
-        advise();
 
         let from = options
             .previous
@@ -1072,7 +1000,6 @@ impl App {
         &self,
         place: &Place<'_>,
         planned: &[Link],
-        wine_prefix: bool,
         options: &Options,
         exposure: &mut Exposure,
         task: &Task,
@@ -1150,7 +1077,6 @@ impl App {
                 policy: place.policy,
                 planned,
                 resolved: &entrypoints.classified.resolve(tree.files()),
-                wine_prefix,
             },
             &|path| coming.look(path, |path| Ok(File::in_tree(tree, path))),
         )?;
@@ -1170,9 +1096,6 @@ impl App {
             asset_pattern: None,
             release_pattern: None,
             platform: options.platform,
-            release: None,
-            recipe: options.recipe.clone(),
-            by_recipe: false,
         };
 
         match source {
@@ -1256,7 +1179,6 @@ impl App {
 
                 let decided = self.decided(&repo, &release.tag_name).await?;
                 let platform = options.platform.or(decided.platform);
-                let recipe = options.recipe.clone().or(decided.recipe);
                 let release_pattern = picked_release_pattern.or(decided.release);
                 let effective;
                 let effective_options = if options.asset.is_none() && decided.asset.is_some() {
@@ -1267,18 +1189,6 @@ impl App {
                     &effective
                 } else {
                     options
-                };
-
-                let release = if tag.is_none()
-                    && asset.is_none()
-                    && !options.pick
-                    && !options.pick_release
-                    && options.release.is_none()
-                {
-                    self.fitting(&repo, release, effective_options, platform, recipe.as_ref())
-                        .await?
-                } else {
-                    release
                 };
 
                 if let Some(name) = &asset {
@@ -1295,9 +1205,6 @@ impl App {
                         asset_pattern: decided.asset,
                         release_pattern,
                         platform,
-                        release: Some(release),
-                        recipe,
-                        by_recipe: false,
                     });
                 }
 
@@ -1306,7 +1213,6 @@ impl App {
                     release,
                     effective_options,
                     platform,
-                    recipe,
                     options.asset.is_some(),
                     decided.asset,
                     release_pattern,
@@ -1336,94 +1242,6 @@ impl App {
             Some(install) => self.db.policy(&install.name).await,
             None => Ok(Policy::default()),
         }
-    }
-
-    /// Find the release to install, which is the latest one unless it lacks
-    /// what a recipe goes by while an earlier one has it.
-    async fn fitting(
-        &self,
-        repo: &str,
-        latest: github::Release,
-        options: &Options,
-        platform: Option<Platform>,
-        recipe: Option<&Choice>,
-    ) -> Result<github::Release> {
-        let target = self.target(platform);
-        let (fits, chosen) = self.fits(&latest, &target, recipe).await?;
-
-        if fits.is_empty() || fits.iter().any(|(_, fit)| fit.is_match()) {
-            return Ok(latest);
-        }
-
-        let filter = options.asset.as_deref();
-
-        let pick = Pick {
-            filter,
-            previous: None,
-        };
-
-        // Only having some of it is enough to tell that this is the kind of
-        // project that the recipe is for, if an earlier release has the rest.
-        let any = chosen
-            || !(self.pick(&latest, options, platform).is_ok()
-                || github::only_for_windows(&latest, &target, pick));
-
-        let wanted = fits
-            .into_iter()
-            .filter(|(_, fit)| any || (filter.is_none() && fit.is_close()))
-            .collect::<Vec<_>>();
-
-        if wanted.is_empty() {
-            return Ok(latest);
-        }
-
-        let releases = self.github.releases(repo).await?;
-
-        for release in github::earlier(&releases, &latest) {
-            if let Some((recipe, fit)) = wanted
-                .iter()
-                .find(|(r, _)| matches_release(r, release, &target))
-            {
-                tracing::info!(
-                    "using {} of {repo} by the recipe {}, since {}",
-                    release.tag_name,
-                    recipe.name,
-                    fit.reason()
-                );
-
-                return Ok(release.clone());
-            }
-        }
-
-        Ok(latest)
-    }
-
-    /// Compare a release with the recipes which go by the files in it. This is
-    /// also whether that is what the user has chosen, so it has to match.
-    async fn fits(
-        &self,
-        release: &github::Release,
-        target: &Host,
-        recipe: Option<&Choice>,
-    ) -> Result<(Vec<(&Recipe, Fit)>, bool)> {
-        let recipes = self.recipes().await?;
-
-        let compare = |recipes: Vec<_>| {
-            recipes
-                .into_iter()
-                .filter_map(|recipe: &Recipe| Some((recipe, recipe.in_release(release, target)?)))
-                .collect::<Vec<_>>()
-        };
-
-        let fits = compare(recipes.considered(recipe)?);
-
-        // One that only goes by what is in an archive leaves it to the others
-        // which archive that is, just like it did before it was chosen.
-        if fits.is_empty() && matches!(recipe, Some(Choice::Named(..))) {
-            return Ok((compare(recipes.considered(None)?), false));
-        }
-
-        Ok((fits, recipe.is_some()))
     }
 
     /// The platform to install something for.
@@ -1544,45 +1362,6 @@ impl App {
         }
 
         Ok(())
-    }
-
-    /// Ask which one out of several recipes to use.
-    async fn ask_for_recipe(
-        &self,
-        what: &str,
-        matched: &[&Recipe],
-        options: &Options,
-        task: &Task,
-    ) -> Result<Choice> {
-        let mut items = matched
-            .iter()
-            .map(|recipe| format!("{}: {}", recipe.name, recipe.description))
-            .collect::<Vec<_>>();
-
-        let list = items
-            .iter()
-            .map(|item| format!("\n  {}", ui::sanitize(item)))
-            .collect::<String>();
-
-        if options.ask {
-            task.phase("Waiting");
-            items.push(String::from("none of these"));
-
-            let ui = self.ui.clone();
-            let question = format!("{what} could be more than one kind of project:");
-            let answer = run_blocking(move || Ok(ui.choose(&question, &items)?)).await?;
-
-            if let Some(i) = answer {
-                return Ok(match matched.get(i) {
-                    Some(recipe) => Choice::Named(recipe.name.clone()),
-                    None => Choice::None,
-                });
-            }
-        }
-
-        bail!(
-            "several recipes match {what}, install it with --recipe to tell which one to use, or with --recipe none to not use any:{list}"
-        );
     }
 
     /// Interactively pick an asset from `release` using the inline TUI,
@@ -2018,7 +1797,6 @@ impl App {
         release: github::Release,
         options: &Options,
         platform: Option<Platform>,
-        mut recipe: Option<Choice>,
         explicit_asset: bool,
         saved_asset: Option<String>,
         release_pattern: Option<String>,
@@ -2045,60 +1823,12 @@ impl App {
                 asset_pattern: Some(pattern),
                 release_pattern,
                 platform,
-                release: Some(release),
-                recipe,
-                by_recipe: false,
             });
         }
 
-        let what = format!("{} of {repo}", release.tag_name);
-        let mut picks = Vec::new();
-
-        let (fits, chosen) = self
-            .fits(&release, &self.target(platform), recipe.as_ref())
+        let (asset, platform, picked_pattern) = self
+            .pick_or_ask(&repo, &release, options, platform, task)
             .await?;
-
-        for (found, fit) in fits {
-            if fit.is_match() {
-                let asset = self.pick_by_recipe(found, &release, options, platform);
-                picks.push((found, asset));
-            } else if chosen {
-                return Err(mismatch(found, &what, &fit));
-            }
-        }
-
-        let mut names = picks
-            .iter()
-            .map(|(_, asset)| asset.as_ref().ok().map(|asset| asset.name.as_str()));
-
-        // What is in the archive can tell which one it is only if they agree on
-        // which archive that is.
-        let first = names.next().flatten();
-        let agree = names.all(|name| name.is_some() && name == first);
-
-        if recipe.is_some() && !chosen {
-            if !agree || first.is_none() {
-                picks.clear();
-            }
-        } else if !agree {
-            let matched = picks.iter().map(|(recipe, _)| *recipe).collect::<Vec<_>>();
-            let choice = self.ask_for_recipe(&what, &matched, options, task).await?;
-            picks.retain(|(recipe, _)| recipe.name == choice.as_str());
-            recipe = Some(choice);
-        }
-
-        let (asset, platform, by_recipe, picked_pattern) = match picks.into_iter().next() {
-            Some((recipe, asset)) => {
-                let context = || format!("picking a file by the recipe {}", recipe.name);
-                (asset.with_context(context)?, platform, true, None)
-            }
-            None => {
-                let (asset, platform, picked_pattern) = self
-                    .pick_or_ask(&repo, &release, options, platform, task)
-                    .await?;
-                (asset, platform, false, picked_pattern)
-            }
-        };
 
         let asset_pattern = if let Some(pattern) = picked_pattern {
             Some(pattern)
@@ -2119,14 +1849,11 @@ impl App {
             asset_pattern,
             release_pattern,
             platform,
-            release: Some(release),
-            recipe,
-            by_recipe,
         })
     }
 
-    /// Pick a file from a release without any recipe, after asking about it if
-    /// there only is something for Windows, or falling back to the interactive
+    /// Pick a file from a release, after asking about it if there only is
+    /// something for Windows, or falling back to the interactive
     /// picker when automatic picking cannot choose one.
     async fn pick_or_ask(
         &self,
@@ -2176,43 +1903,6 @@ impl App {
         platform: Option<Platform>,
     ) -> Result<&'a github::Asset> {
         github::pick(release, &self.target(platform), options.pick())
-    }
-
-    /// Pick the file that a recipe is about, unless the user wants another one.
-    fn pick_by_recipe(
-        &self,
-        recipe: &Recipe,
-        release: &github::Release,
-        options: &Options,
-        platform: Option<Platform>,
-    ) -> Result<github::Asset> {
-        let files = recipe.files(release).map(|mut files| {
-            if let Some(filter) = &options.asset {
-                files
-                    .assets
-                    .retain(|asset| github::matches_filter(&asset.name, filter).unwrap_or(false));
-            }
-
-            if options.pick().only_archives() {
-                files.assets.retain(|asset| !asset.is_package());
-            }
-
-            files
-        });
-
-        let asset = match &files {
-            Some(files) if !files.assets.is_empty() => match files.assets.as_slice() {
-                [asset] => asset,
-                // What it is for is dealt with once it is known what is in it.
-                _ => self.pick(files, options, platform).or_else(|e| {
-                    let windows = platform.or(Some(Platform::WINDOWS));
-                    self.pick(files, options, windows).map_err(|_| e)
-                })?,
-            },
-            _ => self.pick(release, options, platform)?,
-        };
-
-        Ok(asset.clone())
     }
 
     /// Get an archive, and read what is in it.
@@ -2332,145 +2022,19 @@ impl App {
         }
     }
 
-    /// Find the recipe for an archive, if there is one. This might turn out to
-    /// be for another archive than what was resolved to begin with.
-    async fn detect(
-        &self,
-        resolved: &mut Resolved,
-        options: &Options,
-        task: &Task,
-    ) -> Result<(Opened, Option<&Recipe>, report::Recipes)> {
-        let recipes = self.recipes().await?;
-
-        loop {
-            let opened = self.open(resolved, options, task).await?;
-
-            if resolved.recipe.is_none() {
-                resolved.recipe.clone_from(&opened.before.recipe);
-            }
-
-            let Opened {
-                cached,
-                tree,
-                identity,
-                ..
-            } = &opened;
-
-            let file = resolved.asset.as_deref().unwrap_or(&cached.row.name);
-
-            let host = self.target(resolved.platform.or(opened.before.platform));
-
-            let subject = Subject {
-                host: &host,
-                release: resolved.release.as_ref(),
-                file,
-                tree,
-            };
-
-            let mut matched = Vec::new();
-            let mut close = Vec::new();
-
-            for recipe in recipes.iter() {
-                let fit = recipe.fit(&subject);
-
-                if fit.is_match() {
-                    matched.push(recipe);
-                } else if fit.is_close() {
-                    close.push((recipe.name.clone(), fit.reason()));
-                }
-            }
-
-            // What it would expose does not matter if it is only stowed.
-            let stow = options.stow.unwrap_or(opened.before.stow);
-
-            if matched.len() > 1
-                && resolved.recipe.is_none()
-                && !stow
-                && is_complete(identity, tree)
-            {
-                let choice = self.ask_for_recipe(file, &matched, options, task).await?;
-                resolved.recipe = Some(choice);
-            }
-
-            let chosen = match &resolved.recipe {
-                Some(Choice::Named(name)) => {
-                    let recipe = recipes.get(name)?;
-                    Some((recipe, recipe.fit(&subject)))
-                }
-                _ => None,
-            };
-
-            // The file was picked by what the release looks like, so if that
-            // turns out to be wrong there might be another one to use.
-            let again = match (&resolved.recipe, &chosen) {
-                _ if !resolved.by_recipe => false,
-                (_, Some((recipe, fit))) => !fit.is_match() && !recipe.has_release(),
-                (Some(..), None) => true,
-                (None, None) => matched.is_empty(),
-            };
-
-            if again && let (Some(repo), Some(release)) = (&resolved.repo, &resolved.release) {
-                let picked = self
-                    .pick_or_ask(repo, release, options, resolved.platform, task)
-                    .await;
-
-                let (asset, platform, picked_pattern) = picked.with_context(|| {
-                    let reasons = close
-                        .iter()
-                        .map(|(name, reason)| format!("\n  {name}: {reason}"))
-                        .collect::<String>();
-
-                    format!("no recipe is used for {file}{reasons}\nand without one")
-                })?;
-
-                resolved.platform = platform;
-                resolved.by_recipe = false;
-                if let Some(pattern) = picked_pattern {
-                    resolved.asset_pattern = Some(pattern);
-                }
-
-                if resolved.asset.as_ref() != Some(&asset.name) {
-                    resolved.location = locate(&asset)?;
-                    resolved.asset = Some(asset.name);
-                    continue;
-                }
-            }
-
-            let used = match (&resolved.recipe, chosen, matched.as_slice()) {
-                (_, Some((recipe, fit)), _) if !fit.is_match() => {
-                    return Err(mismatch(recipe, file, &fit));
-                }
-                (_, Some((recipe, _)), _) => Some(recipe),
-                (None, None, [recipe]) => Some(*recipe),
-                _ => None,
-            };
-
-            let report = report::Recipes {
-                used: used.map(|recipe| (recipe.name.clone(), recipe.description.clone())),
-                keep: used.map(|recipe| recipe.keep.clone()).unwrap_or_default(),
-                matched: matched.iter().map(|recipe| recipe.name.clone()).collect(),
-                close,
-            };
-
-            return Ok((opened, used, report));
-        }
-    }
-
     async fn inspect_resolved(
         &self,
         mut resolved: Resolved,
         options: &Options,
         task: &Task,
     ) -> Result<Inspected> {
-        let (opened, recipe, recipes) = self.detect(&mut resolved, options, task).await?;
-
         let Opened {
             cached,
             selection,
             tree,
             identity,
             before,
-        } = opened;
+        } = self.open(&resolved, options, task).await?;
 
         resolved.platform = resolved.platform.or(before.platform);
 
@@ -2482,7 +2046,6 @@ impl App {
                 .as_ref()
                 .map(|name| name.value.as_str())
                 .unwrap_or_default(),
-            recipe,
             package: identity.package(),
         };
 
@@ -2508,8 +2071,7 @@ impl App {
         if asks
             && resolved.platform.is_none()
             && matches!(outcome, Outcome::Rejected(..))
-            && (recipe.is_some_and(Recipe::has_programs)
-                || context(target).own_scripts().is_empty())
+            && context(target).own_scripts().is_empty()
         {
             let other = strategy::decide(&context(&windows));
 
@@ -2575,7 +2137,6 @@ impl App {
         let policy = Policy {
             platform: resolved.platform,
             desktop,
-            recipe: resolved.recipe.clone(),
             asset: resolved.asset_pattern.clone().or(before.asset.clone()),
             release: resolved.release_pattern.clone().or(before.release.clone()),
             stow,
@@ -2586,9 +2147,6 @@ impl App {
             Outcome::Planned(_, plan) => plan.links.as_slice(),
             Outcome::Rejected(..) => &[],
         };
-
-        let wine_prefix = recipe.is_some_and(|recipe| recipe.wine_prefix);
-        let keep = recipe.map(|recipe| recipe.keep.clone()).unwrap_or_default();
 
         let coming = match &identity.name {
             Some(name) => {
@@ -2606,8 +2164,7 @@ impl App {
                     .chain(wanted)
                     .collect();
 
-                self.coming_to_new(&name.value, version, &keep, paths)
-                    .await?
+                self.coming_to_new(&name.value, version, paths).await?
             }
             None => Coming::default(),
         };
@@ -2619,7 +2176,6 @@ impl App {
                 policy: &policy,
                 planned,
                 resolved: &classified,
-                wine_prefix,
             },
             &|path| coming.look(path, |path| Ok(File::in_tree(&tree, path))),
         )?;
@@ -2629,7 +2185,6 @@ impl App {
             target: *target,
             tree,
             identity,
-            recipes,
             outcome,
             stow,
             exposure,
@@ -2642,8 +2197,6 @@ impl App {
             selection,
             inspection,
             policies: (before, policy),
-            wine_prefix,
-            keep,
             coming,
         })
     }
@@ -2666,10 +2219,9 @@ impl App {
     }
 
     /// Look at what is in the install that is in use, before switching away
-    /// from it. `keep` is what the recipe of the one that is switched to keeps.
-    async fn leaving(&self, install: Install, keep: &[String]) -> Result<Leaving> {
-        let mut rules = self.db.rules(&install.name).await?;
-        rules.recipe.extend_from_slice(keep);
+    /// from it.
+    async fn leaving(&self, install: Install) -> Result<Leaving> {
+        let rules = self.db.rules(&install.name).await?;
         self.leaving_by(install, rules).await
     }
 
@@ -2757,7 +2309,6 @@ impl App {
         version: &str,
         dir: &Path,
         files: &[FileRow],
-        keep: &[String],
     ) -> Result<Vec<(Leaving, Carried)>> {
         let mut out = Vec::new();
         let mut installs = self.db.installs_of(name).await?;
@@ -2772,7 +2323,7 @@ impl App {
                 Conflict::Beside
             };
 
-            let leaving = self.leaving(install, keep).await?;
+            let leaving = self.leaving(install).await?;
             out.push(self.carry(leaving, dir, files, conflict).await?);
         }
 
@@ -2785,7 +2336,6 @@ impl App {
         &self,
         name: &str,
         version: &str,
-        keep: &[String],
     ) -> Result<Option<(Leaving, Carried)>> {
         let mut active = None;
         let mut target = None;
@@ -2804,7 +2354,7 @@ impl App {
 
         let files = self.db.files(target.id).await?;
         let dir = self.dirs.install(name, version);
-        let leaving = self.leaving(active, keep).await?;
+        let leaving = self.leaving(active).await?;
 
         self.carry(leaving, &dir, &files, Conflict::Replace)
             .await
@@ -2817,11 +2367,10 @@ impl App {
         &self,
         name: &str,
         version: Option<&str>,
-        keep: &[String],
         paths: Vec<RelativePathBuf>,
     ) -> Result<Coming> {
         let mut coming = Coming::default();
-        let paths = self.kept_paths(name, keep, paths).await?;
+        let paths = self.kept_paths(name, paths).await?;
 
         if paths.is_empty() {
             return Ok(coming);
@@ -2832,7 +2381,7 @@ impl App {
         installs.sort_by_key(|i| Reverse(i.active));
 
         for install in installs {
-            let leaving = self.leaving(install, keep).await?;
+            let leaving = self.leaving(install).await?;
             coming = self.coming(coming, leaving, &paths, None).await?;
         }
 
@@ -2851,7 +2400,7 @@ impl App {
             return Ok(coming);
         }
 
-        let paths = self.kept_paths(&install.name, &[], paths).await?;
+        let paths = self.kept_paths(&install.name, paths).await?;
 
         if paths.is_empty() {
             return Ok(coming);
@@ -2863,7 +2412,7 @@ impl App {
             return Ok(coming);
         };
 
-        let leaving = self.leaving(active, &[]).await?;
+        let leaving = self.leaving(active).await?;
         self.coming(coming, leaving, &paths, Some(install)).await
     }
 
@@ -2871,11 +2420,9 @@ impl App {
     async fn kept_paths(
         &self,
         name: &str,
-        keep: &[String],
         mut paths: Vec<RelativePathBuf>,
     ) -> Result<Vec<RelativePathBuf>> {
-        let mut rules = self.db.rules(name).await?;
-        rules.recipe.extend_from_slice(keep);
+        let rules = self.db.rules(name).await?;
         paths.retain(|path| rules.decide(path.as_str()) == Some(Decision::Keep));
         Ok(paths)
     }
@@ -3043,9 +2590,6 @@ impl App {
                 Some(Decision::Keep) => rules.keep.push(path.clone()),
                 Some(Decision::Ignore) => rules.ignore.push(path.clone()),
                 None if before != after => {}
-                None if rules.recipe.contains(&path) => bail!(
-                    "{path} is kept by the recipe of {name}, use `stuva files ignore` to not keep it"
-                ),
                 None => bail!(
                     "{path} is neither kept nor ignored in {name}, see `stuva info {name}` for what is"
                 ),
@@ -3472,7 +3016,6 @@ impl App {
             exposure,
             changes: &install.changes,
             policy: &install.policy,
-            keep: &install.keep,
             force: false,
         };
 
@@ -3487,9 +3030,7 @@ impl App {
             .replacing(&name, &version, install.policy.current, false)
             .await?;
 
-        let carried = self
-            .carry_to_installed(&name, &version, &install.keep)
-            .await?;
+        let carried = self.carry_to_installed(&name, &version).await?;
 
         let mut switched = None;
 
@@ -3669,7 +3210,6 @@ impl App {
         let planned = self.db.links(install.id).await?;
         let dir = self.live(install).await?;
         let (fs, host) = (self.fs.clone(), self.host);
-        let wine_prefix = install.wine_prefix;
 
         let resolved = if entrypoints.classified.is_empty() {
             Classes::default()
@@ -3695,7 +3235,6 @@ impl App {
                 host: &host,
                 policy: &policy,
                 planned: &planned,
-                wine_prefix,
             };
 
             entrypoints.expose(&target, &|path| {
@@ -3741,7 +3280,6 @@ impl App {
             exposure,
             changes: &changes,
             policy: &policy,
-            keep: &[],
             force,
         };
 
@@ -3753,7 +3291,7 @@ impl App {
         } = self.prepare_change(changing, picked).await?;
 
         let replacing = self.replacing(name, version, policy.current, false).await?;
-        let carried = self.carry_to_installed(name, version, &[]).await?;
+        let carried = self.carry_to_installed(name, version).await?;
 
         let mut switched = None;
 
@@ -5076,8 +4614,6 @@ impl App {
         let releases = self.github.releases(repo).await?;
 
         let policy = self.db.policy(&install.name).await?;
-        let target = self.target(policy.platform);
-        let mut unfit = None;
 
         let options = Options {
             asset: policy.asset.clone(),
@@ -5093,54 +4629,11 @@ impl App {
             policy.release.as_deref(),
         ) {
             let what = format!("{} of {repo}", release.tag_name);
-            let (fits, chosen) = self.fits(release, &target, policy.recipe.as_ref()).await?;
 
-            let mut matched = fits.iter().filter(|(_, fit)| fit.is_match()).peekable();
-
-            if matched.peek().is_some() {
-                // A recipe can match by a package alone, which is not used to
-                // update an archive.
-                let only_packages = options.pick().only_archives()
-                    && matched.all(|(recipe, _)| {
-                        let files = recipe.files(release);
-                        files
-                            .is_some_and(|files| files.assets.iter().all(github::Asset::is_package))
-                    });
-
-                if only_packages && let Err(e) = self.pick(release, &options, policy.platform) {
-                    tracing::debug!("skipping {what}: {e:#}");
-                    continue;
-                }
-            } else {
-                if chosen && let Some((recipe, fit)) = fits.first() {
-                    unfit.get_or_insert_with(|| mismatch(recipe, &what, fit));
-                    continue;
-                }
-
-                // What is there is not all that there usually is, so it is not
-                // something to install on its own.
-                let partial = fits.iter().find(|(recipe, fit)| {
-                    fit.is_close()
-                        && github::earlier(&releases, release)
-                            .into_iter()
-                            .any(|earlier| matches_release(recipe, earlier, &target))
-                });
-
-                if let Some((recipe, fit)) = partial {
-                    tracing::info!(
-                        "skipping {what} by the recipe {}, since {}",
-                        recipe.name,
-                        fit.reason()
-                    );
-                    continue;
-                }
-
-                // Files are often added some time after the release itself is
-                // made.
-                if let Err(e) = self.pick(release, &options, policy.platform) {
-                    tracing::debug!("skipping {what}: {e:#}");
-                    continue;
-                }
+            // Files are often added some time after the release itself is made.
+            if let Err(e) = self.pick(release, &options, policy.platform) {
+                tracing::debug!("skipping {what}: {e:#}");
+                continue;
             }
 
             return Ok(Some(Update {
@@ -5150,10 +4643,7 @@ impl App {
             }));
         }
 
-        match unfit {
-            Some(e) => Err(e),
-            None => Ok(None),
-        }
+        Ok(None)
     }
 
     /// Install updates. What the user has decided on is only allowed to disappear
@@ -5193,7 +4683,6 @@ impl App {
                                 update.release,
                                 &options,
                                 policy.platform,
-                                policy.recipe,
                                 false,
                                 policy.asset,
                                 policy.release,
@@ -5408,21 +4897,6 @@ fn locate(asset: &github::Asset) -> Result<Location> {
 /// that there is a point in asking about the rest.
 fn is_complete(identity: &Identity, tree: &Tree) -> bool {
     identity.name.is_some() && identity.version.is_some() && tree.rejected.is_empty()
-}
-
-fn matches_release(recipe: &Recipe, release: &github::Release, target: &Host) -> bool {
-    recipe
-        .in_release(release, target)
-        .is_some_and(|fit| fit.is_match())
-}
-
-/// A recipe which the user has chosen does not match.
-fn mismatch(recipe: &Recipe, what: &str, fit: &Fit) -> anyhow::Error {
-    anyhow!(
-        "the recipe {} does not match {what}, since {}; install it with another --recipe, or with --recipe none to not use any",
-        recipe.name,
-        fit.reason()
-    )
 }
 
 /// Format a list of candidate executable paths for error messages.

@@ -22,7 +22,6 @@ use crate::identify;
 use crate::info;
 use crate::kept::Decision;
 use crate::platform::Platform;
-use crate::recipe::Choice;
 use crate::source::Source;
 use crate::system::{Env, System};
 use crate::ui::{self, Ui, sanitize};
@@ -814,10 +813,6 @@ struct IdentityArgs {
     platform: Option<Platform>,
     #[command(flatten)]
     menu: MenuArgs,
-    /// The recipe to install it by, if several of them match or the wrong one
-    /// does, or `none` to not use any. This is remembered as well.
-    #[arg(long, value_name = "NAME")]
-    recipe: Option<Choice>,
 }
 
 fn platform(text: &str) -> Result<Platform, &'static str> {
@@ -845,7 +840,6 @@ impl IdentityArgs {
             prereleases: self.pre,
             platform: self.platform,
             desktop: self.menu.desktop(),
-            recipe: self.recipe.clone(),
             force,
             ..Options::default()
         })

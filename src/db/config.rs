@@ -18,7 +18,6 @@ use crate::current::{How, Seen};
 use crate::entry::Kind;
 use crate::identify;
 use crate::platform::Platform;
-use crate::recipe::Choice;
 use crate::uri::Uri;
 use crate::wine::Runner;
 
@@ -40,14 +39,10 @@ pub const PLATFORM: ConfigKey<Platform> = key("platform");
 /// Whether to add something to the menu of applications. For a package this is
 /// about its graphical programs, and for an entrypoint it goes before that.
 pub const DESKTOP: ConfigKey<bool> = key("desktop");
-/// The recipe to use for a package.
-pub const RECIPE: ConfigKey<Choice> = key("recipe");
 /// The asset pattern or filter to use when picking a file from future releases.
 pub const ASSET_PATTERN: ConfigKey<String> = key("asset_pattern");
 /// The release tag pattern or filter to use when looking for future releases.
 pub const RELEASE_PATTERN: ConfigKey<String> = key("release_pattern");
-/// What the recipe that was used last for a package had to say.
-pub const ADVICE: ConfigKey<String> = key("advice");
 /// Whether a package is only unpacked.
 pub const STOW: ConfigKey<bool> = key("stow");
 /// What the directory of the install in use is made of.
@@ -57,8 +52,6 @@ pub const CURRENT: ConfigKey<How> = key("current");
 pub const KEEP: ConfigKey<Vec<String>> = key("keep");
 /// What the user does not care about out of that.
 pub const IGNORE: ConfigKey<Vec<String>> = key("ignore");
-/// What the recipe that was used last for a package keeps.
-pub const RECIPE_KEEP: ConfigKey<Vec<String>> = key("recipe_keep");
 
 /// What the user has told that the files in a package are.
 pub const CLASSIFIED: ConfigKey<Classified> = key("classified");
@@ -71,8 +64,6 @@ pub const REPO: ConfigKey<String> = key("repo");
 pub const TAG: ConfigKey<String> = key("tag");
 /// The file in that release.
 pub const ASSET: ConfigKey<String> = key("asset");
-/// Whether its scripts are to use the Wine prefix of the package.
-pub const WINE_PREFIX: ConfigKey<bool> = key("wine_prefix");
 /// When the last of its files was unpacked, in nanoseconds since the Unix epoch.
 pub const UNPACKED_AT: ConfigKey<i64> = key("unpacked_at");
 /// What else is known about its files. This can be large, so it is not read
@@ -192,7 +183,6 @@ macro_rules! text {
 text! {
     String { Self::clone, |text| Some(text.to_owned()) }
     Platform { Self::to_string, identify::parse_platform }
-    Choice { |choice| choice.as_str().to_owned(), |text| Some(Self::from(text)) }
     Kind { |kind| kind.as_str().to_owned(), Self::from_text }
     // A path in here can also be a URI, unlike anywhere else.
     Runner { |runner| runner.as_str().to_owned(), |text| {
