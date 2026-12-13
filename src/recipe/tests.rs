@@ -72,6 +72,14 @@ fn knows_programs() {
 }
 
 #[test]
+fn knows_capabilities() {
+    let h = Heuristics::built_in();
+    let found = h.capabilities("sniffnet").unwrap();
+    assert_eq!(found.argument(), "cap_net_admin,cap_net_raw");
+    assert_eq!(h.capabilities("sniffnet-tools"), None);
+}
+
+#[test]
 fn knows_what_is_vendored() {
     let text = r#"
         description = "d"
@@ -169,6 +177,22 @@ fn invalid_ones() {
         (
             "is = \"shared\"\nmatch = [\"a\"]\nto = \"applications\"",
             "can be shared in",
+        ),
+        (
+            "is = \"privileged\"\nmatch = [\"a\"]",
+            "`capabilities` is missing",
+        ),
+        (
+            "is = \"privileged\"\nmatch = [\"a\"]\ncapabilities = []",
+            "expected the name",
+        ),
+        (
+            "is = \"privileged\"\nmatch = [\"a\"]\ncapabilities = [\"b\"]",
+            "\"b\" is not a capability",
+        ),
+        (
+            "is = \"internal\"\nmatch = [\"a\"]\ncapabilities = [\"cap_bpf\"]",
+            "`capabilities` is only for",
         ),
         ("is = \"vendored\"\nmatch = [\"/a\"]", "is not how the path"),
     ] {

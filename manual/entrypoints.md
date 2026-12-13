@@ -370,6 +370,60 @@ Everything that uses an asset follows along when you change it. One that is used
 only removed with `--force`, and what used it gets the icon that it would have
 without it.
 
+### Capabilities
+
+Some programs need to do something that only root can, like `sniffnet` which looks
+at what is sent over the network. Instead of running such a program as root, Linux
+can let it do only that, by giving it capabilities. `man capabilities` lists all of
+them.
+
+stuva asks about it the first time that you install a program which a
+[recipe](recipes.md#programs-that-need-capabilities) says needs some:
+
+```text
+> stuva install GyulyVGC/sniffnet
+✓ Installed sniffnet 1.6.0 (sniffnet)
+sniffnet might need capabilities to work, which let it do some of what only root can:
+  cap_net_admin  change the settings of the network, such as interfaces, routes and the firewall
+  cap_net_raw    see and send anything on the network, including the traffic of other programs
+Anything that you run can use it to do the same. This is done with sudo, for every version of it.
+Give sniffnet these capabilities? [y/N] y
+✓ Changed sniffnet in sniffnet 1.6.0, which links to usr/bin/sniffnet and is in the menu
+  capabilities of sniffnet: default -> cap_net_admin, cap_net_raw
+· running sudo setcap cap_net_admin,cap_net_raw=ep /home/you/.local/share/stuva/packages/sniffnet/current/usr/bin/sniffnet
+[sudo] password for you:
+✓ Gave cap_net_admin, cap_net_raw to sniffnet
+```
+
+A program is never given any without you having said so. What you answer is
+remembered, and you are not asked again if it is a no. If there is no terminal to
+ask in, you are told which command to use instead.
+
+For any other program, choose them yourself with a comma in between:
+
+```sh
+stuva entry edit tool tool --capabilities cap_net_raw,cap_sys_nice
+```
+
+`--no-capabilities` takes them away, and also stops stuva from recommending any.
+
+Only root can give capabilities to a program, so stuva runs `setcap` with `sudo`.
+That is the only thing it ever runs as root, and comes last, so whatever happens
+the program is installed. They belong to the file of the program and not to its
+name, so another version does not have them. When you update, stuva shows you the
+command and asks before it runs it again, once for everything that is updated.
+
+If you say no to that, or the password is wrong, `stuva info` tells you that the
+program has not been given what you have chosen. Use the same `stuva entry edit`
+command as before to try again.
+
+* Only native programs can have capabilities, and not scripts or programs for
+  Windows.
+* They have no effect if your home directory is mounted with `nosuid`.
+* A program with capabilities ignores variables like `LD_LIBRARY_PATH`, so one
+  that comes with libraries of its own might not find them.
+* Linux takes them away if anything writes to the file.
+
 ### Going back
 
 `--reset` goes back to how it was, including the icon. For something that you have named yourself,

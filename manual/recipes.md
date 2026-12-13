@@ -5,7 +5,7 @@ files in it are called. `chrome-sandbox` is not something that you want to run,
 and `completions/rg.fish` is for `rg` in fish. What stuva knows about names like
 that is in its recipes.
 
-A recipe is never about a specific project. It applies to everything that you
+A recipe is never about a specific package. It applies to everything that you
 install, so you can tell stuva about something once instead of [for each
 package](strategies.md#what-each-file-is-for). You can add your own, and change
 or disable those that are built in.
@@ -14,12 +14,13 @@ or disable those that are built in.
 
 ```text
 > stuva recipe ls
-completions  built-in  Completions for shells, in a directory that is for them
-installers   built-in  Programs that install, update or remove a project, or report crashes
-internal     built-in  Programs that others start, which are of no use on their own
-shared       built-in  Directories next to bin that work the same in your home directory
-source-code  built-in  Files that tell that an archive has source code rather than programs
-vendored     built-in  Directories with things that belong to other projects
+capabilities  built-in  Programs that need to do some of what only root can, which you are asked about
+completions   built-in  Completions for shells, in a directory that is for them
+installers    built-in  Programs that install, update or remove a project, or report crashes
+internal      built-in  Programs that others start, which are of no use on their own
+shared        built-in  Directories next to bin that work the same in your home directory
+source-code   built-in  Files that tell that an archive has source code rather than programs
+vendored      built-in  Directories with things that belong to other projects
 ```
 
 Next to the name is the state that it is in:
@@ -90,6 +91,7 @@ match = [
 | `source` | Files at the root of the archive | stuva tells you that it looks like source code if it can't install it |
 | `completions` | Files named after a command | They are exposed if that command is |
 | `shared` | Directories in an archive, next to `bin` | Everything in there is exposed in `~/.local/share` |
+| `privileged` | The names of programs | You are asked whether to give them capabilities |
 
 In patterns, `*` is anything other than a `/`, `?` is any one character and
 `[abc]` is one of those. For programs neither case nor `.exe` at the end matters,
@@ -125,6 +127,20 @@ to = "nushell/vendor/autoload"
 
 * `to` is where it is in `~/.local/share`. It can't be in `applications` or
   `stuva`, which stuva takes care of itself.
+
+### Programs that need capabilities
+
+```toml
+[[files]]
+is = "privileged"
+match = ["sniffnet"]
+capabilities = ["cap_net_raw", "cap_net_admin"]
+```
+
+* `capabilities` is what they need to do what they are for. This only is a
+  recommendation: [you are asked about it](entrypoints.md#capabilities) the first
+  time that you install one, with an explanation of what each of them is. What is
+  in a recipe is never given to a program on its own.
 
 ## Changing those that are built in
 
@@ -201,7 +217,7 @@ my-helpers:
     |
   4 | is = "helper"
     |      ^^^^^^^^
-  unknown variant `helper`, expected one of `internal`, `installer`, `vendored`, `source`, `completions`, `shared`
+  unknown variant `helper`, expected one of `internal`, `installer`, `vendored`, `source`, `completions`, `shared`, `privileged`
 ```
 
 Edit it again to correct it. If it is one that is built in, `stuva recipe rm`
