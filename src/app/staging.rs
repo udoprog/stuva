@@ -18,14 +18,13 @@ use tracing::instrument::WithSubscriber;
 use tracing::subscriber::NoSubscriber;
 
 use super::{App, Before, Changes, Decided, path_text};
-use crate::assets;
+use crate::assets::{self, Picked};
 use crate::blocking::run_blocking;
 use crate::db::{Install, Placed, Policy};
 use crate::edit::Edits;
 use crate::entry::Exposure;
 use crate::expose::{self, Ready};
 use crate::fs::{Filesystem, Operation, StagedFs};
-use crate::icon::Image;
 
 /// How something that is installed is about to be exposed.
 pub(super) struct Changing<'a> {
@@ -74,11 +73,11 @@ impl App {
     }
 
     /// Prepare to change how something that is installed is exposed, and to make
-    /// it the one in use. If what changes has a new icon, that is `image`.
+    /// it the one in use. If what changes has an icon, that is `picked`.
     pub(super) async fn prepare_change(
         &self,
         changing: Changing<'_>,
-        image: Option<Image>,
+        picked: Option<Picked>,
     ) -> Result<Prepared> {
         let Changing {
             install,
@@ -92,9 +91,14 @@ impl App {
         let Install { name, version, .. } = install;
         let staged = self.stage_changes();
 
-        if let Some(image) = image {
-            let (staged, dirs, name) = (staged.clone(), self.dirs.clone(), name.clone());
-            run_blocking(move || assets::store(&staged, &dirs, &name, &image)).await?;
+        if let Some(Picked {
+            asset,
+            image: Some(image),
+            ..
+        }) = picked
+        {
+            let (staged, dirs) = (staged.clone(), self.dirs.clone());
+            run_blocking(move || assets::store(&staged, &dirs, &asset, &image)).await?;
         }
 
         let trial = self.trial(&staged);

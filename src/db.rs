@@ -18,14 +18,16 @@ use sqll::{
 };
 
 use self::config::{Config, Setting};
-pub use self::id::InstallId;
+pub use self::id::{AssetId, InstallId};
 use self::id::{EntrypointId, HistoryId};
 use self::paths::Paths;
+use crate::assets::{self, Address, Asset};
 use crate::blocking::run_blocking;
 use crate::classify::chosen::Classified;
 use crate::current::{How, Seen, Snapshot};
 use crate::dirs::Dirs;
 use crate::entry::{Choices, Entrypoint, Entrypoints, Modified};
+use crate::icon::Icon;
 use crate::kept::Rules;
 use crate::platform::Platform;
 use crate::recipe::Choice;
@@ -196,6 +198,15 @@ pub struct Placed {
     pub checksum: Option<Checksum>,
 }
 
+#[derive(Debug, Clone, Row)]
+struct AssetRow {
+    id: AssetId,
+    package: Option<String>,
+    kind: String,
+    name: String,
+    file: String,
+}
+
 /// What changes about the entrypoints of a package along with what it exposes.
 #[derive(Debug, Default)]
 pub struct Changes {
@@ -215,6 +226,9 @@ pub struct Changes {
     pub remove: Option<String>,
     /// Everything that the files in the package are, if that changes.
     pub classified: Option<Classified>,
+    /// Something to add to the assets of the package, which comes before
+    /// anything that uses it.
+    pub asset: Option<Asset>,
 }
 
 impl Changes {
@@ -324,6 +338,8 @@ struct Read {
     retained: TypedStatement<(i64,), (String,)>,
     #[sql = "SELECT name, path FROM wines ORDER BY name"]
     wines: TypedStatement<(), (String, String)>,
+    #[sql = "SELECT id, package, kind, name, file FROM assets ORDER BY package IS NOT NULL, package, kind, name"]
+    assets: TypedStatement<(), AssetRow>,
     #[sql = "PRAGMA user_version"]
     unconverted: TypedStatement<(), (i64,)>,
 }
@@ -423,6 +439,14 @@ struct Write {
     insert_wine: TypedStatement<(String, String), ()>,
     #[sql = "DELETE FROM wines WHERE name = ?"]
     delete_wine: TypedStatement<(String,), ()>,
+    #[sql = "INSERT INTO assets (id, package, kind, name, file) VALUES (?, ?, ?, ?, ?)"]
+    insert_asset: TypedStatement<(AssetId, Option<String>, String, String, String), ()>,
+    #[sql = "UPDATE assets SET name = ?, file = ? WHERE id = ?"]
+    update_asset: TypedStatement<(String, String, AssetId), ()>,
+    #[sql = "DELETE FROM assets WHERE id = ?"]
+    delete_asset: TypedStatement<(AssetId,), ()>,
+    #[sql = "DELETE FROM entrypoint_config WHERE key = 'icon' AND value = CAST(? AS TEXT)"]
+    forget_icon: TypedStatement<(AssetId,), ()>,
     #[sql = "SELECT EXISTS (SELECT 1 FROM wines WHERE path = ?)"]
     wine_taken: TypedStatement<(String,), (bool,)>,
     #[sql = "PRAGMA user_version"]
@@ -464,6 +488,10 @@ impl Write {
         self.set_active.execute((id,))?;
         self.configure_install(id, [config::THROUGH_CURRENT.flag(true)])?;
         self.place_all(id, placed)?;
+
+        if let Some(asset) = &changes.asset {
+            self.add_asset(asset)?;
+        }
 
         for forget in &changes.forget {
             self.delete_entrypoint.execute((name, true, forget))?;
@@ -513,6 +541,20 @@ impl Write {
         }
 
         self.delete_unchanged_entrypoints.execute((name,))?;
+        Ok(())
+    }
+
+    fn add_asset(&mut self, asset: &Asset) -> Result<(), Error> {
+        let Asset { id, address, file } = asset;
+
+        let Address {
+            package,
+            kind,
+            name,
+        } = address;
+
+        self.insert_asset
+            .execute((id, package, kind.as_str(), name, file.to_string()))?;
         Ok(())
     }
 
@@ -688,7 +730,7 @@ fn chosen(choices: &Choices) -> [Setting; 7] {
         config::DESKTOP.set(desktop.as_ref()),
         config::TITLE.set(title.as_ref()),
         config::DESCRIPTION.set(description.as_ref()),
-        config::ICON.set(icon.as_ref()),
+        config::ICON.set(icon.as_ref().map(|asset| &asset.id)),
         config::WINE.set(wine.as_ref()),
         config::PREFIX.set(prefix.as_ref()),
     ]
@@ -966,17 +1008,28 @@ impl Db {
             ..Entrypoints::default()
         };
 
+        let assets = self.assets().await?;
+
         for row in rows {
             let owner = format!("the entrypoint {} of {name}", row.name);
             let config = Config::parse(&owner, &row.config)?;
             let path = row.path.map(RelativePathBuf::from);
+
+            let icon = match config.get(config::ICON)? {
+                Some(id) => {
+                    let asset = assets.iter().find(|asset| asset.id == id);
+                    let context = || format!("{owner} has an icon which is not an asset ({id})");
+                    Some(asset.with_context(context)?.clone())
+                }
+                None => None,
+            };
 
             let mut choices = Choices {
                 kind: config.get(config::KIND)?,
                 desktop: config.get(config::DESKTOP)?,
                 title: config.get(config::TITLE)?,
                 description: config.get(config::DESCRIPTION)?,
-                icon: config.get(config::ICON)?,
+                icon,
                 wine: config.get(config::WINE)?,
                 prefix: config.get(config::PREFIX)?,
             };
@@ -1370,6 +1423,76 @@ impl Db {
         .await
     }
 
+    /// Everything that the user has chosen or added, starting with what does not
+    /// belong to a package.
+    pub(crate) async fn assets(&self) -> Result<Vec<Asset>> {
+        let rows = self
+            .read(|r| r.assets.query()?.collect::<Result<Vec<_>, _>>())
+            .await?;
+
+        rows.into_iter()
+            .map(|row| {
+                let AssetRow {
+                    id,
+                    package,
+                    kind,
+                    name,
+                    file,
+                } = row;
+
+                let (Some(known), Some(icon)) =
+                    (assets::Kind::from_text(&kind), Icon::from_text(&file))
+                else {
+                    anyhow::bail!(
+                        "the database has the asset {name} of an unknown type ({kind}, {file}), was it written by a newer version of stuva?"
+                    );
+                };
+
+                let address = Address {
+                    package,
+                    kind: known,
+                    name,
+                };
+
+                Ok(Asset {
+                    id,
+                    address,
+                    file: icon,
+                })
+            })
+            .collect()
+    }
+
+    /// Pick the identifier of an asset that is about to be added.
+    pub(crate) fn asset_id() -> Result<AssetId> {
+        id::fresh().context("adding an asset")
+    }
+
+    /// Add an asset, which no other one has the address of.
+    pub(crate) async fn add_asset(&self, asset: Asset) -> Result<()> {
+        self.write(move |w| w.add_asset(&asset)).await
+    }
+
+    /// Replace what an asset is called and what is in it.
+    pub(crate) async fn update_asset(&self, asset: Asset) -> Result<()> {
+        self.write(move |w| {
+            let file = asset.file.to_string();
+            w.update_asset
+                .execute((asset.address.name, file, asset.id))
+                .map(drop)
+        })
+        .await
+    }
+
+    /// Forget about an asset, and that it was chosen for anything.
+    pub(crate) async fn delete_asset(&self, id: AssetId) -> Result<()> {
+        self.write(move |w| {
+            w.forget_icon.execute((id,))?;
+            w.delete_asset.execute((id,)).map(drop)
+        })
+        .await
+    }
+
     /// Forget about a Wine or Proton.
     pub(crate) async fn delete_wine(&self, name: String) -> Result<()> {
         self.write(move |w| w.delete_wine.execute((name,)).map(drop))
@@ -1400,6 +1523,7 @@ mod tests {
     use sqll::{Connection, Migrations};
 
     use super::{ArchiveRow, Changes, Db, FileRow, NewInstall, Placed, Policy, Schema};
+    use crate::assets::{Address, Asset};
     use crate::classify::Kind as Class;
     use crate::classify::chosen::{Classification, Classified};
     use crate::current::{How, Snapshot};
@@ -1548,9 +1672,146 @@ mod tests {
         assert_eq!(db.policy("a").await.unwrap(), Policy::default());
     }
 
+    fn asset(uri: &str) -> Asset {
+        Asset {
+            id: Db::asset_id().unwrap(),
+            address: Address::parse(uri).unwrap(),
+            file: Icon::from_text("00112233445566778899aabbccddeeff.svg").unwrap(),
+        }
+    }
+
+    #[tokio::test]
+    async fn assets() {
+        let db = Db::memory().await.unwrap();
+
+        for name in ["a", "icon"] {
+            db.install(install(name, "1"), vec![]).await.unwrap();
+        }
+
+        // The same name by itself, and in two packages.
+        let uris = [
+            "stuva://asset/icon/b",
+            "stuva://asset/icon/c",
+            "stuva://asset/a/icon/b",
+            "stuva://asset/icon/icon/b",
+        ];
+        let assets = uris.map(asset);
+
+        for asset in assets.iter().rev() {
+            db.add_asset(asset.clone()).await.unwrap();
+        }
+
+        assert_eq!(db.assets().await.unwrap(), assets);
+
+        for uri in uris {
+            assert!(db.add_asset(asset(uri)).await.is_err(), "{uri}");
+        }
+
+        // One that is used, which is forgotten along with it.
+        let [global, other, own, _] = assets;
+        let entry = |name: &str, asset: &Asset| Entrypoint {
+            name: name.to_owned(),
+            path: RelativePathBuf::from("x"),
+            choices: Choices {
+                title: Some(String::from("t")),
+                icon: Some(asset.clone()),
+                ..Choices::default()
+            },
+        };
+        let changes = Changes {
+            add: vec![entry("x", &global), entry("y", &own)],
+            ..Changes::default()
+        };
+        let id = db.installs_of("a").await.unwrap()[0].id;
+        db.activate(String::from("a"), id, vec![], changes, None)
+            .await
+            .unwrap();
+
+        let icons = || async {
+            let entrypoints = db.entrypoints("a").await.unwrap();
+            let icons = entrypoints.explicit.into_iter();
+            let icons = icons.map(|e| e.choices.icon.map(|icon| icon.to_string()));
+            icons.collect::<Vec<_>>()
+        };
+
+        let renamed = Asset {
+            address: Address::parse("stuva://asset/icon/z").unwrap(),
+            ..global.clone()
+        };
+        db.update_asset(renamed.clone()).await.unwrap();
+        assert_eq!(
+            icons().await,
+            [Some(renamed.to_string()), Some(own.to_string())]
+        );
+
+        let taken = Asset {
+            address: other.address.clone(),
+            ..global.clone()
+        };
+        assert!(db.update_asset(taken).await.is_err());
+
+        db.delete_asset(global.id).await.unwrap();
+        assert_eq!(icons().await, [None, Some(own.to_string())]);
+
+        // Those of a package go along with it.
+        db.delete_install(String::from("a"), String::from("1"))
+            .await
+            .unwrap();
+        let left = db.assets().await.unwrap();
+        let left = left.iter().map(|asset| asset.to_string());
+        assert_eq!(left.collect::<Vec<_>>(), [uris[1], uris[3]]);
+    }
+
+    #[tokio::test]
+    async fn migrates_icons() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let count = Schema::load().unwrap().migrations.len();
+        let c = earlier(&path, count - 1);
+        let [a, b] = ["00", "11"].map(|byte| format!("{}.svg", byte.repeat(16)));
+
+        c.execute(format!(
+            r#"INSERT INTO packages VALUES ('a'), ('b');
+               INSERT INTO installs (id, package, version, sequence, url, sha256, installed_at)
+               VALUES (1, 'a', '1', 1, 'u', zeroblob(32), 0), (2, 'b', '1', 2, 'u', zeroblob(32), 0);
+               INSERT INTO entrypoints
+               VALUES (1, 'a', 1, 'x', 'a'), (2, 'a', 0, 'x', NULL), (3, 'a', 1, 'z', 'a'), (4, 'b', 1, 'x', 'a');
+               INSERT INTO entrypoint_config
+               VALUES (1, 'icon', '"{a}"'), (2, 'icon', '"{b}"'), (3, 'icon', '"{a}"'), (3, 'title', '"z"'), (4, 'icon', '"{b}"');"#
+        ))
+        .unwrap();
+        drop(c);
+
+        let db = Db::open(&path).await.unwrap();
+        let mut found = Vec::new();
+
+        for package in ["a", "b"] {
+            let entrypoints = db.entrypoints(package).await.unwrap();
+
+            for (name, choices) in entrypoints.choices() {
+                let icon = choices.icon.as_ref().unwrap();
+                found.push(format!("{package} {name} {icon} {}", icon.file));
+            }
+        }
+
+        assert_eq!(
+            found,
+            [
+                format!("a x stuva://asset/a/icon/icon {a}"),
+                format!("a z stuva://asset/a/icon/icon {a}"),
+                format!("a x stuva://asset/a/icon/icon-2 {b}"),
+                format!("b x stuva://asset/b/icon/icon {b}"),
+            ]
+        );
+        assert_eq!(db.assets().await.unwrap().len(), 3);
+    }
+
     #[tokio::test]
     async fn entrypoints() {
         let db = Db::memory().await.unwrap();
+
+        let icon = asset("stuva://asset/icon/logo");
+        db.add_asset(icon.clone()).await.unwrap();
 
         let entry = |name: &str, kind| Entrypoint {
             name: name.to_owned(),
@@ -1560,7 +1821,7 @@ mod tests {
                 desktop: kind.map(|_| true),
                 title: kind.map(|_| String::from("C \n%")),
                 description: kind.map(|_| String::from("D \n%")),
-                icon: kind.and_then(|_| Icon::from_text("00112233445566778899aabbccddeeff.svg")),
+                icon: kind.map(|_| icon.clone()),
                 wine: kind.and_then(|_| Runner::from_text("/a 'b/proton")),
                 prefix: kind.map(|_| String::from("/c d")),
             },

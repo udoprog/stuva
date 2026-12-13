@@ -52,7 +52,7 @@ pub struct Dirs {
     /// files.
     pub prefixes: PathBuf,
     /// `~/.local/share/stuva/assets`, where the icons that the user has chosen
-    /// are kept.
+    /// or added are kept.
     pub assets: PathBuf,
     /// `~/.local/share/stuva/stuva.db`.
     pub database: PathBuf,

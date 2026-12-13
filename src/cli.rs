@@ -9,6 +9,7 @@ use clap::builder::{NonEmptyStringValueParser, TypedValueParser};
 use clap::{ArgAction, Args, Parser, Subcommand};
 
 use crate::app::{self, AddOptions, App, EditOptions, Options};
+use crate::assets::{Address, Picked};
 use crate::blocking::run_blocking;
 use crate::classify;
 use crate::config::Config;
@@ -17,14 +18,13 @@ use crate::db::Install;
 use crate::dirs::Dirs;
 use crate::entry::{Choices, Kind, Wanted};
 use crate::expose::argument;
-use crate::icon::Image;
 use crate::identify;
 use crate::info;
 use crate::kept::Decision;
 use crate::platform::Platform;
 use crate::recipe::Choice;
 use crate::source::Source;
-use crate::system::System;
+use crate::system::{Env, System};
 use crate::ui::{self, Ui, sanitize};
 use crate::uri::Uri;
 use crate::wine::{Origin, VARIABLE, Wines};
@@ -116,8 +116,7 @@ enum Command {
     /// For an installed package this saves the asset pattern used by `stuva
     /// update`. For a GitHub repository it opens an interactive picker and
     /// installs the chosen asset.
-    #[command(visible_alias = "pick")]
-    Asset {
+    Pick {
         /// An installed package name, or a GitHub repository like
         /// <owner>/<repo>[@<tag>].
         target: String,
@@ -130,6 +129,12 @@ enum Command {
         reset: bool,
         #[command(flatten)]
         dry: DryRunArgs,
+    },
+    /// Add, change and remove assets, which are icons that can be used for what
+    /// is in the menu of applications.
+    Asset {
+        #[command(subcommand)]
+        command: AssetCommand,
     },
     /// Pick which release to use, and configure the tag pattern for future
     /// updates.
@@ -357,7 +362,7 @@ impl Command {
                 "nothing was changed apart from the cache, since this is a dry run",
             ),
             Self::Classify { dry, .. }
-            | Self::Asset { dry, .. }
+            | Self::Pick { dry, .. }
             | Self::Release { dry, .. }
             | Self::Use { dry, .. }
             | Self::Entry {
@@ -377,6 +382,12 @@ impl Command {
             | Self::Verify { dry, .. }
             | Self::Wine {
                 command: WineCommand::Add { dry, .. } | WineCommand::Rm { dry, .. },
+            }
+            | Self::Asset {
+                command:
+                    AssetCommand::Add { dry, .. }
+                    | AssetCommand::Edit { dry, .. }
+                    | AssetCommand::Rm { dry, .. },
             }
             | Self::Cache {
                 command: CacheCommand::Clear { dry },
@@ -590,15 +601,18 @@ struct ChoiceArgs {
     /// What to describe it as in the menu of applications.
     #[arg(long, value_name = "TEXT", value_parser = description)]
     description: Option<String>,
-    /// The icon to have in the menu of applications, which is a PNG, SVG or
-    /// .ico file, or a program for Windows. It is copied, so the file is not
-    /// needed after that.
+    /// The icon to have in the menu of applications, which is a file or the name
+    /// of an asset.
     ///
-    /// Put `#` and the number or name of an icon after a program to use another
-    /// one than its main icon, such as `app.exe#2`. `stuva inspect` lists those
-    /// in a package. The path can also be relative to the directory of the
-    /// install.
-    #[arg(long, value_name = "PATH[#ICON]")]
+    /// A file can be a PNG, SVG or .ico file, or a program for Windows. It is
+    /// copied to the assets of the package, so it is not needed after that. Put
+    /// `#` and the number or name of an icon after a program to use another one
+    /// than its main icon, such as `app.exe#2`. `stuva inspect` lists those in a
+    /// package. The path can also be relative to the directory of the install.
+    ///
+    /// `stuva asset list` shows what assets there are. Use the URI of one if
+    /// there is something else by the same name.
+    #[arg(long, value_name = "PATH[#ICON]|NAME|URI")]
     icon: Option<PathBuf>,
     /// What to run it with if it is for Windows, instead of what is found first.
     ///
@@ -622,8 +636,8 @@ impl ChoiceArgs {
         app: &App,
         system: &System,
         package: &str,
-    ) -> Result<(Choices, Option<Image>)> {
-        let image = match self.icon {
+    ) -> Result<(Choices, Option<Picked>)> {
+        let picked = match self.icon {
             Some(path) => Some(app.choose_icon(&system.env, package, path).await?),
             None => None,
         };
@@ -645,10 +659,10 @@ impl ChoiceArgs {
             desktop: (self.desktop || self.no_desktop).then_some(self.desktop),
             title: self.title,
             description: self.description,
-            icon: image.as_ref().map(|image| image.icon),
+            icon: picked.as_ref().map(|picked| picked.asset.clone()),
         };
 
-        Ok((choices, image))
+        Ok((choices, picked))
     }
 }
 
@@ -691,6 +705,67 @@ enum WineCommand {
         #[command(flatten)]
         dry: DryRunArgs,
     },
+}
+
+#[derive(Subcommand)]
+enum AssetCommand {
+    /// Add an icon that every package can use.
+    ///
+    /// It is copied, so the file is not needed after that. Use it with `stuva
+    /// entry edit --icon <NAME>`. One that is given to that as a file is added as
+    /// well, but belongs to the package.
+    Add {
+        /// A PNG, SVG or .ico file, or a program for Windows. Put `#` and the
+        /// number or name of an icon after a program to use another one than its
+        /// main icon.
+        #[arg(value_name = "PATH[#ICON]")]
+        path: PathBuf,
+        /// What to call it, instead of the name of the file.
+        #[arg(long = "as", value_name = "NAME")]
+        name: Option<String>,
+        #[command(flatten)]
+        dry: DryRunArgs,
+    },
+    /// Change what an asset is called or what is in it. Everything that uses it
+    /// follows along.
+    Edit {
+        /// Its name, or its URI if there are several by that name.
+        asset: String,
+        /// What to call it from now on.
+        #[arg(long = "as", value_name = "NAME")]
+        name: Option<String>,
+        /// What to replace it with, like for `stuva asset add`.
+        #[arg(long, value_name = "PATH[#ICON]")]
+        path: Option<PathBuf>,
+        #[command(flatten)]
+        dry: DryRunArgs,
+    },
+    /// Show everything about an asset, and how to change it.
+    Info {
+        /// Its name, or its URI if there are several by that name.
+        asset: String,
+    },
+    /// List assets with what they are used for.
+    #[command(visible_alias = "list")]
+    Ls {
+        /// Only list those which belong to this package.
+        package: Option<String>,
+    },
+    /// Remove an asset.
+    #[command(visible_alias = "remove")]
+    Rm {
+        /// Its name, or its URI if there are several by that name.
+        asset: String,
+        /// Remove it even if it is used, which then gets the icon that it would
+        /// have without it.
+        #[arg(short, long)]
+        force: bool,
+        #[command(flatten)]
+        dry: DryRunArgs,
+    },
+    /// What picked a file from a release before.
+    #[command(external_subcommand)]
+    Other(Vec<String>),
 }
 
 #[derive(Subcommand)]
@@ -793,6 +868,8 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
     }
 
     match &opts.command {
+        // Only the database knows where these are.
+        Command::Path { uri } if Address::parse(uri).is_some() => {}
         Command::Path { uri } => {
             let mut path = resolve(&dirs, uri)?.into_os_string();
             path.push("\n");
@@ -822,7 +899,8 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
 
     let result = async {
         let app = App::new(config, dirs, ui.clone(), system, dry.is_some()).await?;
-        run_command(opts.command, Arc::new(app), system, ui).await
+        // It is as large as the largest command, which is too much for the stack.
+        Box::pin(run_command(opts.command, Arc::new(app), system, ui)).await
     }
     .await;
 
@@ -898,7 +976,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
             ui.print(&text);
             Ok(true)
         }
-        Command::Asset {
+        Command::Pick {
             target,
             pattern,
             reset,
@@ -1050,16 +1128,16 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 force,
                 dry: _,
             } => {
-                let (choices, image) = choices.choices(&app, system, &package).await?;
+                let _lock = app.lock().await?;
+                let (choices, icon) = choices.choices(&app, system, &package).await?;
 
                 let options = AddOptions {
                     name,
                     choices,
-                    image,
+                    icon,
                     force,
                 };
 
-                let _lock = app.lock().await?;
                 app.add_entrypoint(env, &package, path.as_deref(), options)
                     .await?;
                 check_path(&app, system);
@@ -1077,7 +1155,8 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 force,
                 dry: _,
             } => {
-                let (choices, image) = choices.choices(&app, system, &package).await?;
+                let _lock = app.lock().await?;
+                let (choices, icon) = choices.choices(&app, system, &package).await?;
 
                 let options = EditOptions {
                     reset,
@@ -1086,7 +1165,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                     choices,
                     no_wine,
                     no_prefix,
-                    image,
+                    icon,
                     force,
                 };
 
@@ -1096,7 +1175,6 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                     );
                 }
 
-                let _lock = app.lock().await?;
                 app.edit_entrypoint(env, &package, &name, options).await?;
                 Ok(true)
             }
@@ -1396,8 +1474,70 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
             app.logout(env).await?;
             Ok(true)
         }
+        Command::Asset { command } => Box::pin(run_asset(command, &app, env, ui)).await,
+        Command::Path { uri } if Address::parse(&uri).is_some() => {
+            let asset = app.asset(&uri).await?;
+            let mut path = app.dirs.asset(&asset).into_os_string();
+            path.push("\n");
+            ui.close();
+            ui.print_bytes(path.as_bytes());
+            Ok(true)
+        }
         // Dealt with above, since they need none of the rest.
         Command::Path { .. } | Command::Paths | Command::SelfUpdate { .. } => Ok(true),
+    }
+}
+
+/// Run one of the commands for what the user has added.
+async fn run_asset(command: AssetCommand, app: &App, env: &Env, ui: &Ui) -> Result<bool> {
+    match command {
+        AssetCommand::Add { path, name, .. } => {
+            let _lock = app.lock().await?;
+            app.add_asset(env, &path, name).await?;
+            Ok(true)
+        }
+        AssetCommand::Edit {
+            asset, name, path, ..
+        } => {
+            let _lock = app.lock().await?;
+            app.edit_asset(env, &asset, name, path.as_deref()).await?;
+            Ok(true)
+        }
+        AssetCommand::Info { asset } => {
+            let text = info::describe_asset(app, &asset).await?;
+            ui.close();
+            ui.print(&text);
+            Ok(true)
+        }
+        AssetCommand::Ls { package } => {
+            let assets = app.assets(package.as_deref()).await?;
+            ui.close();
+
+            let rows = assets.iter().map(|described| {
+                [
+                    described.asset.to_string(),
+                    info::asset_type(described),
+                    info::asset_users(described).unwrap_or_else(|| String::from("not used")),
+                ]
+            });
+
+            ui.print(&table(rows.collect()));
+
+            if assets.is_empty() {
+                tracing::info!("there are no assets, use `stuva asset add <path>` to add one");
+            }
+
+            Ok(true)
+        }
+        AssetCommand::Rm { asset, force, .. } => {
+            let _lock = app.lock().await?;
+            app.remove_asset(&asset, force).await?;
+            Ok(true)
+        }
+        AssetCommand::Other(args) => bail!(
+            "there is no `stuva asset {}`, see `stuva asset --help` for what there is; picking a file from a release is done with `stuva pick` instead",
+            args.first().map_or("", String::as_str)
+        ),
     }
 }
 

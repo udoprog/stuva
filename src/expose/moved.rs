@@ -97,7 +97,7 @@ impl Exposed {
 
         // Which icon there is can be another one by now.
         for new in ready.iter().filter(|_| entries) {
-            if new.link.dest.starts_with("stuva/icons")
+            if (new.link.dest.starts_with("stuva/icons") || new.link.is_themed())
                 && !after
                     .iter()
                     .any(|placed| Path::new(&placed.path) == new.path)

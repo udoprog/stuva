@@ -2,6 +2,7 @@
 //! packages, and the one for what has none.
 
 pub mod find;
+mod resize;
 
 use std::fmt;
 use std::io::{Cursor, Read};
@@ -77,10 +78,82 @@ impl Icon {
         self.format.extension()
     }
 
+    /// Whether it can be shown in any size.
+    pub fn is_scalable(&self) -> bool {
+        self.format == Format::Svg
+    }
+
     /// Whether this is what is in a file.
     pub fn is(&self, data: &[u8]) -> bool {
         checksum(data) == self.checksum
     }
+
+    /// What to put in an icon theme for the `data` which this is, by the
+    /// directory for each size. All of them have `comment` in them.
+    pub fn in_theme(&self, data: &[u8], comment: &str) -> Option<Vec<(String, Vec<u8>)>> {
+        match self.format {
+            Format::Png => resize::every_size(&resize::decode(data)?)
+                .iter()
+                .map(|image| {
+                    let dir = format!("{0}x{0}", image.width());
+                    Some((dir, png(image, Some(comment))?))
+                })
+                .collect(),
+            Format::Svg => {
+                let text = with_instruction(str::from_utf8(data).ok()?, comment)?;
+                Some(vec![(String::from("scalable"), text.into_bytes())])
+            }
+        }
+    }
+}
+
+/// How far into an SVG `comment` can be, for it to be found by reading the start
+/// of it.
+const WITHIN: usize = 2048;
+
+/// Put `comment` in an SVG, where nothing that shows it cares. What something is
+/// can be determined from how it starts, so it goes inside of it if that is not
+/// too far in.
+fn with_instruction(text: &str, comment: &str) -> Option<String> {
+    let options = ParsingOptions {
+        allow_dtd: true,
+        ..ParsingOptions::default()
+    };
+
+    let document = Document::parse_with_options(text, options).ok()?;
+    let start = document.root_element().range().start;
+
+    let inside = end_of_tag(text.get(start..)?).map(|end| start + end);
+
+    let at = inside.filter(|at| *at <= WITHIN).unwrap_or_else(|| {
+        // Nothing can be before the declaration if there is one.
+        let rest = text.trim_start_matches('\u{feff}').trim_start();
+        let declared = rest.starts_with("<?xml").then(|| rest.find("?>")).flatten();
+        text.len() - rest.len() + declared.map_or(0, |end| end + 2)
+    });
+
+    let (before, after) = text.split_at_checked(at)?;
+    Some(format!("{before}<?stuva {comment}?>{after}"))
+}
+
+/// Where what is in an element starts, if there can be anything in it.
+fn end_of_tag(text: &str) -> Option<usize> {
+    let mut quote = None;
+    let mut last = None;
+
+    for (at, c) in text.char_indices() {
+        match quote {
+            Some(end) if c == end => quote = None,
+            Some(_) => {}
+            None if matches!(c, '"' | '\'') => quote = Some(c),
+            None if c == '>' => return (last != Some('/')).then_some(at + 1),
+            None => {}
+        }
+
+        last = Some(c);
+    }
+
+    None
 }
 
 impl fmt::Display for Icon {
@@ -117,8 +190,9 @@ impl Image {
 
     /// Read an icon that the user has chosen from the first of `places` that
     /// there is something at. This can also be a program for Windows, perhaps
-    /// followed by `#` and what one of the icons in it goes by.
-    pub fn choose(fs: &dyn Filesystem, places: &[PathBuf]) -> Result<Self> {
+    /// followed by `#` and what one of the icons in it goes by. This also returns
+    /// what it could be called.
+    pub fn choose(fs: &dyn Filesystem, places: &[PathBuf]) -> Result<(Self, String)> {
         let first = places.first().context("there is nowhere to look")?;
         let found = places.iter().find_map(|place| locate(fs, place));
         // Whatever is wrong with it is found out by reading it.
@@ -148,7 +222,17 @@ impl Image {
             None => Self::parse(data),
         };
 
-        image.with_context(|| format!("{} can't be used as an icon", path.display()))
+        let image =
+            image.with_context(|| format!("{} can't be used as an icon", path.display()))?;
+
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+
+        let called = match name {
+            Some(name) => format!("{stem}-{name}"),
+            None => stem.into_owned(),
+        };
+
+        Ok((image, called))
     }
 
     /// One of the icons in a program for Windows.
@@ -180,6 +264,18 @@ impl Image {
         };
 
         bail!("{what}, the ones that it has are {shown}{more}")
+    }
+
+    /// How wide and high it is, if that is anything in particular.
+    pub fn size(&self) -> Option<(u32, u32)> {
+        if self.icon.is_scalable() {
+            return None;
+        }
+
+        let reader = png::Decoder::new(Cursor::new(&self.data))
+            .read_info()
+            .ok()?;
+        Some(reader.info().size())
     }
 
     pub fn parse(data: Vec<u8>) -> Result<Self> {
@@ -215,15 +311,16 @@ impl Image {
     }
 }
 
+/// Whether there is a file at a path, or a link to one.
+pub fn is_file(fs: &dyn Filesystem, path: &Path) -> bool {
+    let metadata = fs.canonicalize(path).and_then(|path| fs.metadata(&path));
+    metadata.is_ok_and(|metadata| metadata.kind == Kind::File)
+}
+
 /// Tell the path of a file apart from which icon in it is meant. Both can have a
 /// `#` in them, so this goes by what is there. `None` if there is no such file.
 fn locate<'a>(fs: &dyn Filesystem, place: &'a Path) -> Option<(&'a Path, Option<&'a str>)> {
-    let is_file = |path: &Path| {
-        let metadata = fs.canonicalize(path).and_then(|path| fs.metadata(&path));
-        metadata.is_ok_and(|metadata| metadata.kind == Kind::File)
-    };
-
-    if is_file(place) {
+    if is_file(fs, place) {
         return Some((place, None));
     }
 
@@ -232,7 +329,7 @@ fn locate<'a>(fs: &dyn Filesystem, place: &'a Path) -> Option<(&'a Path, Option<
     text.match_indices('#').find_map(|(at, separator)| {
         let path = Path::new(text.get(..at)?);
         let name = text.get(at + separator.len()..)?;
-        is_file(path).then_some((path, Some(name)))
+        is_file(fs, path).then_some((path, Some(name)))
     })
 }
 
@@ -503,6 +600,55 @@ mod tests {
 
         let laughs = format!("<!DOCTYPE svg [{entities}]>{root}&a19;</svg>");
         assert!(check_svg(&laughs).is_err());
+    }
+
+    #[test]
+    fn themed() {
+        let comment = "\n# stuva-package: a--b\n";
+        let root = r#"<svg xmlns="http://www.w3.org/2000/svg""#;
+        let long = format!("<!-- {} -->", "a".repeat(5000));
+
+        for (text, is_inside) in [
+            (format!("{root}><g/></svg>"), true),
+            (format!("{root} id=\"a>b\" class='/'>\n</svg>"), true),
+            (format!("<?xml version=\"1.0\"?>\n{root}></svg>"), true),
+            (format!("{root}/>"), false),
+            (format!("\u{feff}<?xml version=\"1.0\"?>{root} />"), false),
+            (format!("{long}{root}></svg>"), false),
+            (format!("<?xml version=\"1.0\"?>{long}{root}></svg>"), false),
+        ] {
+            let image = Image::parse(text.clone().into_bytes()).unwrap();
+            let [(dir, data)] = image
+                .icon
+                .in_theme(&image.data, comment)
+                .unwrap()
+                .try_into()
+                .unwrap();
+            assert_eq!(dir, "scalable");
+
+            // It still is one, and all of what it was is there.
+            let out = String::from_utf8(data.clone()).unwrap();
+            assert_eq!(Image::parse(data).unwrap().icon.format, Format::Svg);
+            let added = format!("<?stuva {comment}?>");
+            assert_eq!(out.replacen(&added, "", 1), text);
+
+            let at = out.find(&added).unwrap();
+            assert!(at + added.len() <= 4096, "{at}");
+            assert_eq!(out.find("<svg").unwrap() < at, is_inside, "{text}");
+        }
+
+        let image = Image::parse(png(&image(40, 1), None).unwrap()).unwrap();
+        let sizes = image.icon.in_theme(&image.data, comment).unwrap();
+        let dirs = sizes.iter().map(|(dir, _)| dir.as_str());
+        assert_eq!(
+            dirs.collect::<Vec<_>>(),
+            ["16x16", "24x24", "32x32", "48x48"]
+        );
+
+        for (_, data) in sizes {
+            let head = String::from_utf8_lossy(&data[..data.len().min(200)]).into_owned();
+            assert!(head.lines().any(|line| line == comment.trim()), "{head}");
+        }
     }
 
     #[test]

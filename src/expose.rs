@@ -28,7 +28,7 @@ use crate::format::{HEAD, is_graphical};
 use crate::fs::{Filesystem, Kind, optional};
 use crate::icon::find::{self, Candidate, Type, Wanted};
 use crate::icon::{self, Image};
-use crate::strategy::{Area, Link, LinkKind};
+use crate::strategy::{Area, Link, LinkKind, themed_name};
 use crate::tree::confine;
 use crate::unpack::checksum;
 use crate::wine::{RUNNERS, Runner};
@@ -126,9 +126,9 @@ struct Icons<'a> {
     name: &'a str,
     from: &'a Unpacked<'a>,
     names: &'a Names,
-    /// Where those that the user has chosen are, by what they are for. `None`
-    /// if there is something wrong with one.
-    chosen: HashMap<&'a str, Option<PathBuf>>,
+    /// Every size of those that the user has chosen, by what they are for.
+    /// `None` if there is something wrong with one.
+    chosen: HashMap<&'a str, Option<Vec<Ready>>>,
     links: &'a Links<'a>,
     /// What has been read so far, by what it is bundled with.
     bundled: HashMap<&'a RelativePath, Bundled>,
@@ -158,26 +158,44 @@ impl<'a> Icons<'a> {
         Ok(bundled)
     }
 
-    /// The icon that the user has chosen for a program. If that is gone there is
-    /// no other copy of it, so it is as if there was none.
-    fn chosen(&mut self, program: &'a Link) -> Option<PathBuf> {
+    /// Every size of the icon that the user has chosen for a program, which go by
+    /// [`themed_name`]. If that is gone there is no other copy of it, so it is as
+    /// if there was none.
+    fn chosen(&mut self, program: &'a Link) -> Option<Vec<Ready>> {
         let command = program.dest.as_str();
-        let (fs, dirs, name) = (self.fs, self.dirs, self.name);
-        let icon = self.names.icon(command)?;
+        let asset = self.names.icon(command)?;
 
-        self.chosen
-            .entry(command)
-            .or_insert_with(|| {
-                if assets::intact(fs, dirs, name, icon) {
-                    return Some(dirs.icon(name, icon));
-                }
+        if let Some(found) = self.chosen.get(command) {
+            return found.clone();
+        }
 
-                tracing::warn!(
-                    "the icon that was chosen for {command} is gone or has changed, so another one is used; choose it again with `stuva entry edit {name} {command} --icon <path>`"
-                );
-                None
-            })
-            .clone()
+        let sizes = assets::read(self.fs, self.dirs, asset)
+            .and_then(|data| asset.file.in_theme(&data, &self.comment()));
+
+        if sizes.is_none() {
+            tracing::warn!(
+                "{asset} is gone or has changed, so another icon is used for {command}; put it back with `stuva asset edit {asset} --path <PATH>`"
+            );
+        }
+
+        let found = sizes.map(|sizes| {
+            let sizes = sizes.into_iter().map(|(size, data)| {
+                let link = Link::themed(program, &size, asset.file.extension());
+                let path = link.dest.to_path(&self.dirs.data);
+
+                let content = Content::File {
+                    data,
+                    executable: false,
+                };
+
+                Ready::new(link, path, content)
+            });
+
+            sizes.collect::<Vec<_>>()
+        });
+
+        self.chosen.insert(command, found.clone());
+        found
     }
 
     /// An icon for a program which the user has not chosen one for, which is
@@ -411,7 +429,11 @@ pub fn prepare(
                     _ => None,
                 };
 
-                let icon = chosen
+                let themed = run
+                    .filter(|_| chosen.is_some())
+                    .map(|run| PathBuf::from(themed_name(run.dest.as_str())));
+
+                let icon = themed
                     .as_deref()
                     .or(generated.as_ref().map(|icon| icon.path.as_path()));
 
@@ -433,6 +455,7 @@ pub fn prepare(
                 };
 
                 used.extend(generated);
+                used.extend(chosen.into_iter().flatten());
 
                 Content::File {
                     data: text.into_bytes(),
@@ -449,7 +472,10 @@ pub fn prepare(
                 let title = names.title(command).or(bundled.as_deref());
 
                 let icon = match icons.chosen(run) {
-                    Some(path) => path,
+                    Some(sizes) => {
+                        used.extend(sizes);
+                        PathBuf::from(themed_name(command))
+                    }
                     None => {
                         let icon = icons.generate(run)?;
                         let path = icon.path.clone();
@@ -538,7 +564,11 @@ pub fn occupant(fs: &dyn Filesystem, dirs: &Dirs, name: &str, path: &Path) -> Re
 
 /// Put something in place, replacing whatever is there in one go.
 pub fn place(fs: &dyn Filesystem, ready: &Ready) -> Result<()> {
-    replace(fs, &ready.path, |temporary| match &ready.content {
+    // Menus only look for what is new in a theme if the directory of that has
+    // changed, rather than the one for a size of icons which is in it.
+    let theme = theme_of(&ready.path).filter(|_| ready.link.is_themed());
+
+    replace(fs, &ready.path, theme, |temporary| match &ready.content {
         Content::Symlink(target) => fs.symlink(target, temporary),
         Content::File { data, executable } => fs.write_new(temporary, data, *executable),
     })
@@ -546,12 +576,38 @@ pub fn place(fs: &dyn Filesystem, ready: &Ready) -> Result<()> {
 
 /// Write a file, replacing whatever is there in one go.
 pub fn write(fs: &dyn Filesystem, path: &Path, data: &[u8]) -> Result<()> {
-    replace(fs, path, |temporary| fs.write_new(temporary, data, false))
+    replace(fs, path, None, |temporary| {
+        fs.write_new(temporary, data, false)
+    })
 }
 
+/// The directory of the theme that an icon is in, as
+/// `<theme>/<size>/apps/<icon>`.
+fn theme_of(path: &Path) -> Option<&Path> {
+    path.ancestors().nth(3)
+}
+
+/// The path that an icon in the theme has in every size, if it is one that comes
+/// in several.
+pub fn any_size(kind: LinkKind, path: &Path) -> Option<PathBuf> {
+    let mut names = path.iter().rev().map(|name| name.to_str());
+    let (name, apps, size) = (names.next()??, names.next()??, names.next()??);
+
+    let is_sized = kind == LinkKind::Icon
+        && name.starts_with(&themed_name(""))
+        && apps == "apps"
+        && size.split_once('x').is_some_and(|(a, b)| a == b);
+
+    let theme = theme_of(path).filter(|_| is_sized)?;
+    Some(theme.join("*").join(apps).join(name))
+}
+
+/// Create something by another name in `dir`, which is the directory that it is
+/// in by default, and then give it its own.
 fn replace(
     fs: &dyn Filesystem,
     path: &Path,
+    dir: Option<&Path>,
     create: impl FnOnce(&Path) -> io::Result<()>,
 ) -> Result<()> {
     let context = || format!("creating {}", path.display());
@@ -563,7 +619,9 @@ fn replace(
     fs.create_dir_all(parent)
         .with_context(|| format!("creating {}", parent.display()))?;
 
-    let temporary = parent.join(format!(".stuva-{}", std::process::id()));
+    let temporary = dir
+        .unwrap_or(parent)
+        .join(format!(".stuva-{}", std::process::id()));
 
     optional(fs.remove_file(&temporary)).with_context(context)?;
 
@@ -892,6 +950,7 @@ fn packaged(
 struct Shown<'a> {
     title: Option<&'a str>,
     description: Option<&'a str>,
+    /// The path of it, or what it goes by in the theme.
     icon: Option<&'a Path>,
 }
 

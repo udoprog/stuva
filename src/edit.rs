@@ -10,6 +10,7 @@ mod tests;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use crate::assets::Asset;
 use crate::classify::chosen::Classification;
 use crate::db::Policy;
 use crate::dirs::Dirs;
@@ -351,7 +352,7 @@ fn entry(
         to.description.as_deref(),
     );
 
-    let icons = [from, to].map(|choices| choices.icon.map(|icon| icon.to_string()));
+    let icons = [from, to].map(|choices| choices.icon.as_ref().map(Asset::to_string));
     let [old_icon, new_icon] = icons.each_ref().map(Option::as_deref);
     out.choice(of("icon"), old_icon, new_icon);
 

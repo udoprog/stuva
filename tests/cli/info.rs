@@ -217,6 +217,7 @@ async fn what_is_hinted_at_works() {
 
             let filled = command
                 .replace("<PATH>", path)
+                .replace("<PATH|NAME>", path)
                 .replace("<PLATFORM>", "windows")
                 .replace("<hardlink|copy|symlink>", "copy")
                 .replace("<link|script|wine>", "script")
@@ -414,7 +415,7 @@ async fn entries() {
     menu      stuva entry edit vodka vodka-launcher --no-desktop
     title     stuva entry edit vodka vodka-launcher --title <TEXT>
     about     stuva entry edit vodka vodka-launcher --description <TEXT>
-    icon      stuva entry edit vodka vodka-launcher --icon <PATH>
+    icon      stuva entry edit vodka vodka-launcher --icon <PATH|NAME>
     wine      stuva entry edit vodka vodka-launcher --wine <wine|proton|NAME|PATH>
     prefix    stuva entry edit vodka vodka-launcher --prefix <DIR>
     remove    stuva entry remove vodka vodka-launcher

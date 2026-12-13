@@ -12,10 +12,10 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::{Map, Value as Json};
 
+use super::id::{AssetId, Id};
 use crate::classify::chosen::Classified;
 use crate::current::{How, Seen};
 use crate::entry::Kind;
-use crate::icon::Icon;
 use crate::identify;
 use crate::platform::Platform;
 use crate::recipe::Choice;
@@ -88,9 +88,9 @@ pub const KIND: ConfigKey<Kind> = key("kind");
 pub const TITLE: ConfigKey<String> = key("title");
 /// What an entrypoint is described as in the menu.
 pub const DESCRIPTION: ConfigKey<String> = key("description");
-/// The icon of an entrypoint in the menu, as the name of a file among the
-/// assets of the package.
-pub const ICON: ConfigKey<Icon> = key("icon");
+/// The icon of an entrypoint in the menu, which is an asset of the package or one
+/// that is global.
+pub const ICON: ConfigKey<AssetId> = key("icon");
 /// What to run an entrypoint for Windows with, instead of what is found.
 pub const WINE: ConfigKey<Runner> = key("wine");
 /// The directory to use as the Wine prefix of an entrypoint, instead of one that
@@ -126,6 +126,16 @@ impl Value for i64 {
 
     fn decode(json: &Json) -> Option<Self> {
         json.as_i64()
+    }
+}
+
+impl Value for AssetId {
+    fn encode(&self) -> Json {
+        Json::from(self.bits())
+    }
+
+    fn decode(json: &Json) -> Option<Self> {
+        json.as_i64().map(Self::from_bits)
     }
 }
 
@@ -184,7 +194,6 @@ text! {
     Platform { Self::to_string, identify::parse_platform }
     Choice { |choice| choice.as_str().to_owned(), |text| Some(Self::from(text)) }
     Kind { |kind| kind.as_str().to_owned(), Self::from_text }
-    Icon { Self::to_string, Self::from_text }
     // A path in here can also be a URI, unlike anywhere else.
     Runner { |runner| runner.as_str().to_owned(), |text| {
         Self::from_text(text).or_else(|| Uri::is_uri(text).then(|| Self::Path(text.to_owned())))

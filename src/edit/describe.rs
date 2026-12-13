@@ -7,7 +7,7 @@ use std::time::Duration;
 use similar::{ChangeTag, TextDiff};
 
 use super::{Edits, FileEdit, Removed, Setting};
-use crate::expose::Content;
+use crate::expose::{Content, any_size};
 use crate::strategy::LinkKind;
 use crate::ui::{Line, Tone, bytes};
 
@@ -40,13 +40,12 @@ impl Edits {
             );
         }
 
-        let changed = self
-            .files
-            .iter()
-            .filter(|file| file.before.is_some() && file.after.is_some());
+        // These only differ in what size they are.
+        let is_sized = |file: &&FileEdit| any_size(file.kind, &file.path).is_some();
+        let files = || self.files.iter().filter(move |file| !is_sized(file));
 
-        let only =
-            |tone, is: fn(&FileEdit) -> bool| (tone, self.files.iter().filter(move |f| is(f)));
+        let changed = files().filter(|file| file.before.is_some() && file.after.is_some());
+        let only = |tone, is: fn(&FileEdit) -> bool| (tone, files().filter(move |f| is(f)));
 
         for file in changed {
             change(&mut out, file);
@@ -59,6 +58,8 @@ impl Edits {
             let files = files.map(|file| (file.path.as_path(), noun(file.kind)));
             list(&mut out, tone, files);
         }
+
+        sizes(&mut out, &self.files);
 
         let removed = self.removed.iter().map(|removed| match removed {
             Removed::File(path) => (path.as_path(), "file"),
@@ -86,6 +87,38 @@ fn noun(kind: LinkKind) -> &'static str {
         LinkKind::Wrapper | LinkKind::WineWrapper | LinkKind::Wine => "script",
         LinkKind::Desktop | LinkKind::Launcher => "desktop entry",
         LinkKind::Icon => "icon",
+    }
+}
+
+/// List icons with how many sizes there are of each.
+fn sizes(out: &mut Vec<Line>, files: &[FileEdit]) {
+    let mut counts = BTreeMap::<_, [usize; 3]>::new();
+
+    for file in files {
+        if let Some(path) = any_size(file.kind, &file.path) {
+            let [changed, created, removed] = counts.entry(path).or_default();
+
+            *match (&file.before, &file.after) {
+                (Some(_), Some(_)) => changed,
+                (None, _) => created,
+                (_, None) => removed,
+            } += 1;
+        }
+    }
+
+    for (path, counts) in counts {
+        for (tone, count) in [Tone::Changed, Tone::Created, Tone::Removed]
+            .into_iter()
+            .zip(counts)
+            .filter(|(_, count)| *count > 0)
+        {
+            let s = if count == 1 { "" } else { "s" };
+            put(
+                out,
+                tone,
+                format!("icon {} in {count} size{s}", path.display()),
+            );
+        }
     }
 }
 

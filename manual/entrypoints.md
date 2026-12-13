@@ -151,7 +151,7 @@ vodka-launcher
     menu      stuva entry edit vodka vodka-launcher --no-desktop
     title     stuva entry edit vodka vodka-launcher --title <TEXT>
     about     stuva entry edit vodka vodka-launcher --description <TEXT>
-    icon      stuva entry edit vodka vodka-launcher --icon <PATH>
+    icon      stuva entry edit vodka vodka-launcher --icon <PATH|NAME>
     wine      stuva entry edit vodka vodka-launcher --wine <wine|proton|NAME|PATH>
     prefix    stuva entry edit vodka vodka-launcher --prefix <DIR>
     remove    stuva entry remove vodka vodka-launcher
@@ -261,17 +261,20 @@ What the file is gets determined from what is in it, and not from what it is
 called. It can be at most 2 MiB, and a PNG at most 1024 pixels wide and high. The
 largest image in an `.ico` file is used, and turned into a PNG.
 
-stuva keeps a copy, so you can move or remove the file after that. The copy is
-in a directory named after the package in `~/.local/share/stuva/assets`, by a
-name that follows from what is in it. It belongs to the package like the rest of
-what you choose: it is used for every version, and is gone once you choose
-another icon, remove or reset the entrypoint, or remove the last install of the
-package. Until then it stays there, even while the program is not in the menu.
+Menus show icons in all kinds of sizes, so a PNG is resized to each of the common
+ones from 16 to 512 pixels, up to the first that nothing is lost in. One that is
+not square is put in the middle of one that is. If at least half of its outermost
+pixels have the same color then that is what goes around it, and otherwise it is
+transparent. An SVG is used as it is. They are in `~/.local/share/icons/hicolor`,
+which is where every desktop looks for them, as `stuva-<name>`.
 
-There is no other copy, so `stuva verify` tells you if something has happened to
-it. What is in the menu then gets the icon that it would have without it the next
-time that the package is changed or updated. To get yours back, choose it again
-with `--icon`.
+stuva keeps a copy of the file, so you can move or remove it after that. It is
+added to the [assets](#assets) of the package, so it is used for every version and
+is there until you remove it or the last install of the package.
+
+`stuva verify` tells you if something has happened to that copy. What is in the
+menu then gets the icon that it would have without it the next time that the
+package is changed or updated. To get yours back, choose it again with `--icon`.
 
 The icon in the menu is the first one there is of these:
 
@@ -324,6 +327,45 @@ is no such icon, you are told which ones there are.
 
 A path is relative to the current directory. If there is nothing there, it is
 relative to the directory of the install, which is how `stuva inspect` shows it.
+
+### Assets
+
+An icon that you want to use for several packages can be added on its own, and then
+be used by its name:
+
+```text
+> stuva asset add ~/Pictures/logo.png
+✓ Added stuva://asset/icon/logo
+· use it with `stuva entry edit <package> <name> --icon logo`
+
+> stuva -q entry edit nvim nvim --icon logo
+✓ Changed nvim in nvim 0.13.0, which links to bin/nvim and is in the menu
+```
+
+It is named after the file, unless you use `--as` to call it something else. The
+file can be anything that `--icon` takes.
+
+Every asset has a URI. Those that you add can be used by every package, and are
+like `stuva://asset/icon/logo`. Those that come from giving a file to `--icon`
+belong to the package, like `stuva://asset/nvim/icon/logo`. Only that package can
+use them, and they are removed along with it.
+
+The name is enough for as long as it can only mean one thing. If the package has
+an asset by that name as well, or there is a file called that in the current
+directory, you are told what there is to choose from. Use the URI then, or put
+`./` before the name of the file.
+
+| Command | What it does |
+|-|-|
+| `stuva asset list [PACKAGE]` | Lists assets with what they are used for |
+| `stuva asset info <ASSET>` | Shows everything about one |
+| `stuva asset edit <ASSET> --as <NAME>` | Calls it something else |
+| `stuva asset edit <ASSET> --path <PATH>` | Replaces what is in it |
+| `stuva asset rm <ASSET>` | Removes it |
+
+Everything that uses an asset follows along when you change it. One that is used is
+only removed with `--force`, and what used it gets the icon that it would have
+without it.
 
 ### Going back
 

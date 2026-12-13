@@ -15,12 +15,12 @@ use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 use relative_path::{RelativePath, RelativePathBuf};
 
+use crate::assets::Asset;
 use crate::classify::chosen::{Applied, Classified, Resolved};
 use crate::db::Policy;
 use crate::expose::{desktop_commands, program_name};
 use crate::format::{Format, head_size, is_graphical};
 use crate::fs::{self, Filesystem, optional};
-use crate::icon::Icon;
 use crate::icon::find::Pictures;
 use crate::platform::{Host, Os, Platform};
 use crate::strategy::{Area, Link, LinkKind, Plan};
@@ -89,7 +89,7 @@ pub struct Choices {
     /// What it is described as there.
     pub description: Option<String>,
     /// Its icon there.
-    pub icon: Option<Icon>,
+    pub icon: Option<Asset>,
     /// What to run it with, if it is for Windows.
     pub wine: Option<Runner>,
     /// The directory to use as its Wine prefix, which belongs to the user.
@@ -103,7 +103,7 @@ impl Choices {
         self.desktop = other.desktop.or(self.desktop);
         self.title = other.title.or(self.title.take());
         self.description = other.description.or(self.description.take());
-        self.icon = other.icon.or(self.icon);
+        self.icon = other.icon.or(self.icon.take());
         self.wine = other.wine.or(self.wine.take());
         self.prefix = other.prefix.or(self.prefix.take());
     }
@@ -279,7 +279,7 @@ pub struct Names {
     /// Descriptions in the menu, by what is exposed.
     descriptions: BTreeMap<String, String>,
     /// Icons in the menu, by what is exposed.
-    icons: BTreeMap<String, Icon>,
+    icons: BTreeMap<String, Asset>,
     /// What to run those for Windows with, by what is exposed.
     wines: BTreeMap<String, Runner>,
     /// The Wine prefixes of the user, by what is exposed.
@@ -309,7 +309,7 @@ impl Names {
     }
 
     /// The icon that the user has chosen for what is exposed as `name`.
-    pub fn icon(&self, name: &str) -> Option<&Icon> {
+    pub fn icon(&self, name: &str) -> Option<&Asset> {
         self.icons.get(name)
     }
 
@@ -509,7 +509,7 @@ impl Entrypoints {
     }
 
     /// The icons that the user has chosen.
-    pub fn icons(&self) -> impl Iterator<Item = &Icon> {
+    pub fn icons(&self) -> impl Iterator<Item = &Asset> {
         self.choices().filter_map(|(_, c)| c.icon.as_ref())
     }
 
@@ -628,7 +628,7 @@ impl Entrypoints {
             }
 
             if let Some(icon) = icon {
-                names.icons.insert(name.to_owned(), *icon);
+                names.icons.insert(name.to_owned(), icon.clone());
             }
 
             if let Some(wine) = wine {

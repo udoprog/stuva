@@ -94,7 +94,7 @@ async fn unknown_extension_detected_by_magic_bytes() {
 }
 
 #[tokio::test]
-async fn asset_command_sets_and_resets_pattern() {
+async fn pick_command_sets_and_resets_pattern() {
     let env = Env::new().await;
     let repo = "owner/tool";
     let target = target();
@@ -112,11 +112,11 @@ async fn asset_command_sets_and_resets_pattern() {
 
     env.ok(&["install", repo]).await;
 
-    // Non-interactive `stuva asset <pkg>` without a pattern tells how to pass one.
-    env.fails(&["asset", "tool"], "requires a terminal").await;
+    // Non-interactive `stuva pick <pkg>` without a pattern tells how to pass one.
+    env.fails(&["pick", "tool"], "requires a terminal").await;
 
     // Set a glob pattern directly and verify it appears in `info`.
-    env.ok(&["asset", "tool", "tool-*-portable.tar"]).await;
+    env.ok(&["pick", "tool", "tool-*-portable.tar"]).await;
     let info = env.ok(&["info", "tool"]).await.stdout;
     assert!(info.contains("tool-*-portable.tar, as chosen"), "{info}");
 
@@ -137,7 +137,12 @@ async fn asset_command_sets_and_resets_pattern() {
     assert!(info.contains("tool-2.0.0-portable.tar"), "{info}");
 
     // Reset clears the remembered pattern.
-    env.ok(&["asset", "tool", "--reset"]).await;
+    env.ok(&["pick", "tool", "--reset"]).await;
+
+    // What it was called before.
+    for args in [&["asset", "tool"][..], &["asset", "tool", "--reset"]] {
+        env.fails(args, "is done with `stuva pick` instead").await;
+    }
     let info = env.ok(&["info", "tool"]).await.stdout;
     assert!(!info.contains("tool-*-portable.tar"), "{info}");
 

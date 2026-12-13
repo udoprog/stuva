@@ -1,0 +1,334 @@
+//! Keeping track of what the user has added or chosen that is in no archive.
+
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context as _, Result, bail};
+
+use super::App;
+use super::icon::in_current_dir;
+use crate::assets::{self, Address, Asset, Kind, clean_name};
+use crate::blocking::run_blocking;
+use crate::db::{Changes, Db};
+use crate::edit::Edits;
+use crate::expose::argument;
+use crate::icon::Image;
+use crate::identify;
+use crate::system::Env;
+
+/// An asset, and everything that there is to know about it.
+pub struct Described {
+    pub asset: Asset,
+    pub path: PathBuf,
+    /// What is in it. `None` if that is gone or has been changed.
+    pub image: Option<Image>,
+    /// The package and name of everything that it is used for.
+    pub users: Vec<(String, String)>,
+}
+
+impl App {
+    /// Find the asset that the user means by its URI, or by its name if there
+    /// are no others with that.
+    pub async fn asset(&self, text: &str) -> Result<Asset> {
+        let mut assets = self.db.assets().await?;
+
+        if Address::is_uri(text) {
+            let address = Address::parse(text)
+                .with_context(|| format!("expected {}, but got {text}", Address::EXPECTED))?;
+            assets.retain(|asset| asset.address == address);
+        } else {
+            let name = clean_name(text).with_context(|| {
+                format!("{text} can't be the name of an asset, use that or its URI")
+            })?;
+            assets.retain(|asset| asset.address.name == name);
+        }
+
+        match assets.as_slice() {
+            [asset] => Ok(asset.clone()),
+            [] => bail!("there is no asset {text}, see `stuva asset list` for what there is"),
+            several => {
+                let uris = several.iter().map(Asset::to_string).collect::<Vec<_>>();
+                bail!("{text} could be any of {}", uris.join(", "));
+            }
+        }
+    }
+
+    /// Look at every asset, or only those of a package.
+    pub async fn assets(&self, package: Option<&str>) -> Result<Vec<Described>> {
+        let mut assets = self.db.assets().await?;
+
+        if let Some(package) = package {
+            let installs = self.package(package).await?;
+            assets.retain(|asset| installs.iter().any(|i| asset.is_in(Some(&i.name))));
+        }
+
+        let users = self.asset_users().await?;
+        let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
+
+        run_blocking(move || {
+            let described = assets.into_iter().map(|asset| {
+                let data = assets::read(&*fs, &dirs, &asset);
+
+                let users = users.iter().filter(|(used, ..)| *used == asset);
+                let users = users.map(|(_, package, name)| (package.clone(), name.clone()));
+
+                Described {
+                    path: dirs.asset(&asset),
+                    image: data.and_then(|data| Image::parse(data).ok()),
+                    users: users.collect(),
+                    asset,
+                }
+            });
+
+            Ok(described.collect())
+        })
+        .await
+    }
+
+    /// Everything that an asset has been chosen for, as the package and the
+    /// name of it.
+    async fn asset_users(&self) -> Result<Vec<(Asset, String, String)>> {
+        let installs = self.db.installs().await?;
+        let packages = installs.into_iter().map(|install| install.name);
+        let mut users = Vec::new();
+
+        for package in packages.collect::<BTreeSet<_>>() {
+            let entrypoints = self.db.entrypoints(&package).await?;
+
+            for (name, choices) in entrypoints.choices() {
+                if let Some(asset) = &choices.icon {
+                    users.push((asset.clone(), package.clone(), name.to_owned()));
+                }
+            }
+        }
+
+        Ok(users)
+    }
+
+    /// Add an asset that every package can use.
+    pub async fn add_asset(&self, env: &Env, path: &Path, name: Option<String>) -> Result<()> {
+        let _guard = self.commit.lock().await;
+        let task = self.ui.task("Adding", path.display().to_string());
+        let (image, called) = self.read_icon(vec![in_current_dir(env, path)]).await?;
+
+        let name = match name {
+            Some(name) => check_name(&name)?,
+            None => identify::clean_name(&called)
+                .context("use --as to tell what to call it, since the file has no name to go by")?,
+        };
+
+        let asset = Asset {
+            id: Db::asset_id()?,
+            address: Address {
+                package: None,
+                kind: Kind::Icon,
+                name,
+            },
+            file: image.icon,
+        };
+
+        let assets = self.db.assets().await?;
+
+        match assets.iter().find(|other| other.address == asset.address) {
+            Some(other) if other.file == asset.file => {
+                // There is no other copy, so this is how to get it back.
+                self.store_asset(other, &image).await?;
+                task.done(format!("{asset} already is there"));
+            }
+            Some(_) => bail!(
+                "{asset} already is something else, use --as with another name or replace it with `stuva asset edit {asset} --path <PATH>`"
+            ),
+            None => {
+                self.store_asset(&asset, &image).await?;
+
+                if let Err(e) = self.db.add_asset(asset.clone()).await {
+                    self.clean_assets(None).await;
+                    return Err(e);
+                }
+
+                task.done(format!("Added {asset}"));
+            }
+        }
+
+        tracing::info!(
+            "use it with `stuva entry edit <package> <name> --icon {}`",
+            argument(&asset.address.name)
+        );
+        Ok(())
+    }
+
+    /// Change what an asset is called or what is in it. Everything that uses it
+    /// follows along.
+    pub async fn edit_asset(
+        &self,
+        env: &Env,
+        text: &str,
+        name: Option<String>,
+        path: Option<&Path>,
+    ) -> Result<()> {
+        let _guard = self.commit.lock().await;
+
+        if name.is_none() && path.is_none() {
+            bail!("tell what to change about {text}, which is --as or --path");
+        }
+
+        let before = self.asset(text).await?;
+        let task = self.ui.task("Changing", before.to_string());
+        let mut after = before.clone();
+
+        if let Some(name) = name {
+            after.address.name = check_name(&name)?;
+            let assets = self.db.assets().await?;
+
+            if let Some(other) = assets
+                .iter()
+                .find(|other| other.id != after.id && other.address == after.address)
+            {
+                bail!("{other} already is there, use --as with another name");
+            }
+        }
+
+        let mut is_back = false;
+
+        if let Some(path) = path {
+            let (image, _) = self.read_icon(vec![in_current_dir(env, path)]).await?;
+            after.file = image.icon;
+            is_back = self.store_asset(&after, &image).await? && after.file == before.file;
+        }
+
+        if after == before && !is_back {
+            task.done(format!("{before} already is like that"));
+            return Ok(());
+        }
+
+        let result = self.db.update_asset(after.clone()).await;
+        let package = before.address.package.as_deref();
+
+        if let Err(e) = result {
+            self.clean_assets(package).await;
+            return Err(e);
+        }
+
+        let (edits, errors) = if after.file != before.file || is_back {
+            let users = self.asset_users().await?;
+            let users = users.into_iter().filter(|(asset, ..)| asset.id == after.id);
+            self.expose_all(users.map(|(_, package, _)| package).collect())
+                .await
+        } else {
+            Default::default()
+        };
+
+        self.clean_assets(package).await;
+
+        let renamed = if after.address == before.address {
+            String::new()
+        } else {
+            format!(" to {after}")
+        };
+
+        let details = edits.iter().flat_map(Edits::describe).collect();
+        task.done_with(format!("Changed {before}{renamed}"), details);
+        failed(&after, errors)
+    }
+
+    /// Remove an asset. What it is used for goes back to the icon that it would
+    /// have without it, which has to be forced.
+    pub async fn remove_asset(&self, text: &str, force: bool) -> Result<()> {
+        let _guard = self.commit.lock().await;
+        let asset = self.asset(text).await?;
+        let task = self.ui.task("Removing", asset.to_string());
+
+        let mut users = self.asset_users().await?;
+        users.retain(|(used, ..)| used.id == asset.id);
+
+        if !users.is_empty() && !force {
+            let names = users
+                .iter()
+                .map(|(_, package, name)| format!("{name} in {package}"));
+            let names = names.collect::<Vec<_>>().join(", ");
+            bail!("{asset} is the icon of {names}; use --force to remove it anyway");
+        }
+
+        self.db.delete_asset(asset.id).await?;
+
+        let packages = users.into_iter().map(|(_, package, _)| package).collect();
+        let (edits, errors) = self.expose_all(packages).await;
+        self.clean_assets(asset.address.package.as_deref()).await;
+
+        let details = edits.iter().flat_map(Edits::describe).collect();
+        task.done_with(format!("Removed {asset}"), details);
+        failed(&asset, errors)
+    }
+
+    /// Put what is in an asset in place. Returns whether it was not there.
+    async fn store_asset(&self, asset: &Asset, image: &Image) -> Result<bool> {
+        let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
+        let (asset, image) = (asset.clone(), image.clone());
+
+        run_blocking(move || {
+            let is_there = assets::intact(&*fs, &dirs, &asset);
+            assets::store(&*fs, &dirs, &asset, &image)?;
+            Ok(!is_there)
+        })
+        .await
+    }
+
+    /// Expose what is in use of some packages again, since something that they
+    /// use has changed. One of them failing does not stop the others.
+    async fn expose_all(
+        &self,
+        packages: BTreeSet<String>,
+    ) -> (Vec<Edits>, Vec<(String, anyhow::Error)>) {
+        let mut edits = Vec::new();
+        let mut errors = Vec::new();
+
+        for package in packages {
+            match self.expose_package(&package).await {
+                Ok(changed) => edits.extend(changed),
+                Err(e) => errors.push((package, e)),
+            }
+        }
+
+        (edits, errors)
+    }
+
+    async fn expose_package(&self, package: &str) -> Result<Option<Edits>> {
+        let installs = self.db.installs_of(package).await?;
+
+        let Some(install) = installs.iter().find(|install| install.active) else {
+            return Ok(None);
+        };
+
+        self.check_there(&install.name, &install.version).await?;
+        let entrypoints = self.db.entrypoints(package).await?;
+        let exposure = self.exposure(install, entrypoints).await?;
+
+        self.change_entrypoints(install, &exposure, Changes::default(), None, false)
+            .await
+            .map(Some)
+    }
+}
+
+/// Make sure that something can be what an asset is called.
+fn check_name(name: &str) -> Result<String> {
+    clean_name(name).with_context(|| {
+        format!(
+            "{name} can't be the name of an asset, which has letters, digits and any of `._+-` in it"
+        )
+    })
+}
+
+/// Tell about the packages that still are like they were before.
+fn failed(asset: &Asset, errors: Vec<(String, anyhow::Error)>) -> Result<()> {
+    let mut errors = errors.into_iter();
+
+    let Some((package, error)) = errors.next() else {
+        return Ok(());
+    };
+
+    for (package, e) in errors {
+        tracing::warn!("{package} could not be changed along with {asset}: {e:#}");
+    }
+
+    Err(error.context(format!("{package} could not be changed along with {asset}")))
+}

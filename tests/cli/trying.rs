@@ -497,11 +497,36 @@ async fn large_files() {
     }
 }
 
+#[tokio::test]
+async fn assets() {
+    let env = versions().await;
+    env.put(env.path("a.png"), icon(1).1);
+    env.put(env.path("b.png"), icon(2).1);
+
+    for (args, is_ok) in [
+        (&["asset", "add", "a.png"][..], true),
+        (&["asset", "add", "b.png", "--as", "a"], false),
+        (
+            &["entry", "edit", "tool", "tool", "--desktop", "--icon", "a"],
+            true,
+        ),
+        (&["asset", "edit", "a", "--as", "b"], true),
+        (&["asset", "edit", "b", "--path", "b.png"], true),
+        (&["asset", "rm", "b"], false),
+        (&["asset", "rm", "b", "--force"], true),
+    ] {
+        let output = env.does(args).await;
+        assert_eq!(output.ok, is_ok, "{args:?}: {output:#?}");
+    }
+}
+
 #[test]
 fn only_for_what_changes_something() {
     for args in [
         &["list", "--dry-run"][..],
         &["cache", "list", "--dry-run"],
+        &["asset", "list", "--dry-run"],
+        &["asset", "info", "a", "--dry-run"],
         &["inspect", "tool", "--dry-run"],
         &["self-update", "--dry-run"],
     ] {

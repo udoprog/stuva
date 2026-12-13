@@ -14,6 +14,8 @@ const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M0 0\"/><
 
 /// For the program called `app`, without an icon of its own.
 const PLAIN: &str = "share/applications/plain.desktop";
+/// Where the sizes of an icon are.
+const THEME: &str = "share/icons/hicolor";
 /// For the program called `art`, which comes with an icon.
 const ART: &str = "share/applications/art.desktop";
 
@@ -56,6 +58,77 @@ impl Env {
             .collect::<Vec<_>>();
         assert_eq!(icons, [format!("Icon={}", path.display())], "{text}");
         self.read(path)
+    }
+
+    /// Every size of the icon that was chosen for a program, by the directory
+    /// that it is in.
+    fn sizes(&self, command: &str) -> Vec<(String, Vec<u8>)> {
+        let theme = self.path(THEME);
+
+        let files = self.fs.list(&theme).into_iter().filter_map(|path| {
+            let rest = path.strip_prefix(&theme).unwrap().to_str().unwrap();
+            let (size, name) = rest.split_once("/apps/")?;
+            let (name, _) = name.split_once('.')?;
+            (name == format!("stuva-{command}")).then(|| (size.to_owned(), self.read(&path)))
+        });
+
+        files.collect()
+    }
+
+    /// Make sure that a desktop entry has an icon that was chosen for `command`,
+    /// which is `data`.
+    #[track_caller]
+    fn shows_chosen(&self, entry: &str, command: &str, data: &[u8]) {
+        let text = self.text(entry);
+        assert!(
+            text.contains(&format!("\nIcon=stuva-{command}\n")),
+            "{text}"
+        );
+
+        let sizes = self.sizes(command);
+        let marker = "\n# stuva-package: ";
+
+        if !data.starts_with(b"\x89PNG") {
+            let [(size, themed)] = sizes.as_slice() else {
+                panic!("{sizes:?}");
+            };
+
+            // It only has something in it that tells who put it there.
+            let themed = str::from_utf8(themed).unwrap();
+            let (before, rest) = themed.split_once("<?stuva ").unwrap();
+            let (inside, after) = rest.split_once("?>").unwrap();
+            assert!(inside.starts_with(marker), "{inside:?}");
+            assert_eq!(format!("{before}{after}").as_bytes(), data);
+            assert_eq!(size, "scalable");
+            return;
+        }
+
+        let original = ico::IconImage::read_png(Cursor::new(data)).unwrap();
+        let size = format!("{0}x{0}", original.width());
+        let mut found = false;
+
+        for (dir, data) in sizes {
+            assert!(String::from_utf8_lossy(&data).contains(marker), "{dir}");
+            let image = ico::IconImage::read_png(Cursor::new(data)).unwrap();
+            assert_eq!(dir, format!("{0}x{0}", image.width()));
+            assert_eq!(image.width(), image.height());
+
+            if dir == size {
+                assert_eq!(image.rgba_data(), original.rgba_data());
+                found = true;
+            }
+        }
+
+        assert!(found, "{size}");
+    }
+
+    /// Make sure that there is nothing of stuva in the theme.
+    #[track_caller]
+    fn has_none_chosen(&self) {
+        let files = self.fs.list(self.path(THEME));
+        let names = files.iter().filter_map(|path| path.file_name()?.to_str());
+        let names = names.filter(|name| name.starts_with("stuva-") || name.starts_with('.'));
+        assert_eq!(names.collect::<Vec<_>>(), [""; 0]);
     }
 
     /// Make sure that a desktop entry has the default icon.
@@ -168,7 +241,7 @@ async fn chosen_ones_belong_to_the_package() {
 
     let svg = env.asset("vodka", SVG.as_bytes(), "svg");
     let shows_svg = || {
-        assert_eq!(env.shown(DESKTOP, svg.clone()), SVG.as_bytes());
+        env.shows_chosen(DESKTOP, "vodka-launcher", SVG.as_bytes());
         assert_eq!(env.assets(), std::slice::from_ref(&svg));
         assert!(!env.exists(env.path(ICON)));
     };
@@ -184,8 +257,8 @@ async fn chosen_ones_belong_to_the_package() {
     env.ok(&["use", "vodka@0.7.0"]).await;
     shows_svg();
     let output = env.ok(&["info", "vodka"]).await;
-    let expected = format!("{} is the icon of vodka-launcher.exe\n", svg.display());
-    assert!(output.stdout.contains(&expected), "{output:#?}");
+    let expected = "/root/share/icons/hicolor/scalable/apps/stuva-vodka-launcher.svg is the icon of vodka-launcher.exe\n";
+    assert!(output.stdout.contains(expected), "{output:#?}");
 
     let output = env.ok(&["inspect", "owner/vodka"]).await;
     assert!(output.stdout.contains(DESKTOP), "{output:#?}");
@@ -196,6 +269,7 @@ async fn chosen_ones_belong_to_the_package() {
         assert_eq!(env.assets(), std::slice::from_ref(&svg));
         assert_eq!(env.read(&svg), SVG.as_bytes());
         assert!(!env.exists(env.path(DESKTOP)));
+        env.has_none_chosen();
     };
     env.ok(&[&install[..], &["--no-desktop"]].concat()).await;
     only_kept();
@@ -210,35 +284,45 @@ async fn chosen_ones_belong_to_the_package() {
     env.ok(&["use", "vodka@0.7.0"]).await;
     shows_svg();
 
-    // Replaced by one of another type, which takes the first one along.
+    // Another one of another type, with both of them there to choose from.
     let (_, png) = icon(9);
     env.put(env.path("mine"), &png);
-    env.ok(&edit(&["--icon", "mine"])).await;
-    let path = env.asset("vodka", &png, "png");
-    assert_eq!(env.shown(DESKTOP, path.clone()), png);
-    assert_eq!(env.assets(), std::slice::from_ref(&path));
+    let both = "mine could be any of stuva://asset/vodka/icon/mine, /root/mine";
+    env.fails(&edit(&["--icon", "mine"]), both).await;
+    env.ok(&edit(&["--icon", "./mine"])).await;
+    let mut both = vec![svg.clone(), env.asset("vodka", &png, "png")];
+    both.sort();
+    env.shows_chosen(DESKTOP, "vodka-launcher", &png);
+    assert_eq!(env.assets(), both);
 
     // It follows what it is for.
     env.ok(&edit(&["--as", "v"])).await;
     let entry = "share/applications/v.desktop";
-    assert_eq!(env.shown(entry, path.clone()), png);
-    assert_eq!(env.assets(), [path]);
+    env.shows_chosen(entry, "v", &png);
+    assert!(env.sizes("vodka-launcher").is_empty());
+    assert_eq!(env.assets(), both);
 
     env.ok(&["entry", "edit", "vodka", "v", "--reset"]).await;
     let bundled = env.shown(DESKTOP, env.path(ICON));
     let bundled = ico::IconImage::read_png(Cursor::new(bundled)).unwrap();
     assert_eq!(bundled.rgba_data(), icon(2).0);
-    assert!(env.assets().is_empty());
+    env.has_none_chosen();
+    assert_eq!(env.assets(), both);
 
-    env.ok(&edit(&["--icon", "mine"])).await;
+    // It is chosen by what it was called when it was added, without the file.
+    env.remove(env.path("mine"));
+    env.ok(&edit(&["--icon", "mine-2"])).await;
+    env.shows_chosen(DESKTOP, "vodka-launcher", &png);
     env.ok(&["entry", "remove", "vodka", "vodka-launcher"])
         .await;
-    assert!(env.assets().is_empty());
+    env.has_none_chosen();
+    assert_eq!(env.assets(), both);
 
     env.ok(&edit(&["--reset", "--icon", "mine"])).await;
-    assert_eq!(env.assets().len(), 1);
+    env.shows_chosen(DESKTOP, "vodka-launcher", SVG.as_bytes());
     env.ok(&["remove", "vodka"]).await;
     assert!(env.assets().is_empty());
+    env.has_none_chosen();
     let dir = env.path("share/stuva/assets/vodka");
     assert!(env.fs.metadata(&dir).is_err());
 
@@ -260,13 +344,13 @@ async fn chosen_for_what_is_in_the_archive() {
     for (name, entry) in [("art", ART), ("app", PLAIN)] {
         env.ok(&["entry", "edit", "apps", name, "--icon", "a.svg"])
             .await;
-        assert_eq!(env.shown(entry, path.clone()), SVG.as_bytes());
+        env.shows_chosen(entry, name, SVG.as_bytes());
         env.verifies().await;
     }
 
     assert!(env.fs.list(env.path("share/stuva/icons")).is_empty());
 
-    // Both of them have the same one, so it is there until neither does.
+    // Both of them have the same one, which stays even if neither does.
     for name in ["art", "app"] {
         assert_eq!(env.assets(), std::slice::from_ref(&path));
         env.ok(&["entry", "edit", "apps", name, "--reset"]).await;
@@ -274,7 +358,8 @@ async fn chosen_for_what_is_in_the_archive() {
 
     assert_eq!(env.text(ART), before);
     env.shows_default(PLAIN, "app");
-    assert!(env.assets().is_empty());
+    assert_eq!(env.assets(), std::slice::from_ref(&path));
+    env.has_none_chosen();
 
     // Not used until it is in the menu, when the original can be gone.
     let args = ["entry", "add", "apps", "bin/tool", "--as", "t"];
@@ -289,10 +374,7 @@ async fn chosen_for_what_is_in_the_archive() {
     env.verifies().await;
     env.remove(env.path("a.svg"));
     env.ok(&["entry", "edit", "apps", "t", "--desktop"]).await;
-    assert_eq!(
-        env.shown("share/applications/t.desktop", path),
-        SVG.as_bytes()
-    );
+    env.shows_chosen("share/applications/t.desktop", "t", SVG.as_bytes());
 }
 
 /// There is no other copy of an icon, so nothing depends on it being there.
@@ -335,7 +417,7 @@ async fn gone_or_damaged() {
 
         for name in ["art", "app"] {
             let expected = format!(
-                "the icon that was chosen for {name} is gone or has changed, so another one is used; choose it again with `stuva entry edit apps {name} --icon <path>`"
+                "stuva://asset/apps/icon/a is gone or has changed, so another icon is used for {name}; put it back with `stuva asset edit stuva://asset/apps/icon/a --path <PATH>`"
             );
             assert!(output.stderr.contains(&expected), "{output:#?}");
         }
@@ -343,12 +425,19 @@ async fn gone_or_damaged() {
         assert_eq!(env.text(ART), before);
         env.shows_default(PLAIN, "app");
 
-        // It still is what was chosen, so it only has to be put back.
-        let output = env.ok(&choose("art")).await;
-        assert!(output.stderr.contains("✓ Changed art"), "{output:#?}");
+        // It still is what was chosen, so it only has to be put back, which can
+        // be done in either way.
+        if damage.is_some() {
+            let output = env.ok(&choose("art")).await;
+            assert!(output.stderr.contains("✓ Changed art"), "{output:#?}");
+        } else {
+            let args = ["asset", "edit", "stuva://asset/apps/icon/a"];
+            env.ok(&[&args[..], &["--path", "a.svg"]].concat()).await;
+        }
+
         env.verifies().await;
-        assert_eq!(env.shown(ART, path.clone()), SVG.as_bytes());
-        assert_eq!(env.shown(PLAIN, path.clone()), SVG.as_bytes());
+        env.shows_chosen(ART, "art", SVG.as_bytes());
+        env.shows_chosen(PLAIN, "app", SVG.as_bytes());
     }
 }
 
@@ -416,14 +505,8 @@ async fn from_a_program() {
     let game = env.read(env.unpacked("game/current/game.exe"));
     env.put(env.path("pictures/#1 game.exe"), &game);
 
-    let shows = |entry: &str, package: &str, color| {
-        let [asset] = env
-            .fs
-            .list(env.path("share/stuva/assets").join(package))
-            .try_into()
-            .unwrap();
-        let image = ico::IconImage::read_png(Cursor::new(env.shown(entry, asset))).unwrap();
-        assert_eq!(image.rgba_data(), icon(color).0);
+    let shows = |entry: &str, command: &str, color| {
+        env.shows_chosen(entry, command, &icon(color).1);
     };
 
     // Something else with a # in it does not get in the way.
@@ -435,7 +518,7 @@ async fn from_a_program() {
     ] {
         env.ok(&["entry", "edit", "apps", "app", "--icon", icon])
             .await;
-        shows(PLAIN, "apps", color);
+        shows(PLAIN, "app", color);
     }
 
     // As it is written when inspecting the package.
@@ -548,7 +631,7 @@ async fn themed_in_the_package() {
     env.put(env.path("a.svg"), SVG);
     let edit = ["entry", "edit", "editor", "ed"];
     env.ok(&[&edit[..], &["--icon", "a.svg"]].concat()).await;
-    env.shown(ED, env.asset("editor", SVG.as_bytes(), "svg"));
+    env.shows_chosen(ED, "ed", SVG.as_bytes());
     assert!(env.fs.list(env.path("share/stuva/icons")).is_empty());
     env.ok(&[&edit[..], &["--reset", "--desktop"]].concat())
         .await;
@@ -709,6 +792,7 @@ async fn failing(args: &[&str]) {
                 "share/applications",
                 "share/stuva/icons",
                 "share/stuva/assets",
+                THEME,
             ]
             .iter()
             .flat_map(|dir| env.fs.list(env.path(dir)))

@@ -82,7 +82,9 @@ Most of it is exposed through symbolic links, apart from:
   runs them with Wine or Proton. Their desktop entries are generated.
 
 Icons that are generated or found in the package for what has none are in
-`~/.local/share/stuva/icons`, and those that you have chosen in `~/.local/share/stuva/assets`.
+`~/.local/share/stuva/icons`. Those that you have [chosen](entrypoints.md#icons) are
+in `~/.local/share/icons/hicolor` in every size, made from the copies in
+`~/.local/share/stuva/assets`.
 
 Libraries and headers are not exposed. Programs in the package find their own,
 and others should not pick them up by accident.

@@ -1,5 +1,6 @@
 //! What stuva does, behind its command line.
 
+pub mod assets;
 mod classify;
 mod current;
 mod icon;
@@ -26,7 +27,7 @@ use tracing::instrument::WithSubscriber;
 use self::current::{Replaced, Target};
 use self::staging::{Changing, Prepared, unheard};
 use crate::archive::{Archive, Selection};
-use crate::assets;
+use crate::assets::{self as stored, Asset, Picked};
 use crate::blocking::run_blocking;
 use crate::cache::{Cache, Cached, Swept};
 use crate::classify::chosen::{Applied, Resolved as Classes, Unused};
@@ -43,7 +44,6 @@ use crate::expose::{self, Occupant, Ready};
 use crate::fs::{Filesystem, Kind, Lock, StagedFs, optional};
 use crate::github::{self, Github, Pick};
 use crate::icon::find::is_image;
-use crate::icon::{Icon, Image};
 use crate::identify::{self, Evidence, Found, Identity, Tag};
 use crate::kept::{
     self, Carried, Coming, Conflict, Decision, Difference, Found as Where, Group, Place as Dir,
@@ -228,7 +228,7 @@ enum Contents<'a> {
 /// What something that the user wants to name turned out to be.
 enum Named {
     New {
-        entry: Entrypoint,
+        entry: Box<Entrypoint>,
         /// Whether it has to be decided if it is in the menu of applications.
         ask: bool,
     },
@@ -242,8 +242,8 @@ pub struct AddOptions {
     /// What to run it by, rather than the name of the file.
     pub name: Option<String>,
     pub choices: Choices,
-    /// What is in the icon that was chosen.
-    pub image: Option<Image>,
+    /// The icon that was chosen.
+    pub icon: Option<Picked>,
     /// Replace what is in the way.
     pub force: bool,
 }
@@ -262,8 +262,8 @@ pub struct EditOptions {
     pub no_wine: bool,
     /// Go back to the Wine prefix of the package.
     pub no_prefix: bool,
-    /// What is in the icon that was chosen.
-    pub image: Option<Image>,
+    /// The icon that was chosen.
+    pub icon: Option<Picked>,
     /// Replace what is in the way.
     pub force: bool,
 }
@@ -1004,7 +1004,7 @@ impl App {
             }
         };
 
-        self.clean_icons(&name).await;
+        self.clean_assets(Some(&name)).await;
         let carried = carried.into_iter().collect();
         self.switched(&name, &version, id, switched, carried).await;
 
@@ -1121,7 +1121,7 @@ impl App {
                     entry.path,
                     entry.name
                 ),
-                None => added.push((entry, ask)),
+                None => added.push((*entry, ask)),
             }
         }
 
@@ -1797,7 +1797,7 @@ impl App {
         } else {
             if !self.ui.is_interactive() {
                 bail!(
-                    "picking an asset interactively requires a terminal; pass a pattern directly with `stuva asset {package} <pattern>`"
+                    "picking an asset interactively requires a terminal; pass a pattern directly with `stuva pick {package} <pattern>`"
                 );
             }
 
@@ -3512,7 +3512,7 @@ impl App {
 
         match result {
             Ok(id) => {
-                self.clean_icons(&name).await;
+                self.clean_assets(Some(&name)).await;
                 let carried = carried.into_iter().collect();
                 self.switched(&name, &version, id, switched, carried).await;
                 Ok(edits)
@@ -3581,28 +3581,29 @@ impl App {
         self.uncarry(carried).await;
     }
 
-    /// Remove the icons of a package which no longer are for anything. Whatever
-    /// that is because of has already been done, so it does not fail if this
-    /// does. Returns where they were.
-    async fn clean_icons(&self, package: &str) -> Vec<PathBuf> {
+    /// Remove what is left of the assets of a package that there no longer are,
+    /// or of those which are global. Whatever that is because of has already been
+    /// done, so it does not fail if this does. Returns where they were.
+    async fn clean_assets(&self, package: Option<&str>) -> Vec<PathBuf> {
         let result = async {
-            let entrypoints = self.db.entrypoints(package).await?;
+            let assets = self.db.assets().await?;
             let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
-            let package = package.to_owned();
-            run_blocking(move || assets::clean(&*fs, &dirs, &package, &entrypoints)).await
+            let package = package.map(str::to_owned);
+            run_blocking(move || stored::clean(&*fs, &dirs, package.as_deref(), &assets)).await
         };
 
         result.await.unwrap_or_else(|e| {
-            tracing::warn!("could not remove icons of {package} that are no longer used: {e:#}");
+            let of = package.map(|package| format!(" of {package}"));
+            let of = of.unwrap_or_default();
+            tracing::warn!("could not remove assets{of} that are no longer used: {e:#}");
             Vec::new()
         })
     }
 
-    /// Whether the copy of an icon is as it should be.
-    async fn has_icon(&self, package: &str, icon: Icon) -> Result<bool> {
-        let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
-        let package = package.to_owned();
-        run_blocking(move || Ok(assets::intact(&*fs, &dirs, &package, &icon))).await
+    /// Whether what is in an asset is as it should be.
+    async fn has_asset(&self, asset: &Asset) -> Result<bool> {
+        let (fs, dirs, asset) = (self.fs.clone(), self.dirs.clone(), asset.clone());
+        run_blocking(move || Ok(stored::intact(&*fs, &dirs, &asset))).await
     }
 
     /// Make sure that what was unpacked for an install still is there.
@@ -3705,22 +3706,22 @@ impl App {
     }
 
     /// Expose something from an install and make it the active one, unless it
-    /// already is. If what changes has a new icon, that is `image`. Returns what
+    /// already is. If what changes has an icon, that is `picked`. Returns what
     /// is different because of it.
     async fn change(
         &self,
         install: &Install,
         exposure: &Exposure,
         changes: Changes,
-        image: Option<Image>,
+        picked: Option<Picked>,
         force: bool,
     ) -> Result<Edits> {
         let result = self
-            .change_exposed(install, exposure, changes, image, force)
+            .change_exposed(install, exposure, changes, picked, force)
             .await;
 
         // This is the one from before, or the new one if it did not work out.
-        self.clean_icons(&install.name).await;
+        self.clean_assets(Some(&install.name)).await;
         result
     }
 
@@ -3729,7 +3730,7 @@ impl App {
         install: &Install,
         exposure: &Exposure,
         changes: Changes,
-        image: Option<Image>,
+        picked: Option<Picked>,
         force: bool,
     ) -> Result<Edits> {
         let Install { name, version, .. } = install;
@@ -3749,7 +3750,7 @@ impl App {
             before,
             edits,
             exposing,
-        } = self.prepare_change(changing, image).await?;
+        } = self.prepare_change(changing, picked).await?;
 
         let replacing = self.replacing(name, version, policy.current, false).await?;
         let carried = self.carry_to_installed(name, version, &[]).await?;
@@ -3819,11 +3820,11 @@ impl App {
         install: &Install,
         exposure: &Exposure,
         changes: Changes,
-        image: Option<Image>,
+        picked: Option<Picked>,
         force: bool,
     ) -> Result<Edits> {
         let edits = self
-            .change(install, exposure, changes, image, force)
+            .change(install, exposure, changes, picked, force)
             .await?;
 
         for Missing { name, reason, .. } in &exposure.missing {
@@ -3924,11 +3925,11 @@ impl App {
             && wanted.choices.desktop.or(policy.desktop).is_none();
 
         Ok(Named::New {
-            entry: Entrypoint {
+            entry: Box::new(Entrypoint {
                 name,
                 path,
                 choices: wanted.choices,
-            },
+            }),
             ask,
         })
     }
@@ -4015,7 +4016,7 @@ impl App {
             .name_entrypoint(&place, &entrypoints, &planned, wanted)
             .await?
         {
-            Named::New { entry, ask } => (entry, ask),
+            Named::New { entry, ask } => (*entry, ask),
             Named::Same(name) => {
                 task.done(format!(
                     "{name} already is an entrypoint of {}",
@@ -4043,6 +4044,7 @@ impl App {
 
         let changes = Changes {
             add: vec![entry.clone()],
+            asset: options.icon.as_ref().and_then(Picked::added),
             ..Changes::default()
         };
 
@@ -4055,7 +4057,7 @@ impl App {
         }
 
         let edits = self
-            .change_entrypoints(&install, &exposure, changes, options.image, options.force)
+            .change_entrypoints(&install, &exposure, changes, options.icon, options.force)
             .await?;
 
         if let Some(link) = link {
@@ -4112,7 +4114,11 @@ impl App {
             None => None,
         };
 
-        let mut changes = Changes::default();
+        let mut changes = Changes {
+            asset: options.icon.as_ref().and_then(Picked::added),
+            ..Changes::default()
+        };
+
         let chooses_wine = options.choices.wine.is_some();
         let chooses_prefix = options.choices.prefix.is_some();
 
@@ -4181,9 +4187,9 @@ impl App {
             };
 
         // There is no other copy of an icon, so this is how to get it back.
-        let restores_icon = match &options.image {
-            Some(image) => !self.has_icon(package, image.icon).await?,
-            None => false,
+        let restores_icon = match &options.icon {
+            Some(picked) if picked.image.is_some() => !self.has_asset(&picked.asset).await?,
+            _ => false,
         };
 
         if after == before && !restores_icon {
@@ -4221,7 +4227,7 @@ impl App {
         }
 
         let edits = self
-            .change_entrypoints(&install, &exposure, changes, options.image, options.force)
+            .change_entrypoints(&install, &exposure, changes, options.icon, options.force)
             .await?;
 
         if let Some(link) = link {
@@ -4664,7 +4670,7 @@ impl App {
             return Err(e);
         }
 
-        let icons = self.clean_icons(name).await;
+        let icons = self.clean_assets(Some(name)).await;
         edits.removed.extend(icons.into_iter().map(Removed::Icon));
         edits.removed.push(Removed::Directory(dir.clone()));
 
@@ -4905,12 +4911,12 @@ impl App {
     pub async fn verify(self: &Arc<Self>, installs: Vec<Install>) -> Result<Vec<Result<Verified>>> {
         let (mut stale, errors) = self.correct(&installs).await?;
 
-        let mut icons = BTreeMap::<String, InstallId>::new();
+        let mut owners = BTreeMap::<String, InstallId>::new();
 
         // These are the same for every install of a package, so only one of
         // them has them.
         for install in &installs {
-            let id = icons.entry(install.name.clone()).or_insert(install.id);
+            let id = owners.entry(install.name.clone()).or_insert(install.id);
 
             if install.active {
                 *id = install.id;
@@ -4920,13 +4926,13 @@ impl App {
         let installs = installs
             .into_iter()
             .map(|install| {
-                let has_icons = icons.get(&install.name) == Some(&install.id);
+                let has_assets = owners.get(&install.name) == Some(&install.id);
                 let stale = stale.remove(&install.id).unwrap_or_default();
-                (has_icons, install, stale)
+                (has_assets, install, stale)
             })
             .collect();
 
-        let mut results = self.parallel(installs, |app, (has_icons, install, stale)| async move {
+        let mut results = self.parallel(installs, |app, (has_assets, install, stale)| async move {
             let task = app
                 .ui
                 .task("Checking", format!("{} {}", install.name, install.version));
@@ -4959,13 +4965,19 @@ impl App {
             let exposed = app.db.exposed(install.id).await?;
             let (fs, dirs) = (app.fs.clone(), app.dirs.clone());
 
-            let entrypoints = if has_icons {
-                app.db.entrypoints(&install.name).await?
-            } else {
-                Entrypoints::default()
-            };
+            // Those of the package, and others that it uses.
+            let assets = if has_assets {
+                let entrypoints = app.db.entrypoints(&install.name).await?;
+                let used = entrypoints.icons().map(|asset| asset.id).collect::<Vec<_>>();
+                let mut assets = app.db.assets().await?;
 
-            let name = install.name.clone();
+                assets.retain(|asset| {
+                    asset.is_in(Some(&install.name)) || used.contains(&asset.id)
+                });
+                assets
+            } else {
+                Vec::new()
+            };
 
             let links = run_blocking(move || {
                 let mut changed = Vec::new();
@@ -4981,17 +4993,17 @@ impl App {
                         .map(|placed| (fate(&*fs, Path::new(&placed.path)), placed.path)),
                 );
 
-                // Several entrypoints can have the same one.
-                let icons = entrypoints
-                    .icons()
-                    .filter(|icon| !assets::intact(&*fs, &dirs, &name, icon))
-                    .map(|icon| {
-                        let path = dirs.icon(&name, icon);
+                // Several of them can have the same file.
+                let assets = assets
+                    .iter()
+                    .filter(|asset| !stored::intact(&*fs, &dirs, asset))
+                    .map(|asset| {
+                        let path = dirs.asset(asset);
                         Ok((fate(&*fs, &path), path_text(&path)?))
                     })
                     .collect::<Result<BTreeSet<_>>>()?;
 
-                changed.extend(icons);
+                changed.extend(assets);
 
                 let stale = stale.into_iter().map(|path| ("stale", path));
                 changed.extend(stale);

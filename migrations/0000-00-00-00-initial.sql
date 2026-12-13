@@ -134,6 +134,22 @@ CREATE TABLE entrypoint_config (
     PRIMARY KEY (entrypoint_id, key)
 ) STRICT, WITHOUT ROWID;
 
+-- What the user has chosen that is in no archive, which stuva has the only copy
+-- of.
+CREATE TABLE assets (
+    id INTEGER PRIMARY KEY,
+    -- What it goes away along with, or null if it can be used by every package.
+    package TEXT REFERENCES packages (name) ON DELETE CASCADE,
+    -- What it can be used as, and what it is called out of those. Its URI is made
+    -- up of these, like stuva://asset/<package>/<kind>/<name>.
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    -- What its file is called, which follows from what is in it.
+    file TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+
+CREATE UNIQUE INDEX assets_name ON assets (COALESCE(package, ''), kind, name);
+
 -- What the user has added to run programs for Windows with, other than what is
 -- found. This has nothing to do with any package.
 CREATE TABLE wines (

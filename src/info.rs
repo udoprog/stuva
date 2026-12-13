@@ -4,19 +4,21 @@ use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::slice;
 
-use anyhow::{Result, bail};
+use anyhow::{Context as _, Result, bail};
 
+use crate::app::assets::Described;
 use crate::app::{self, App, Listed};
+use crate::assets::Asset;
 use crate::blocking::run_blocking;
 use crate::current::How;
 use crate::db::{FileRow, Install, Placed, Policy};
 use crate::entry::{Choices, Entrypoints, Exposure, Kind, Origin};
-use crate::expose::{argument, shown_in_menu};
+use crate::expose::{any_size, argument, shown_in_menu};
 use crate::hex;
 use crate::hint::{self, Hints};
 use crate::kept::{self, Group};
 use crate::report::how;
-use crate::strategy::{Area, LinkKind, is_chore};
+use crate::strategy::{Area, Link, LinkKind, is_chore};
 use crate::system::Env;
 use crate::ui::sanitize;
 use crate::wine::{PREFIX_VARIABLE, VARIABLE};
@@ -667,16 +669,9 @@ pub async fn describe_entry(
         put("about", &format!("{description}{chosen}"))?;
     }
 
-    let own_icon = choices
-        .icon
-        .as_ref()
-        .map(|icon| app.dirs.icon(&package, icon));
+    let own_icon = choices.icon.as_ref().map(Asset::to_string);
 
-    if let Some(icon) = own_icon
-        .as_deref()
-        .map(Path::to_string_lossy)
-        .or(icon.map(Into::into))
-    {
+    if let Some(icon) = own_icon.as_ref().or(icon.as_ref()) {
         let chosen = chosen(own_icon.is_some());
         put("icon", &format!("{icon}{chosen}"))?;
     }
@@ -707,8 +702,8 @@ pub async fn describe_entry(
         writeln!(out, "  files")?;
     }
 
-    for Placed { link, path, .. } in &files {
-        exposes(&mut out, "    ", path, link.kind, link.source.as_str())?;
+    for (path, link) in once_each(&files) {
+        exposes(&mut out, "    ", &path, link.kind, link.source.as_str())?;
     }
 
     let mut hints = Hints::default();
@@ -732,7 +727,7 @@ pub async fn describe_entry(
             hints.add("menu", edit(menu_option(menu.is_some())));
             hints.add("title", edit("--title <TEXT>"));
             hints.add("about", edit("--description <TEXT>"));
-            hints.add("icon", edit("--icon <PATH>"));
+            hints.add("icon", edit("--icon <PATH|NAME>"));
             hints.wine(of, program);
         }
 
@@ -746,6 +741,61 @@ pub async fn describe_entry(
         hints.add("remove", format!("stuva entry remove {package} {entry}"));
     }
 
+    hints.write(&mut out)?;
+    Ok(out)
+}
+
+/// What an asset is, and how large.
+pub fn asset_type(described: &Described) -> String {
+    match &described.image {
+        Some(image) => match image.size() {
+            Some((width, height)) => format!("PNG of {width}x{height}"),
+            None => String::from("SVG"),
+        },
+        None => String::from("gone or changed"),
+    }
+}
+
+/// What an asset is used for, if there is anything.
+pub fn asset_users(described: &Described) -> Option<String> {
+    let users = described.users.iter();
+    let users = users.map(|(package, name)| format!("{name} in {package}"));
+    let users = users.collect::<Vec<_>>().join(", ");
+    (!users.is_empty()).then_some(users)
+}
+
+/// Describe an asset, and how to change it.
+pub async fn describe_asset(app: &App, text: &str) -> Result<String> {
+    let asset = app.asset(text).await?;
+    let mut all = app.assets(None).await?.into_iter();
+
+    let described = all
+        .find(|described| described.asset == asset)
+        .with_context(|| format!("there is no asset {text}"))?;
+
+    let mut out = String::new();
+    writeln!(out, "{asset}")?;
+
+    let mut put = |what, value: &str| field(&mut out, "  ", what, value);
+
+    put("type", &asset_type(&described))?;
+
+    let of = match &asset.address.package {
+        Some(package) => format!("{package}, and is removed along with it"),
+        None => String::from("every package"),
+    };
+
+    put("is for", &of)?;
+    put("path", &described.path.to_string_lossy())?;
+    put(
+        "used by",
+        &asset_users(&described).unwrap_or_else(|| String::from("nothing")),
+    )?;
+
+    let mut hints = Hints::default();
+    hints.add("name", format!("stuva asset edit {asset} --as <NAME>"));
+    hints.add("image", format!("stuva asset edit {asset} --path <PATH>"));
+    hints.add("remove", format!("stuva asset rm {asset}"));
     hints.write(&mut out)?;
     Ok(out)
 }
@@ -916,27 +966,38 @@ fn version(
 
     writeln!(out, "    exposes")?;
 
-    for Placed { link, path, .. } in exposed {
+    for (path, link) in once_each(exposed) {
         let origin = match entrypoints.origin(link.dest.as_str()) {
             origin if link.area != Area::Bin || origin == Origin::Automatic => String::new(),
             origin => format!(" ({})", origin.as_str()),
         };
 
         let source = format!("{}{origin}", link.source);
-        exposes(out, "      ", path, link.kind, &source)?;
-
-        // This is not a part of any install, but of what is run by it.
-        if link.area == Area::Bin
-            && let Some((_, choices)) = entrypoints.get(link.dest.as_str(), &[])
-            && let Some(icon) = &choices.icon
-        {
-            let path = app.dirs.icon(&install.name, icon);
-            let path = path.to_string_lossy();
-            exposes(out, "      ", &path, LinkKind::Icon, link.source.as_str())?;
-        }
+        exposes(out, "      ", &path, link.kind, &source)?;
     }
 
     Ok(())
+}
+
+/// Where everything that is exposed is, with icons which only differ in their
+/// size as one.
+fn once_each(placed: &[Placed]) -> Vec<(String, &Link)> {
+    let mut out = Vec::<(String, &Link)>::new();
+
+    for Placed { link, path, .. } in placed {
+        let sized = any_size(link.kind, Path::new(path));
+
+        let path = match sized {
+            Some(sized) => sized.to_string_lossy().into_owned(),
+            None => path.clone(),
+        };
+
+        if !out.iter().any(|(other, _)| *other == path) {
+            out.push((path, link));
+        }
+    }
+
+    out
 }
 
 fn exposes(

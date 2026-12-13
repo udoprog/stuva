@@ -147,7 +147,7 @@ async fn icons() {
         text.contains("nothing that is exposed is different"),
         "{text}"
     );
-    assert!(env.menu_icon().contains("stuva/assets/ed"));
+    assert_eq!(env.menu_icon(), "stuva-ed");
 }
 
 /// A desktop entry which names an icon keeps that, unless there is one that the
@@ -658,10 +658,7 @@ async fn entrypoints_make_everything_again() {
         // The desktop entry runs it by its name, which its icon goes by too.
         (&["edit", "ed", "ed", "--as", "e"][..], "Exec=/root/bin/e\n"),
         (&["edit", "ed", "e", "--title", "E"], "Name=E\n"),
-        (
-            &["edit", "ed", "e", "--icon", "mine.svg"],
-            "Icon=/root/share/stuva/assets/ed/",
-        ),
+        (&["edit", "ed", "e", "--icon", "mine.svg"], "Icon=stuva-e\n"),
         (
             &["edit", "ed", "e", "--reset", "--path", "lib/worker"],
             "Exec=/root/bin/ed\n",

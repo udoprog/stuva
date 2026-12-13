@@ -62,7 +62,8 @@ stuva://asset/<name>              /home/you/.local/share/stuva/assets/<name>
 ```
 
 `prefix` is for the [Wine prefixes](windows.md#where-they-keep-their-files) of a
-package, and `asset` for the [icons](entrypoints.md#icons) that you have chosen.
+package, and `asset` for the files of the [icons](entrypoints.md#icons) that you
+have chosen. The URI of an [asset](entrypoints.md#assets) stands for its file too.
 With `current` as the version, `package` is the directory that the package is
 [run from](strategies.md#the-version-in-use).
 

@@ -21,6 +21,7 @@ mod paths;
 mod prefixes;
 mod recipes;
 mod server;
+mod store;
 mod stored;
 mod trying;
 mod windows;

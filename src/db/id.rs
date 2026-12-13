@@ -11,6 +11,8 @@ use sqll::{Error, TypedStatement};
 /// An identifier that is picked at random.
 pub trait Id: Copy {
     fn from_bits(bits: i64) -> Self;
+
+    fn bits(self) -> i64;
 }
 
 macro_rules! ids {
@@ -23,6 +25,10 @@ macro_rules! ids {
             impl Id for $name {
                 fn from_bits(bits: i64) -> Self {
                     Self(bits)
+                }
+
+                fn bits(self) -> i64 {
+                    self.0
                 }
             }
 
@@ -56,6 +62,8 @@ ids! {
     EntrypointId;
     /// Identifies something that has been installed at some point.
     HistoryId;
+    /// Identifies something that the user has chosen or added.
+    AssetId;
 }
 
 /// A text which is not how an identifier is written.
@@ -111,6 +119,15 @@ where
         let row = taken.bind((id,))?.next().transpose()?;
         Ok(row.is_some_and(|(taken,)| taken))
     })
+}
+
+/// Pick an identifier for something that is inserted later on, which fails if it
+/// is taken after all.
+pub fn fresh<T>() -> Result<T, Error>
+where
+    T: Id,
+{
+    random().map(T::from_bits)
 }
 
 fn pick<T>(

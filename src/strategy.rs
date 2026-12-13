@@ -122,6 +122,17 @@ macro_rules! text {
 text!(Area { Bin = "bin", Data = "data" });
 text!(LinkKind { Symlink = "symlink", Wrapper = "wrapper", WineWrapper = "wine-wrapper", Wine = "wine", Desktop = "desktop", Launcher = "launcher", Icon = "icon" });
 
+/// The theme that every other one falls back to, where there is a directory for
+/// each size that an icon has.
+const THEME: &str = "icons/hicolor/";
+/// What comes between the size and the name of the program that an icon is for.
+const THEMED: &str = "/apps/stuva-";
+
+/// What the icon of a program goes by in the theme.
+pub fn themed_name(program: &str) -> String {
+    format!("stuva-{program}")
+}
+
 /// Something to expose.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Link {
@@ -134,6 +145,24 @@ pub struct Link {
 }
 
 impl Link {
+    /// One of the sizes of the icon that has been chosen for a program, in the
+    /// theme.
+    pub fn themed(program: &Self, size: &str, extension: &str) -> Self {
+        let name = &program.dest;
+
+        Self {
+            area: Area::Data,
+            dest: RelativePathBuf::from(format!("{THEME}{size}{THEMED}{name}.{extension}")),
+            source: program.source.clone(),
+            kind: LinkKind::Icon,
+        }
+    }
+
+    /// Whether this is one of those in the theme.
+    pub fn is_themed(&self) -> bool {
+        self.kind == LinkKind::Icon && self.dest.as_str().starts_with(THEME)
+    }
+
     /// The name of the program which this exposes, or was generated for.
     pub fn program(&self) -> Option<&str> {
         let dest = self.dest.as_str();
@@ -145,7 +174,14 @@ impl Link {
                 .and_then(|name| name.strip_suffix(".desktop")),
             // Those which are files in the package are linked to.
             LinkKind::Icon | LinkKind::Symlink => {
-                let name = dest.strip_prefix("stuva/icons/")?;
+                let themed = || {
+                    let rest = dest
+                        .strip_prefix(THEME)
+                        .filter(|_| self.kind == LinkKind::Icon)?;
+                    Some(rest.split_once(THEMED)?.1)
+                };
+
+                let name = dest.strip_prefix("stuva/icons/").or_else(themed)?;
                 name.strip_suffix(".png")
                     .or_else(|| name.strip_suffix(".svg"))
             }
