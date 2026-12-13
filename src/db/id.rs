@@ -17,7 +17,7 @@ macro_rules! ids {
     ($($(#[$meta:meta])* $name:ident;)*) => {
         $(
             $(#[$meta])*
-            #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+            #[derive(Clone, Copy, PartialEq, Eq, Hash, ::sqll::BindValue, ::sqll::FromColumn)]
             pub struct $name(i64);
 
             impl Id for $name {
@@ -43,27 +43,6 @@ macro_rules! ids {
 
                 fn from_str(text: &str) -> ::std::result::Result<Self, Self::Err> {
                     $crate::db::id::parse(text).map(Self)
-                }
-            }
-
-            impl ::sqll::BindValue for $name {
-                fn bind_value(
-                    &self,
-                    stmt: &mut ::sqll::Statement,
-                    index: ::sqll::Index,
-                ) -> ::sqll::Result<()> {
-                    self.0.bind_value(stmt, index)
-                }
-            }
-
-            impl ::sqll::FromColumn<'_> for $name {
-                type Type = ::sqll::ty::Integer;
-
-                fn from_column(
-                    stmt: &::sqll::Statement,
-                    index: ::sqll::ty::Integer,
-                ) -> ::sqll::Result<Self> {
-                    <i64 as ::sqll::FromColumn>::from_column(stmt, index).map(Self)
                 }
             }
         )*
