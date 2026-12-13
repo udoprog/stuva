@@ -55,9 +55,9 @@ pub struct Opts {
 enum Command {
     /// Install archives, or the latest releases of projects.
     ///
-    /// Each source is the URL or path of a .tar.gz, .zip, .tar.xz or .tar.zst
-    /// archive or of a .deb, .rpm, .msi, .msix or .msixbundle package, or a
-    /// GitHub repository: <owner>/<repo>[@<tag>].
+    /// Each source is the URL or path of a .tar, .tar.gz, .zip, .tar.xz or
+    /// .tar.zst archive or of a .deb, .rpm, .msi, .msix or .msixbundle package,
+    /// or a GitHub repository: <owner>/<repo>[@<tag>].
     #[command(visible_alias = "add")]
     Install {
         /// What to install.
@@ -109,6 +109,27 @@ enum Command {
         source: String,
         #[command(flatten)]
         identity: IdentityArgs,
+    },
+    /// Pick which release asset to use, and configure the pattern for future
+    /// updates.
+    ///
+    /// For an installed package this saves the asset pattern used by `stuva
+    /// update`. For a GitHub repository it opens an interactive picker and
+    /// installs the chosen asset.
+    #[command(visible_alias = "pick")]
+    Asset {
+        /// An installed package name, or a GitHub repository like
+        /// <owner>/<repo>[@<tag>].
+        target: String,
+        /// Set the update pattern directly instead of picking interactively
+        /// (for an installed package).
+        #[arg(value_name = "PATTERN", conflicts_with = "reset")]
+        pattern: Option<String>,
+        /// Forget the remembered asset pattern for an installed package.
+        #[arg(long)]
+        reset: bool,
+        #[command(flatten)]
+        dry: DryRunArgs,
     },
     /// Show what files in a package are used as, or tell what they are.
     ///
@@ -297,6 +318,7 @@ impl Command {
                 "nothing was changed apart from the cache, since this is a dry run",
             ),
             Self::Classify { dry, .. }
+            | Self::Asset { dry, .. }
             | Self::Use { dry, .. }
             | Self::Entry {
                 command:
@@ -634,10 +656,14 @@ struct IdentityArgs {
     /// What to install it as, instead of what is determined from the archive.
     #[arg(long = "as", value_name = "NAME[@VERSION]")]
     name: Option<String>,
-    /// Part of the name of the file to download, for releases where there are
-    /// several to choose from.
-    #[arg(long, value_name = "TEXT")]
+    /// Part of the name or a glob pattern (such as `*-zipapp.tar`) of the file
+    /// to download from a release. This is remembered for future updates.
+    #[arg(long, value_name = "PATTERN")]
     asset: Option<String>,
+    /// Interactively pick which asset to download from a release, and confirm a
+    /// pattern for future updates.
+    #[arg(long, conflicts_with = "asset")]
+    pick: bool,
     /// Install what is for another platform than this one, such as `windows`
     /// or `aarch64-linux`.
     ///
@@ -672,6 +698,7 @@ impl IdentityArgs {
             name,
             version,
             asset: self.asset.clone(),
+            pick: self.pick,
             platform: self.platform,
             desktop: self.menu.desktop(),
             recipe: self.recipe.clone(),
@@ -771,6 +798,10 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 bail!("--entry can only be used with a single source");
             }
 
+            if options.pick && sources.len() > 1 {
+                bail!("--pick can only be used with a single source");
+            }
+
             let sources = sources
                 .into_iter()
                 .map(|text| {
@@ -796,6 +827,48 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
             let text = app.inspect(&source, env, &options).await?;
             ui.close();
             ui.print(&text);
+            Ok(true)
+        }
+        Command::Asset {
+            target,
+            pattern,
+            reset,
+            dry: _,
+        } => {
+            let is_source = target.contains('/') || target.contains("://");
+
+            if is_source {
+                if reset || pattern.is_some() {
+                    bail!(
+                        "--reset and a direct pattern only apply to an installed package; use `stuva install {target} --asset <pattern>` instead"
+                    );
+                }
+
+                let source = Source::parse(&target, fs, env)?;
+                if !matches!(source, Source::Github { .. }) {
+                    bail!("expected an installed package or a GitHub repository like owner/repo");
+                }
+
+                let options = Options {
+                    ask: true,
+                    pick: true,
+                    ..Options::default()
+                };
+
+                let _lock = app.lock().await?;
+                let results = app.install(vec![(target, source)], options).await?;
+                let any = results.iter().any(Result::is_ok);
+                let ok = finish(ui, results);
+
+                if any {
+                    check_path(&app, system);
+                }
+
+                return Ok(ok);
+            }
+
+            let _lock = app.lock().await?;
+            app.set_asset(&target, pattern, reset).await?;
             Ok(true)
         }
         Command::Classify {

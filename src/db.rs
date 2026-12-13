@@ -125,6 +125,8 @@ pub struct Policy {
     pub desktop: Option<bool>,
     /// The recipe to use.
     pub recipe: Option<Choice>,
+    /// The asset pattern or filter to use for future releases.
+    pub asset: Option<String>,
     /// Whether to only unpack it, and expose nothing but what the user has
     /// named.
     pub stow: bool,
@@ -1025,9 +1027,22 @@ impl Db {
             platform: config.get(config::PLATFORM)?,
             desktop: config.get(config::DESKTOP)?,
             recipe: config.get(config::RECIPE)?,
+            asset: config.get(config::ASSET_PATTERN)?,
             stow: config.is(config::STOW)?,
             current: config.get(config::CURRENT)?.unwrap_or_default(),
         })
+    }
+
+    /// Remember or clear the asset pattern for a package.
+    pub(crate) async fn set_asset_pattern(
+        &self,
+        name: String,
+        pattern: Option<String>,
+    ) -> Result<()> {
+        self.write(move |w| {
+            w.configure_package(&name, [config::ASSET_PATTERN.set(pattern.as_ref())])
+        })
+        .await
     }
 
     /// What the user has last been told by the recipe of a package.
@@ -1097,6 +1112,7 @@ impl Db {
                 platform,
                 desktop,
                 recipe,
+                asset,
                 stow,
                 current,
             } = &i.policy;
@@ -1107,6 +1123,7 @@ impl Db {
                     config::PLATFORM.set(platform.as_ref()),
                     config::DESKTOP.set(desktop.as_ref()),
                     config::RECIPE.set(recipe.as_ref()),
+                    config::ASSET_PATTERN.set(asset.as_ref()),
                     config::STOW.flag(*stow),
                     config::CURRENT.set(Some(current).filter(|how| **how != How::default())),
                     config::ADVICE.set(Some(&i.advice).filter(|advice| !advice.is_empty())),
@@ -1482,6 +1499,7 @@ mod tests {
             platform: Some(Platform::WINDOWS),
             desktop: Some(false),
             recipe: Some(Choice::Named(String::from("c"))),
+            asset: Some(String::from("a-*-zipapp.tar")),
             stow: true,
             current: How::Symlink,
         };
@@ -2507,6 +2525,7 @@ mod tests {
                 platform: Some(Platform::WINDOWS),
                 desktop: Some(false),
                 recipe: Some(Choice::None),
+                asset: Some(String::from("a-*.tar")),
                 stow: true,
                 current: How::Copy,
             },
@@ -2522,6 +2541,7 @@ mod tests {
             stored(),
             [
                 r#"advice "b\nc""#,
+                r#"asset_pattern "a-*.tar""#,
                 r#"classified [{"as":"entry","path":"x"}]"#,
                 r#"current "copy""#,
                 "d entrypoint",

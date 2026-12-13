@@ -75,8 +75,10 @@ pub struct Options {
     pub name: Option<String>,
     /// The version to use, rather than the one which is determined.
     pub version: Option<String>,
-    /// Part of the name of the file to download from a release.
+    /// Part of the name or glob pattern of the file to download from a release.
     pub asset: Option<String>,
+    /// Interactively pick which asset to download from a release.
+    pub pick: bool,
     /// The platform to install it for, rather than the one stuva runs on.
     pub platform: Option<Platform>,
     /// Whether to add graphical programs to the menu of applications.
@@ -104,6 +106,7 @@ impl Options {
     fn decides(&self) -> bool {
         self.name.is_some()
             || self.asset.is_some()
+            || self.pick
             || self.platform.is_some()
             || self.desktop.is_some()
             || self.recipe.is_some()
@@ -125,6 +128,8 @@ struct Resolved {
     repo: Option<String>,
     tag: Option<String>,
     asset: Option<String>,
+    /// The asset pattern or filter to remember for future releases.
+    asset_pattern: Option<String>,
     /// The platform to install it for, unless it is the one stuva runs on.
     platform: Option<Platform>,
     /// The release that it is from.
@@ -1149,6 +1154,7 @@ impl App {
             repo: None,
             tag: None,
             asset: None,
+            asset_pattern: None,
             platform: options.platform,
             release: None,
             recipe: options.recipe.clone(),
@@ -1169,10 +1175,26 @@ impl App {
                 let decided = self.decided(&repo, &release.tag_name).await?;
                 let platform = options.platform.or(decided.platform);
                 let recipe = options.recipe.clone().or(decided.recipe);
+                let effective;
+                let effective_options = if options.asset.is_none() && decided.asset.is_some() {
+                    effective = Options {
+                        asset: decided.asset.clone(),
+                        ..options.clone()
+                    };
+                    &effective
+                } else {
+                    options
+                };
 
-                let release = if tag.is_none() && asset.is_none() {
-                    self.fitting(&repo, release, options, platform, recipe.as_ref())
-                        .await?
+                let release = if tag.is_none() && asset.is_none() && !options.pick {
+                    self.fitting(
+                        &repo,
+                        release,
+                        effective_options,
+                        platform,
+                        recipe.as_ref(),
+                    )
+                    .await?
                 } else {
                     release
                 };
@@ -1188,6 +1210,7 @@ impl App {
                         repo: Some(repo),
                         tag: Some(release.tag_name.clone()),
                         asset: Some(found.name),
+                        asset_pattern: decided.asset,
                         platform,
                         release: Some(release),
                         recipe,
@@ -1195,8 +1218,17 @@ impl App {
                     });
                 }
 
-                self.resolve_release(repo, release, options, platform, recipe, task)
-                    .await
+                self.resolve_release(
+                    repo,
+                    release,
+                    effective_options,
+                    platform,
+                    recipe,
+                    options.asset.is_some(),
+                    decided.asset,
+                    task,
+                )
+                .await
             }
         }
     }
@@ -1379,7 +1411,170 @@ impl App {
         );
     }
 
+    /// Interactively pick an asset from `release` using the inline TUI,
+    /// returning the selected asset and confirmed update pattern.
+    async fn pick_asset_interactive(
+        &self,
+        repo: &str,
+        release: &github::Release,
+        current: Option<&str>,
+        task: &Task,
+    ) -> Result<Option<(github::Asset, String)>> {
+        if release.assets.is_empty() {
+            bail!("{} of {repo} has no assets to pick from", release.tag_name);
+        }
+
+        let items = release
+            .assets
+            .iter()
+            .map(|asset| ui::AssetItem {
+                name: asset.name.clone(),
+                size: asset.size,
+                note: (current == Some(asset.name.as_str())).then_some("current"),
+            })
+            .collect::<Vec<_>>();
+
+        let title = format!("Select asset for {} of {repo}", release.tag_name);
+        let tag = release.tag_name.clone();
+        let initial = current.map(str::to_owned);
+        let ui = self.ui.clone();
+
+        task.phase("Waiting");
+        let picked = run_blocking(move || {
+            Ok(ui.pick_asset(&title, &tag, &items, initial.as_deref())?)
+        })
+        .await?;
+
+        let Some(picked) = picked else {
+            return Ok(None);
+        };
+
+        let found = release
+            .asset(&picked.asset)
+            .with_context(|| format!("{} of {repo} has no {}", release.tag_name, picked.asset))?
+            .clone();
+
+        Ok(Some((found, picked.pattern)))
+    }
+
+    /// Configure or interactively pick the update asset pattern for an
+    /// installed package.
+    pub async fn set_asset(
+        &self,
+        package: &str,
+        pattern: Option<String>,
+        reset: bool,
+    ) -> Result<()> {
+        let installs = self.db.installs_of(package).await?;
+
+        let Some(install) = installs.iter().find(|i| i.active).or(installs.first()) else {
+            bail!("{package} is not installed");
+        };
+
+        let Some(repo) = install.repo.as_deref() else {
+            bail!("{package} was not installed from GitHub");
+        };
+
+        let policy = self.db.policy(package).await?;
+
+        if reset {
+            if policy.asset.is_none() {
+                tracing::info!("{package} has no saved asset pattern");
+                return Ok(());
+            }
+
+            self.db.set_asset_pattern(package.to_owned(), None).await?;
+
+            self.ui
+                .done_with(format!("Forgot asset pattern for {package}"), Vec::new());
+            return Ok(());
+        }
+
+        let task = self.ui.task("Resolving", package);
+
+        let release = match self.github.latest(repo).await {
+            Ok(release) => release,
+            Err(err) => match install.tag.as_deref() {
+                Some(tag) => self.github.tagged(repo, tag).await.map_err(|_| err)?,
+                None => return Err(err),
+            },
+        };
+
+        let (chosen_pattern, picked_asset) = if let Some(pattern) = pattern {
+            let trimmed = pattern.trim().to_owned();
+            if trimmed.is_empty() {
+                bail!("asset pattern cannot be empty");
+            }
+
+            let matched = github::matching_assets(&release, &trimmed)?;
+
+            if matched.is_empty() {
+                tracing::warn!(
+                    "{package}: {trimmed:?} matches no assets in {} of {repo}",
+                    release.tag_name
+                );
+            } else if matched.len() > 1 {
+                tracing::warn!(
+                    "{package}: {trimmed:?} matches {} assets in {} of {repo}",
+                    matched.len(),
+                    release.tag_name
+                );
+            }
+
+            let single = match matched.as_slice() {
+                [one] => Some(one.name.clone()),
+                _ => None,
+            };
+
+            (trimmed, single)
+        } else {
+            if !self.ui.is_interactive() {
+                bail!(
+                    "picking an asset interactively requires a terminal; pass a pattern directly with `stuva asset {package} <pattern>`"
+                );
+            }
+
+            let Some((asset, pattern)) = self
+                .pick_asset_interactive(repo, &release, install.asset.as_deref(), &task)
+                .await?
+            else {
+                return Ok(());
+            };
+
+            (pattern, Some(asset.name))
+        };
+
+        self.db
+            .set_asset_pattern(package.to_owned(), Some(chosen_pattern.clone()))
+            .await?;
+
+        let mut details = Vec::new();
+        if let Some(asset_name) = &picked_asset {
+            details.push(ui::Line {
+                tone: ui::Tone::Detail,
+                origin: None,
+                text: format!("matches {asset_name} in {}", release.tag_name),
+            });
+        }
+
+        task.done_with(
+            format!("Saved asset pattern {chosen_pattern:?} for {package}"),
+            details,
+        );
+
+        if let Some(asset_name) = picked_asset
+            && install.asset.as_deref() != Some(asset_name.as_str())
+        {
+            tracing::info!(
+                "{package}: run `stuva install {repo} --force` to install {asset_name} now"
+            );
+        }
+
+        Ok(())
+    }
+
     /// Determine which file of a release to get.
+    #[expect(clippy::too_many_arguments)]
     async fn resolve_release(
         &self,
         repo: String,
@@ -1387,8 +1582,36 @@ impl App {
         options: &Options,
         platform: Option<Platform>,
         mut recipe: Option<Choice>,
+        explicit_asset: bool,
+        saved_asset: Option<String>,
         task: &Task,
     ) -> Result<Resolved> {
+        if options.pick {
+            if !self.ui.is_interactive() {
+                bail!("--pick requires an interactive terminal");
+            }
+
+            let current = options.previous.as_ref().and_then(|i| i.asset.as_deref());
+            let Some((asset, pattern)) = self
+                .pick_asset_interactive(&repo, &release, current, task)
+                .await?
+            else {
+                bail!("asset selection cancelled");
+            };
+
+            return Ok(Resolved {
+                location: locate(&asset)?,
+                repo: Some(repo),
+                tag: Some(release.tag_name.clone()),
+                asset: Some(asset.name),
+                asset_pattern: Some(pattern),
+                platform,
+                release: Some(release),
+                recipe,
+                by_recipe: false,
+            });
+        }
+
         let what = format!("{} of {repo}", release.tag_name);
         let mut picks = Vec::new();
 
@@ -1425,17 +1648,28 @@ impl App {
             recipe = Some(choice);
         }
 
-        let (asset, platform, by_recipe) = match picks.into_iter().next() {
+        let (asset, platform, by_recipe, picked_pattern) = match picks.into_iter().next() {
             Some((recipe, asset)) => {
                 let context = || format!("picking a file by the recipe {}", recipe.name);
-                (asset.with_context(context)?, platform, true)
+                (asset.with_context(context)?, platform, true, None)
             }
             None => {
-                let (asset, platform) = self
+                let (asset, platform, picked_pattern) = self
                     .pick_or_ask(&repo, &release, options, platform, task)
                     .await?;
-                (asset, platform, false)
+                (asset, platform, false, picked_pattern)
             }
+        };
+
+        let asset_pattern = if let Some(pattern) = picked_pattern {
+            Some(pattern)
+        } else if explicit_asset {
+            options
+                .asset
+                .as_deref()
+                .and_then(|filter| github::policy_pattern(filter, &asset, &release))
+        } else {
+            saved_asset
         };
 
         Ok(Resolved {
@@ -1443,6 +1677,7 @@ impl App {
             repo: Some(repo),
             tag: Some(release.tag_name.clone()),
             asset: Some(asset.name),
+            asset_pattern,
             platform,
             release: Some(release),
             recipe,
@@ -1451,7 +1686,8 @@ impl App {
     }
 
     /// Pick a file from a release without any recipe, after asking about it if
-    /// there only is something for Windows.
+    /// there only is something for Windows, or falling back to the interactive
+    /// picker when automatic picking cannot choose one.
     async fn pick_or_ask(
         &self,
         repo: &str,
@@ -1459,19 +1695,38 @@ impl App {
         options: &Options,
         mut platform: Option<Platform>,
         task: &Task,
-    ) -> Result<(github::Asset, Option<Platform>)> {
+    ) -> Result<(github::Asset, Option<Platform>, Option<String>)> {
         let pick = Pick {
             filter: options.asset.as_deref(),
             previous: None,
         };
 
-        if platform.is_none() && options.ask && github::only_for_windows(release, &self.host, pick)
-        {
+        let windows_only = github::only_for_windows(release, &self.host, pick);
+
+        if platform.is_none() && options.ask && windows_only {
             let what = format!("{} of {repo}", release.tag_name);
             platform = self.ask_for_windows(&what, task).await?;
         }
 
-        Ok((self.pick(release, options, platform)?.clone(), platform))
+        match self.pick(release, options, platform) {
+            Ok(asset) => Ok((asset.clone(), platform, None)),
+            Err(err)
+                if options.ask
+                    && self.ui.is_interactive()
+                    && options.asset.is_none()
+                    && !release.assets.is_empty() =>
+            {
+                let current = options.previous.as_ref().and_then(|i| i.asset.as_deref());
+                match self
+                    .pick_asset_interactive(repo, release, current, task)
+                    .await?
+                {
+                    Some((asset, pattern)) => Ok((asset, platform, Some(pattern))),
+                    None => Err(err),
+                }
+            }
+            Err(err) => Err(err),
+        }
     }
 
     fn pick<'a>(
@@ -1493,7 +1748,9 @@ impl App {
     ) -> Result<github::Asset> {
         let files = recipe.files(release).map(|mut files| {
             if let Some(filter) = &options.asset {
-                files.assets.retain(|asset| asset.name.contains(filter));
+                files
+                    .assets
+                    .retain(|asset| github::matches_filter(&asset.name, filter).unwrap_or(false));
             }
 
             if options.pick().only_archives() {
@@ -1712,7 +1969,7 @@ impl App {
                     .pick_or_ask(repo, release, options, resolved.platform, task)
                     .await;
 
-                let (asset, platform) = picked.with_context(|| {
+                let (asset, platform, picked_pattern) = picked.with_context(|| {
                     let reasons = close
                         .iter()
                         .map(|(name, reason)| format!("\n  {name}: {reason}"))
@@ -1723,6 +1980,9 @@ impl App {
 
                 resolved.platform = platform;
                 resolved.by_recipe = false;
+                if let Some(pattern) = picked_pattern {
+                    resolved.asset_pattern = Some(pattern);
+                }
 
                 if resolved.asset.as_ref() != Some(&asset.name) {
                     resolved.location = locate(&asset)?;
@@ -1855,6 +2115,7 @@ impl App {
             platform: resolved.platform,
             desktop,
             recipe: resolved.recipe.clone(),
+            asset: resolved.asset_pattern.clone().or(before.asset.clone()),
             stow,
             current: options.current.unwrap_or(before.current),
         };
@@ -4327,6 +4588,7 @@ impl App {
         let mut unfit = None;
 
         let options = Options {
+            asset: policy.asset.clone(),
             previous: Some(install.clone()),
             ..Options::default()
         };
@@ -4422,6 +4684,10 @@ impl App {
 
                     let result = async {
                         let policy = app.db.policy(&update.install.name).await?;
+                        let options = Options {
+                            asset: policy.asset.clone(),
+                            ..options
+                        };
                         let repo = update.install.repo.clone().unwrap_or_default();
                         let resolved = app
                             .resolve_release(
@@ -4430,6 +4696,8 @@ impl App {
                                 &options,
                                 policy.platform,
                                 policy.recipe,
+                                false,
+                                policy.asset,
                                 &task,
                             )
                             .await?;

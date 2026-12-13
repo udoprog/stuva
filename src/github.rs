@@ -3,6 +3,7 @@
 use core::cmp::Ordering;
 
 use anyhow::{Context, Result, bail};
+use glob::{MatchOptions, Pattern};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
@@ -32,6 +33,8 @@ pub struct Release {
 pub struct Asset {
     pub name: String,
     pub browser_download_url: String,
+    #[serde(default)]
+    pub size: u64,
     /// Only there for what was uploaded since GitHub started calculating it.
     #[serde(default)]
     digest: Option<String>,
@@ -189,6 +192,101 @@ impl Pick<'_> {
     }
 }
 
+const GLOB_OPTIONS: MatchOptions = MatchOptions {
+    case_sensitive: true,
+    require_literal_separator: false,
+    require_literal_leading_dot: false,
+};
+
+/// Whether a filter string contains glob wildcard syntax.
+pub fn is_glob(text: &str) -> bool {
+    text.contains(['*', '?', '['])
+}
+
+/// Compile a glob pattern for matching release asset names.
+pub fn compile_pattern(text: &str) -> Result<Pattern> {
+    Pattern::new(text).with_context(|| format!("{text:?} is not a valid asset pattern"))
+}
+
+/// Test whether an asset name matches a filter (either a glob pattern or a
+/// substring).
+pub fn matches_filter(name: &str, filter: &str) -> Result<bool> {
+    if is_glob(filter) {
+        Ok(compile_pattern(filter)?.matches_with(name, GLOB_OPTIONS))
+    } else {
+        Ok(name.contains(filter))
+    }
+}
+
+/// Find every asset in `release` matched by `filter` (glob pattern, exact name,
+/// or substring).
+pub fn matching_assets<'a>(release: &'a Release, filter: &str) -> Result<Vec<&'a Asset>> {
+    if is_glob(filter) {
+        let pattern = compile_pattern(filter)?;
+        return Ok(release
+            .assets
+            .iter()
+            .filter(|asset| pattern.matches_with(&asset.name, GLOB_OPTIONS))
+            .collect());
+    }
+
+    if let Some(asset) = release.asset(filter) {
+        return Ok(vec![asset]);
+    }
+
+    Ok(release
+        .assets
+        .iter()
+        .filter(|asset| asset.name.contains(filter))
+        .collect())
+}
+
+/// Suggest a glob pattern for matching future releases of `asset` from `tag`.
+pub fn suggest_pattern(asset: &str, tag: &str) -> String {
+    let parsed_tag = Tag::parse(tag);
+
+    let version = if parsed_tag.versioned
+        && !parsed_tag.version.is_empty()
+        && asset.contains(&parsed_tag.version)
+    {
+        Some(parsed_tag.version)
+    } else {
+        let stem = Archive::split_name(asset).map_or(asset, |(stem, _)| stem);
+        identify::parse(stem)
+            .version
+            .filter(|version| !version.is_empty() && asset.contains(version.as_str()))
+    };
+
+    match version {
+        Some(version) => asset
+            .split(&version)
+            .map(Pattern::escape)
+            .collect::<Vec<_>>()
+            .join("*"),
+        None => Pattern::escape(asset),
+    }
+}
+
+/// Derive the asset pattern to remember in package policy for an explicit
+/// `--asset` filter, if one can be safely reused across future releases.
+pub fn policy_pattern(filter: &str, picked: &Asset, release: &Release) -> Option<String> {
+    if is_glob(filter) {
+        return Some(filter.to_owned());
+    }
+
+    if filter == picked.name {
+        let suggested = suggest_pattern(&picked.name, &release.tag_name);
+
+        let unique = matching_assets(release, &suggested)
+            .ok()
+            .is_some_and(|matched| matches!(matched.as_slice(), [one] if one.name == picked.name));
+
+        return unique.then_some(suggested);
+    }
+
+    Some(filter.to_owned())
+}
+
 /// Pick the asset to install from a release.
 pub fn pick<'a>(release: &'a Release, host: &Host, pick: Pick<'_>) -> Result<&'a Asset> {
     let version = Tag::parse(&release.tag_name).version;
@@ -201,30 +299,94 @@ pub fn pick<'a>(release: &'a Release, host: &Host, pick: Pick<'_>) -> Result<&'a
         return Ok(asset);
     }
 
-    // Another one might be called something which has all of this in it.
+    // Explicit exact name: trust the user and let Archive::detect inspect the
+    // downloaded bytes instead of rejecting by filename extension.
     if let Some(filter) = pick.filter
+        && !is_glob(filter)
         && let Some(asset) = release.asset(filter)
-        && is_for(filter, host)
     {
         return Ok(asset);
     }
 
+    // Explicit glob pattern: match directly without gating on known extensions
+    // when unambiguous, falling back to platform scoring only to break ties.
+    if let Some(filter) = pick.filter
+        && is_glob(filter)
+    {
+        let matched = matching_assets(release, filter)?;
+
+        match matched.as_slice() {
+            [] => bail!(
+                "none of the files in {} match {:?}{}",
+                release.tag_name,
+                filter,
+                list(release.assets.iter().map(|asset| asset.name.as_str()))
+            ),
+            [asset] => return Ok(asset),
+            _ => {
+                if let Ok(asset) = pick_scored(&matched, release, host, pick) {
+                    return Ok(asset);
+                }
+
+                bail!(
+                    "several files in {} match {:?}, use --asset or --pick to tell which one{}",
+                    release.tag_name,
+                    filter,
+                    list(matched.iter().map(|asset| asset.name.as_str()))
+                );
+            }
+        }
+    }
+
+    let assets = release
+        .assets
+        .iter()
+        .filter(|asset| {
+            pick.filter
+                .is_none_or(|filter| asset.name.contains(filter))
+        })
+        .collect::<Vec<_>>();
+
+    match pick_scored(&assets, release, host, pick) {
+        Ok(asset) => Ok(asset),
+        Err(err) => {
+            // If the user gave a substring filter that matched asset(s) with
+            // unrecognized extensions, don't reject before magic-byte detection.
+            if let Some(filter) = pick.filter
+                && !only_for_windows(release, host, pick)
+            {
+                match assets.as_slice() {
+                    [asset] => return Ok(asset),
+                    many if many.len() > 1 => bail!(
+                        "several files in {} have {:?} in their name, use --asset or --pick to tell which one{}",
+                        release.tag_name,
+                        filter,
+                        list(many.iter().map(|asset| asset.name.as_str()))
+                    ),
+                    _ => {}
+                }
+            }
+
+            Err(err)
+        }
+    }
+}
+
+fn pick_scored<'a>(
+    assets: &[&'a Asset],
+    release: &'a Release,
+    host: &Host,
+    pick: Pick<'_>,
+) -> Result<&'a Asset> {
     let mut common = Vec::new();
     let mut other = Vec::new();
     let mut packages = Vec::new();
 
-    for asset in &release.assets {
-        if pick
-            .filter
-            .is_some_and(|filter| !asset.name.contains(filter))
-        {
-            continue;
-        }
-
+    for &asset in assets {
         if let Some(score) = score(&asset.name, host) {
             match score.archive {
                 Archive::TarGz | Archive::Zip => common.push((score, asset)),
-                Archive::TarXz | Archive::TarZst => other.push((score, asset)),
+                Archive::TarXz | Archive::TarZst | Archive::Tar => other.push((score, asset)),
                 Archive::Deb
                 | Archive::Rpm
                 | Archive::Msi
@@ -267,7 +429,7 @@ pub fn pick<'a>(release: &'a Release, host: &Host, pick: Pick<'_>) -> Result<&'a
 
     match candidates.as_slice() {
         [] => bail!(
-            "none of the files in {} are a .tar.gz, .zip, .tar.xz, .tar.zst, .deb, .rpm, .msi, .msix or .msixbundle for {host}{}{}{}{}",
+            "none of the files in {} are a .tar, .tar.gz, .zip, .tar.xz, .tar.zst, .deb, .rpm, .msi, .msix or .msixbundle for {host}{}{}{}{}",
             release.tag_name,
             match pick.filter {
                 Some(filter) => format!(" with {filter:?} in its name"),
@@ -347,7 +509,10 @@ pub fn only_for_windows(release: &Release, host: &Host, pick: Pick<'_>) -> bool 
         release
             .assets
             .iter()
-            .filter(|asset| pick.filter.is_none_or(|filter| asset.name.contains(filter)))
+            .filter(|asset| {
+                pick.filter
+                    .is_none_or(|filter| matches_filter(&asset.name, filter).unwrap_or(false))
+            })
             .any(|asset| test(&asset.name))
     };
 
@@ -413,9 +578,10 @@ fn score(name: &str, host: &Host) -> Option<Score> {
         Archive::Zip => 1,
         Archive::TarXz => 2,
         Archive::TarZst => 3,
-        Archive::Deb | Archive::Msi => 4,
-        Archive::Rpm | Archive::Msix => 5,
-        Archive::MsixBundle => 6,
+        Archive::Tar => 4,
+        Archive::Deb | Archive::Msi => 5,
+        Archive::Rpm | Archive::Msix => 6,
+        Archive::MsixBundle => 7,
     };
 
     Some(Score {
@@ -519,6 +685,7 @@ pub(crate) mod tests {
                 .map(|name| Asset {
                     name: (*name).to_owned(),
                     browser_download_url: String::new(),
+                    size: 0,
                     digest: None,
                 })
                 .collect(),
@@ -985,5 +1152,116 @@ pub(crate) mod tests {
         assert!(before(0).is_empty());
         assert!(before(4).is_empty());
         assert!(before(5).is_empty());
+    }
+
+    #[test]
+    fn explicit_asset_bypasses_extension_check() {
+        let assets = [
+            "umu-launcher-1.4.4-zipapp.tar",
+            "umu-launcher-1.4.4-zipapp.tar.sha512sum",
+            "umu-launcher-1.4.4-custom.bundle",
+        ];
+
+        // Exact match with .tar or completely unknown extension is accepted
+        // so Archive::detect can inspect the downloaded bytes.
+        for name in [
+            "umu-launcher-1.4.4-zipapp.tar",
+            "umu-launcher-1.4.4-custom.bundle",
+        ] {
+            let pick = Pick {
+                filter: Some(name),
+                ..Pick::default()
+            };
+            assert_eq!(picked(&HOST, "1.4.4", &assets, pick).as_deref(), Ok(name));
+        }
+
+        // Glob pattern matches directly without requiring a known extension.
+        let pick = Pick {
+            filter: Some("umu-launcher-*-custom.bundle"),
+            ..Pick::default()
+        };
+        assert_eq!(
+            picked(&HOST, "1.4.4", &assets, pick).as_deref(),
+            Ok("umu-launcher-1.4.4-custom.bundle")
+        );
+
+        let pick = Pick {
+            filter: Some("umu-launcher-*-zipapp.tar"),
+            ..Pick::default()
+        };
+        assert_eq!(
+            picked(&HOST, "1.4.4", &assets, pick).as_deref(),
+            Ok("umu-launcher-1.4.4-zipapp.tar")
+        );
+
+        // Unique substring match with unknown extension falls through to Archive::detect.
+        let pick = Pick {
+            filter: Some("custom"),
+            ..Pick::default()
+        };
+        assert_eq!(
+            picked(&HOST, "1.4.4", &assets, pick).as_deref(),
+            Ok("umu-launcher-1.4.4-custom.bundle")
+        );
+
+        // Glob matching multiple assets with a clear scored winner picks it.
+        let pick = Pick {
+            filter: Some("fd-v*-linux-*"),
+            ..Pick::default()
+        };
+        assert_eq!(
+            picked(&HOST, "v10.2.0", FD, pick).as_deref(),
+            Ok("fd-v10.2.0-x86_64-unknown-linux-gnu.tar.gz")
+        );
+
+        // Glob matching nothing errors cleanly.
+        let pick = Pick {
+            filter: Some("nonexistent-*.tar"),
+            ..Pick::default()
+        };
+        let error = picked(&HOST, "1.4.4", &assets, pick).unwrap_err();
+        assert!(error.contains("match"), "{error}");
+    }
+
+    #[test]
+    fn suggests_update_patterns() {
+        use super::{policy_pattern, suggest_pattern};
+
+        assert_eq!(
+            suggest_pattern("umu-launcher-1.4.4-zipapp.tar", "1.4.4"),
+            "umu-launcher-*-zipapp.tar"
+        );
+        assert_eq!(
+            suggest_pattern("fd-v10.2.0-x86_64-unknown-linux-musl.tar.gz", "v10.2.0"),
+            "fd-v*-x86_64-unknown-linux-musl.tar.gz"
+        );
+        assert_eq!(
+            suggest_pattern("bun-linux-x64.zip", "bun-v1.1.0"),
+            "bun-linux-x64.zip"
+        );
+        assert_eq!(
+            suggest_pattern("tool-2.3.4-linux.tar", "nightly"),
+            "tool-*-linux.tar"
+        );
+
+        let rel = release(
+            "1.4.4",
+            &[
+                "umu-launcher-1.4.4-zipapp.tar",
+                "umu-launcher-1.4.4-zipapp.tar.sha512sum",
+            ],
+        );
+        assert_eq!(
+            policy_pattern("umu-launcher-1.4.4-zipapp.tar", &rel.assets[0], &rel).as_deref(),
+            Some("umu-launcher-*-zipapp.tar")
+        );
+        assert_eq!(
+            policy_pattern("umu-launcher-*-zipapp.tar", &rel.assets[0], &rel).as_deref(),
+            Some("umu-launcher-*-zipapp.tar")
+        );
+        assert_eq!(
+            policy_pattern("zipapp", &rel.assets[0], &rel).as_deref(),
+            Some("zipapp")
+        );
     }
 }

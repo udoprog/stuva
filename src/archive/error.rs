@@ -94,7 +94,7 @@ impl fmt::Display for Kind {
             Kind::Unsupported(found) => {
                 write!(
                     f,
-                    "expected a .tar.gz, .zip, .tar.xz or .tar.zst archive, or a .deb, .rpm, .msi, .msix or .msixbundle package, but this is {found}"
+                    "expected a .tar, .tar.gz, .zip, .tar.xz or .tar.zst archive, or a .deb, .rpm, .msi, .msix or .msixbundle package, but this is {found}"
                 )
             }
             Kind::TarRead(format, _) => write!(f, "failed to read {format} archive"),

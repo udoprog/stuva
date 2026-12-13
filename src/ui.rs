@@ -9,8 +9,11 @@
 //! bars at the bottom of it, while what is done and logged scrolls by above
 //! them. Otherwise only the latter is written, one line at a time.
 
+mod picker;
 mod render;
 mod term;
+
+pub use self::picker::{AssetItem, PickedAsset};
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, IsTerminal, Write};
@@ -123,6 +126,9 @@ struct Shared {
     output: Arc<Output>,
     /// Set if there is someone to ask.
     input: Option<Mutex<Input>>,
+    /// Whether stdin, stdout and stderr are a real terminal and `--plain` was
+    /// not passed.
+    interactive: bool,
     tx: Sender<Event>,
     ids: AtomicU64,
     /// Whether to leave out the details of what is done.
@@ -190,6 +196,7 @@ impl Ui {
         Self {
             shared: Arc::new(Shared {
                 output,
+                interactive: interactive && input.is_some(),
                 input: input.map(Mutex::new),
                 tx,
                 ids: AtomicU64::new(0),
@@ -255,6 +262,41 @@ impl Ui {
     pub(crate) fn print_bytes(&self, data: &[u8]) {
         let mut out = lock(&self.shared.output.out);
         _ = out.write_all(data).and_then(|()| out.flush());
+    }
+
+    /// Whether an interactive TUI prompt can be shown on the terminal.
+    pub(crate) fn is_interactive(&self) -> bool {
+        self.shared.interactive
+    }
+
+    /// Show an inline TUI picker to select a release asset and confirm an
+    /// update pattern. Returns `Ok(None)` if not interactive or cancelled.
+    pub(crate) fn pick_asset(
+        &self,
+        title: &str,
+        tag: &str,
+        items: &[AssetItem],
+        initial_selected: Option<&str>,
+    ) -> io::Result<Option<PickedAsset>> {
+        if !self.shared.interactive {
+            return Ok(None);
+        }
+
+        let Some(input) = &self.shared.input else {
+            return Ok(None);
+        };
+
+        let _guard = lock(input);
+        let (tx, rx) = mpsc::channel();
+
+        if self.shared.tx.send(Event::Pause(tx)).is_ok() {
+            _ = rx.recv();
+        }
+
+        let result = picker::run(title, tag, items, initial_selected);
+
+        _ = self.shared.tx.send(Event::Resume);
+        result
     }
 
     /// Ask a question, one at a time. `None` if there is no one to ask, and

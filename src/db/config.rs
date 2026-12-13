@@ -42,6 +42,8 @@ pub const PLATFORM: ConfigKey<Platform> = key("platform");
 pub const DESKTOP: ConfigKey<bool> = key("desktop");
 /// The recipe to use for a package.
 pub const RECIPE: ConfigKey<Choice> = key("recipe");
+/// The asset pattern or filter to use when picking a file from future releases.
+pub const ASSET_PATTERN: ConfigKey<String> = key("asset_pattern");
 /// What the recipe that was used last for a package had to say.
 pub const ADVICE: ConfigKey<String> = key("advice");
 /// Whether a package is only unpacked.

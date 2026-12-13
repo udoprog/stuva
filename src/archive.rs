@@ -27,6 +27,7 @@ type Result<T, E = Error> = core::result::Result<T, E>;
 /// The type of an archive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Archive {
+    Tar,
     TarGz,
     Zip,
     TarXz,
@@ -56,6 +57,7 @@ const EXTS: &[(&str, Archive)] = &[
     (".txz", Archive::TarXz),
     (".tar.zst", Archive::TarZst),
     (".tzst", Archive::TarZst),
+    (".tar", Archive::Tar),
     (".deb", Archive::Deb),
     (".rpm", Archive::Rpm),
     (".msi", Archive::Msi),
@@ -112,7 +114,7 @@ impl Archive {
         };
 
         open()?
-            .take(16)
+            .take(512)
             .read_to_end(&mut magic)
             .map_err(|e| Error::from(Kind::Open(e)).with_path(path))?;
 
@@ -143,6 +145,7 @@ impl Archive {
             [0x7f, b'E', b'L', b'F', ..] => "an ELF binary",
             [b'<', ..] => "a web page",
             [] => "an empty file",
+            head if is_tar(head) => return Ok(Self::Tar),
             _ => "an unknown type of file",
         };
 
@@ -155,7 +158,7 @@ impl Archive {
         match self {
             Self::Deb | Self::Rpm => Some(Os::Linux),
             Self::Msi | Self::Msix | Self::MsixBundle => Some(Os::Windows),
-            Self::TarGz | Self::Zip | Self::TarXz | Self::TarZst => None,
+            Self::Tar | Self::TarGz | Self::Zip | Self::TarXz | Self::TarZst => None,
         }
     }
 
@@ -247,6 +250,7 @@ impl Selection {
             };
 
             match self.archive {
+                Archive::Tar => self::tar::read_plain(fs, path, reader),
                 Archive::TarGz => self::tar_gz::read(fs, path, reader),
                 Archive::Zip => self::zip::read(fs, path, reader),
                 Archive::TarXz => self::tar_xz::read(fs, path, reader),
@@ -292,10 +296,57 @@ fn zip_type(file: Box<dyn ReadFile>) -> Result<Archive> {
     })
 }
 
+/// Whether the first block of a file is a tar header.
+///
+/// POSIX ustar and GNU tar archives carry a magic string at offset 257; older
+/// v7 archives do not, so we fall back to checking the 512-byte header checksum.
+fn is_tar(head: &[u8]) -> bool {
+    if head.len() < 512 {
+        return false;
+    }
+
+    if matches!(head.get(257..263), Some(b"ustar\0" | b"ustar ")) {
+        return true;
+    }
+
+    let Some(&first) = head.first() else {
+        return false;
+    };
+
+    if first == 0 {
+        return false;
+    }
+
+    let Some(field) = head.get(148..156) else {
+        return false;
+    };
+
+    let Ok(text) = core::str::from_utf8(field) else {
+        return false;
+    };
+
+    let trimmed = text.trim_matches(|c: char| c == '\0' || c == ' ');
+    let Ok(expected) = u32::from_str_radix(trimmed, 8) else {
+        return false;
+    };
+
+    let mut unsigned: u32 = 0;
+    let mut signed: i32 = 0;
+
+    for (i, &byte) in head.iter().take(512).enumerate() {
+        let value = if (148..156).contains(&i) { b' ' } else { byte };
+        unsigned = unsigned.wrapping_add(u32::from(value));
+        signed = signed.wrapping_add(i32::from(value as i8));
+    }
+
+    unsigned == expected || u32::try_from(signed).is_ok_and(|s| s == expected)
+}
+
 impl fmt::Display for Archive {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Tar => write!(f, "tar"),
             Self::TarGz => write!(f, "tar.gz"),
             Self::Zip => write!(f, "zip"),
             Self::TarXz => write!(f, "tar.xz"),
@@ -517,6 +568,8 @@ mod tests {
             ("a.txz", Some(("a", Archive::TarXz))),
             ("a.tar.zst", Some(("a", Archive::TarZst))),
             ("a.TZST", Some(("a", Archive::TarZst))),
+            ("a.tar", Some(("a", Archive::Tar))),
+            ("a.TAR", Some(("a", Archive::Tar))),
             ("a_1.0-1_amd64.deb", Some(("a_1.0-1_amd64", Archive::Deb))),
             ("a-1.0-1.x86_64.rpm", Some(("a-1.0-1.x86_64", Archive::Rpm))),
             ("a.MSI", Some(("a", Archive::Msi))),
@@ -530,5 +583,31 @@ mod tests {
         ] {
             assert_eq!(Archive::split_name(name), expected, "{name}");
         }
+    }
+
+    #[test]
+    fn plain_tar() {
+        // GNU tar header (`ustar  \0`)
+        assert_eq!(read(&tar()), Ok((Archive::Tar, String::from("ab"))));
+
+        // POSIX ustar header (`ustar\0`)
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_ustar();
+        header.set_size(2);
+        builder.append_data(&mut header, "hi", &b"hi"[..]).unwrap();
+        let ustar = builder.into_inner().unwrap();
+        assert_eq!(read(&ustar), Ok((Archive::Tar, String::from("hi"))));
+
+        // Legacy v7 tar header (no ustar magic, valid octal checksum)
+        let mut builder = tar::Builder::new(Vec::new());
+        let mut header = tar::Header::new_old();
+        header.set_size(2);
+        builder.append_data(&mut header, "v7", &b"v7"[..]).unwrap();
+        let v7 = builder.into_inner().unwrap();
+        assert_eq!(read(&v7), Ok((Archive::Tar, String::from("v7"))));
+
+        // Random/text 1024 bytes are not misdetected as tar.
+        assert!(read(&[b'x'; 1024]).is_err());
+        assert!(read(&[0u8; 1024]).is_err());
     }
 }

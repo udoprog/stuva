@@ -1,12 +1,14 @@
 //! The tar archive inside of every compressed format.
 
 use std::borrow::Cow;
-use std::io::{self, Read};
+use std::io::{self, BufReader, Read};
+use std::path::Path;
 
 use tar::EntryType;
 
 use super::error::{Error, Kind};
 use super::{Archive, Entry, EntryKind};
+use crate::fs::Filesystem;
 
 type Result<T> = core::result::Result<T, Error>;
 
@@ -45,6 +47,17 @@ where
     fn reader(&mut self) -> &mut dyn Read {
         &mut self.entry
     }
+}
+
+/// Read the entries of an uncompressed tar archive.
+pub(super) fn read_plain(
+    fs: &dyn Filesystem,
+    path: &Path,
+    reader: &mut dyn FnMut(&mut dyn Entry) -> Result<()>,
+) -> Result<()> {
+    let file = fs.open(path).map_err(Kind::Open)?;
+    read(Archive::Tar, BufReader::new(file), reader)?;
+    Ok(())
 }
 
 /// Read the entries of a tar archive which is decompressed by `input`, and
