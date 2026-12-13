@@ -235,6 +235,8 @@ pub async fn describe(app: &App, env: &Env, installs: &[Install]) -> Result<Stri
                 kept::arguments(&undecided_in_any)
             };
 
+            hints.add("undecided", format!("stuva files edit {package}"));
+
             for verb in ["keep", "ignore"] {
                 let command = format!("stuva files {verb} {package}{paths}");
                 hints.add("undecided", command);

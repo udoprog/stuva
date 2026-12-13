@@ -2675,7 +2675,7 @@ impl App {
         let arguments = kept::arguments(shown);
 
         tracing::info!(
-            "{name}: use `stuva files keep {name}{arguments}` to bring them along, or `stuva files ignore {name}{arguments}` if they do not matter"
+            "{name}: use `stuva files keep {name}{arguments}` to bring them along, or `stuva files ignore {name}{arguments}` if they do not matter; `stuva files edit {name}` lets you choose for each of them"
         );
     }
 
@@ -4468,7 +4468,7 @@ impl App {
             let arguments = kept::arguments(undecided.get(..SHOWN).unwrap_or(&undecided));
 
             list.push_str(&format!(
-                "\nuse `stuva files keep {name}{arguments}` to keep what was added or changed in the version that is in use, or `stuva files ignore {name}{arguments}` if it does not matter"
+                "\nuse `stuva files keep {name}{arguments}` to keep what was added or changed in the version that is in use, or `stuva files ignore {name}{arguments}` if it does not matter; `stuva files edit {name}` lets you choose for each of them"
             ));
         }
 

@@ -228,7 +228,9 @@ async fn what_is_hinted_at_works() {
                 .replace("<NAME>", "vodka");
             assert!(!filled.contains('<'), "{command}");
 
-            let env = changed_vodka().await;
+            let mut env = changed_vodka().await;
+            // Leaves what it is given as it is.
+            env.vars.push(("EDITOR", String::from("true")));
             let before = env.ok(&["list"]).await.stdout;
             let args = split(&filled);
             let args = args.iter().map(String::as_str).collect::<Vec<_>>();
@@ -238,7 +240,9 @@ async fn what_is_hinted_at_works() {
                 assert!(!command.contains("--force"), "{command}");
             }
 
-            let output = env.ok(&args).await;
+            // An editor needs someone to use it.
+            let output = env.answer(&args, "").await;
+            assert!(output.ok, "{command}: {output:#?}");
 
             for already in ["already is like that", " is already installed"] {
                 let same = output.stderr.contains(already);

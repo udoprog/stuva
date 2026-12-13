@@ -193,7 +193,7 @@ async fn warned_about_when_left_behind(way: Way) {
     let output = env.ok(&["update"]).await;
     for expected in [
         "app: these were added or changed in 1.0, and are not in 2.0: app.ini, data/my file, logs/ (5 files)\n",
-        "app: use `stuva files keep app app.ini 'data/my file' logs` to bring them along, or `stuva files ignore app app.ini 'data/my file' logs` if they do not matter\n",
+        "app: use `stuva files keep app app.ini 'data/my file' logs` to bring them along, or `stuva files ignore app app.ini 'data/my file' logs` if they do not matter; `stuva files edit app` lets you choose for each of them\n",
     ] {
         assert!(output.stderr.contains(expected), "{output:#?}");
     }
@@ -445,6 +445,7 @@ async fn undecided_in_one_version_holds_up_the_others(way: Way) {
         for expected in [
             "log (added)",
             "`stuva files ignore app log`",
+            "`stuva files edit app` lets you choose",
             "app 2.0 was left as it is, since 1.0 can't be removed",
             "Removed tool 1.0",
             "Removed tool 2.0",

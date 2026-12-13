@@ -36,7 +36,7 @@ of it:
 ```text
 > stuva install ./game-1.3.tar.gz
 warning: game: these were added or changed in 1.2, and are not in 1.3: game.ini, logs/ (1 file), mods/ (2 files)
-· game: use `stuva files keep game game.ini logs mods` to bring them along, or `stuva files ignore game game.ini logs mods` if they do not matter
+· game: use `stuva files keep game game.ini logs mods` to bring them along, or `stuva files ignore game game.ini logs mods` if they do not matter; `stuva files edit game` lets you choose for each of them
 ✓ Installed game 1.3 (game)
   version: 1.2 -> 1.3
 ```
