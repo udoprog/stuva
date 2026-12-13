@@ -31,6 +31,16 @@ const NONE: &str = "none";
 pub struct Edits {
     pub settings: Vec<Setting>,
     pub files: Vec<FileEdit>,
+    /// What else there no longer is.
+    pub removed: Vec<Removed>,
+}
+
+/// Something that is removed, which is not told about any further than that.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Removed {
+    File(PathBuf),
+    Icon(PathBuf),
+    Directory(PathBuf),
 }
 
 /// Something that has been decided, which used to be something else.

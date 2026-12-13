@@ -16,6 +16,7 @@ fn describe(files: Vec<FileEdit>) -> Vec<(Tone, String)> {
     let edits = Edits {
         settings: Vec::new(),
         files,
+        removed: Vec::new(),
     };
 
     let lines = edits.describe().into_iter();
@@ -49,6 +50,7 @@ fn settings() {
             after: String::from("yes"),
         }],
         files: Vec::new(),
+        removed: Vec::new(),
     };
 
     let lines = edits.describe();

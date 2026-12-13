@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use similar::{ChangeTag, TextDiff};
 
-use super::{Edits, FileEdit, Setting};
+use super::{Edits, FileEdit, Removed, Setting};
 use crate::expose::Content;
 use crate::strategy::LinkKind;
 use crate::ui::{Line, Tone, bytes};
@@ -56,9 +56,17 @@ impl Edits {
             only(Tone::Created, |file| file.before.is_none()),
             only(Tone::Removed, |file| file.after.is_none()),
         ] {
+            let files = files.map(|file| (file.path.as_path(), noun(file.kind)));
             list(&mut out, tone, files);
         }
 
+        let removed = self.removed.iter().map(|removed| match removed {
+            Removed::File(path) => (path.as_path(), "file"),
+            Removed::Icon(path) => (path.as_path(), "icon"),
+            Removed::Directory(path) => (path.as_path(), "directory"),
+        });
+
+        list(&mut out, Tone::Removed, removed);
         out
     }
 }
@@ -82,12 +90,15 @@ fn noun(kind: LinkKind) -> &'static str {
 }
 
 /// List files, or how many there are in directories with many of them.
-fn list<'a>(out: &mut Vec<Line>, tone: Tone, files: impl Iterator<Item = &'a FileEdit>) {
-    let mut groups = BTreeMap::<(Option<&Path>, &str), Vec<&FileEdit>>::new();
+fn list<'a>(
+    out: &mut Vec<Line>,
+    tone: Tone,
+    files: impl Iterator<Item = (&'a Path, &'static str)>,
+) {
+    let mut groups = BTreeMap::<(Option<&Path>, &str), Vec<&Path>>::new();
 
-    for file in files {
-        let key = (file.path.parent(), noun(file.kind));
-        groups.entry(key).or_default().push(file);
+    for (path, noun) in files {
+        groups.entry((path.parent(), noun)).or_default().push(path);
     }
 
     for ((parent, noun), files) in groups {
@@ -100,7 +111,7 @@ fn list<'a>(out: &mut Vec<Line>, tone: Tone, files: impl Iterator<Item = &'a Fil
         }
 
         for file in files {
-            put(out, tone, format!("{noun} {}", file.path.display()));
+            put(out, tone, format!("{noun} {}", file.display()));
         }
     }
 }

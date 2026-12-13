@@ -18,7 +18,7 @@ use xxhash_rust::xxh3::xxh3_64;
 use crate::archive::Archive;
 use crate::blocking::run_blocking;
 use crate::db::{ArchiveRow, Db, Sha256};
-use crate::fs::{DirEntry, Filesystem, Kind, WriteFile, optional};
+use crate::fs::{DirEntry, Filesystem, Kind, StagedFs, WriteFile, optional};
 use crate::ui::{self, Task};
 
 /// The extension of files which are being downloaded.
@@ -341,8 +341,8 @@ impl Cache {
     /// anything else that was left behind. Must only be called while holding
     /// the lock on stuva's data, with nothing being downloaded.
     ///
-    /// Returns the number of files that were removed, and how large they were.
-    pub async fn prune(&self, keep: u32, also: &[String]) -> Result<(usize, u64)> {
+    /// Returns what was removed.
+    pub async fn prune(&self, keep: u32, also: &[String]) -> Result<Swept> {
         let retained = self
             .db
             .retained(keep)
@@ -358,36 +358,59 @@ impl Cache {
             .into_iter()
             .partition::<Vec<_>, _>(|row| retained.contains(&row.url));
 
-        let keep = keep.into_iter().map(|row| row.file).collect::<HashSet<_>>();
-        let (fs, dir) = (self.fs.clone(), self.dir.clone());
+        let keep = keep.into_iter().map(|row| row.file).collect();
+        self.remove(keep, remove).await
+    }
 
-        let removed = run_blocking(move || sweep(&*fs, &dir, &keep)).await?;
+    /// Remove everything from the cache. The same goes for this as for
+    /// [`Cache::prune`].
+    pub async fn clear(&self) -> Result<Swept> {
+        let remove = self.db.archives().await?;
+        self.remove(HashSet::new(), remove).await
+    }
+
+    async fn remove(&self, keep: HashSet<String>, remove: Vec<ArchiveRow>) -> Result<Swept> {
+        let (staged, dir) = (StagedFs::new(self.fs.clone()), self.dir.clone());
+
+        let swept = run_blocking(move || {
+            let swept = sweep(&staged, &dir, &keep)?;
+            staged.apply()?;
+            Ok(swept)
+        })
+        .await?;
 
         if !remove.is_empty() {
             let urls = remove.into_iter().map(|row| row.url).collect();
             self.db.delete_archives(urls).await?;
         }
 
-        Ok(removed)
+        Ok(swept)
     }
+}
 
-    /// Remove everything from the cache. The same goes for this as for
-    /// [`Cache::prune`].
-    pub async fn clear(&self) -> Result<(usize, u64)> {
-        let urls = self.db.archives().await?.into_iter().map(|row| row.url);
-        let urls = urls.collect();
-        let (fs, dir) = (self.fs.clone(), self.dir.clone());
+/// What was removed from the cache.
+#[derive(Debug, Default)]
+pub struct Swept {
+    pub files: Vec<PathBuf>,
+    /// How large they were.
+    pub size: u64,
+}
 
-        let removed = run_blocking(move || sweep(&*fs, &dir, &HashSet::new())).await?;
-        self.db.delete_archives(urls).await?;
-        Ok(removed)
+impl Swept {
+    pub fn describe(&self) -> String {
+        let s = if self.files.len() == 1 { "" } else { "s" };
+
+        format!(
+            "Removed {} file{s} ({}) from the cache",
+            self.files.len(),
+            ui::bytes(self.size)
+        )
     }
 }
 
 /// Remove every file in the cache except for those in `keep`.
-fn sweep(fs: &dyn Filesystem, dir: &Path, keep: &HashSet<String>) -> Result<(usize, u64)> {
-    let mut count = 0;
-    let mut size = 0;
+fn sweep(fs: &dyn Filesystem, dir: &Path, keep: &HashSet<String>) -> Result<Swept> {
+    let mut swept = Swept::default();
 
     let entries = optional(fs.read_dir(dir))
         .with_context(|| format!("reading {}", dir.display()))?
@@ -407,13 +430,13 @@ fn sweep(fs: &dyn Filesystem, dir: &Path, keep: &HashSet<String>) -> Result<(usi
 
         fs.remove_file(&path)
             .with_context(|| format!("removing {}", path.display()))?;
-        tracing::debug!("removed {} from the cache", path.display());
 
-        count += 1;
-        size += metadata.size;
+        swept.size = swept.size.saturating_add(metadata.size);
+        swept.files.push(path);
     }
 
-    Ok((count, size))
+    swept.files.sort();
+    Ok(swept)
 }
 
 /// A file being written, which is removed unless it is persisted.

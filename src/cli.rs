@@ -936,7 +936,11 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             let installs = select(&app, &packages).await?;
             let pruned = app.prune(installs, force).await;
 
-            if pruned.installs > 0 || pruned.cached > 0 {
+            if !pruned.cached.files.is_empty() {
+                app.tell_swept(&pruned.cached);
+            }
+
+            if pruned.installs > 0 || pruned.cached.size > 0 {
                 tracing::info!("{}", pruned.freed());
             } else if pruned.errors.is_empty() {
                 tracing::info!("there is nothing to remove");
@@ -1078,8 +1082,8 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             }
             CacheCommand::Clear => {
                 let _lock = app.lock().await?;
-                let (count, size) = app.clear_cache().await?;
-                tracing::info!("removed {count} files ({})", ui::bytes(size));
+                let swept = app.clear_cache().await?;
+                app.tell_swept(&swept);
                 Ok(true)
             }
         },

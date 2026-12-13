@@ -1236,7 +1236,14 @@ async fn prunes_old_versions() {
     let output = env.ok(&["prune", "tool"]).await;
     assert_eq!(
         output.stderr,
-        "✓ Removed tool 1.0\n✓ Removed tool 2.0\n✓ Removed tool 3.0\n· freed 243 B\n"
+        "✓ Removed tool 1.0
+  removed directory /root/share/stuva/packages/tool/1.0
+✓ Removed tool 2.0
+  removed directory /root/share/stuva/packages/tool/2.0
+✓ Removed tool 3.0
+  removed directory /root/share/stuva/packages/tool/3.0
+· freed 243 B
+"
     );
     assert_eq!(env.versions("tool").await, ["4.0", "5.0"]);
     assert_eq!(env.versions("other").await.len(), 3);
@@ -1280,7 +1287,16 @@ async fn pruning_takes_archives_along() {
 
     env.configure("keep_archives = 0\n");
     let output = env.ok(&["prune"]).await;
-    assert!(output.stderr.starts_with("· freed "), "{output:#?}");
+    assert!(
+        output.stderr.starts_with("✓ Removed 1 file ("),
+        "{output:#?}"
+    );
+    assert!(
+        output
+            .stderr
+            .contains("\n  removed file /root/cache/stuva/archives/"),
+        "{output:#?}"
+    );
     assert!(output.stderr.contains(" of it in the cache"), "{output:#?}");
     assert_eq!(env.cached(), [name("2.0"), name("3.0")]);
 
@@ -1337,9 +1353,18 @@ async fn updating_removes_old_versions() {
     // else is touched.
     env.release("tool", "4.0");
     let output = env.ok(&["update"]).await;
-    assert!(output.stderr.ends_with(
-        "✓ Installed tool 4.0, up from 3.0 (tool)\n✓ Removed tool 2.0\n✓ Removed tool 3.0\n· freed 162 B\n"
-    ), "{output:#?}");
+    assert!(
+        output.stderr.ends_with(
+            "✓ Installed tool 4.0, up from 3.0 (tool)
+✓ Removed tool 2.0
+  removed directory /root/share/stuva/packages/tool/2.0
+✓ Removed tool 3.0
+  removed directory /root/share/stuva/packages/tool/3.0
+· freed 162 B
+"
+        ),
+        "{output:#?}"
+    );
     assert_eq!(env.versions("tool").await, ["1.0", "4.0"]);
     assert_eq!(env.versions("other").await.len(), 3);
 

@@ -215,6 +215,22 @@ impl Ui {
         self.shared.quiet.store(quiet, Ordering::Relaxed);
     }
 
+    /// Tell that something is done, followed by the details of it unless those
+    /// are not wanted.
+    pub(crate) fn done_with(&self, text: impl Into<String>, details: Vec<Line>) {
+        let mut lines = vec![Line {
+            tone: Tone::Done,
+            origin: None,
+            text: text.into(),
+        }];
+
+        if !self.shared.quiet.load(Ordering::Relaxed) {
+            lines.extend(details);
+        }
+
+        self.lines(lines);
+    }
+
     /// Write the result of a command, where there might not be anyone left to
     /// read it. The ui has to be closed.
     pub(crate) fn print(&self, text: &str) {
@@ -413,17 +429,7 @@ impl Task {
     /// Tell that a part of the task is done, followed by the details of it
     /// unless those are not wanted.
     pub fn done_with(&self, text: impl Into<String>, details: Vec<Line>) {
-        let mut lines = vec![Line {
-            tone: Tone::Done,
-            origin: None,
-            text: text.into(),
-        }];
-
-        if !self.ui.shared.quiet.load(Ordering::Relaxed) {
-            lines.extend(details);
-        }
-
-        self.ui.lines(lines);
+        self.ui.done_with(text, details);
     }
 
     /// Tell that the task failed.

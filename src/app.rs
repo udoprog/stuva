@@ -27,13 +27,13 @@ use self::staging::{Changing, Prepared, unheard};
 use crate::archive::{Archive, Selection};
 use crate::assets;
 use crate::blocking::run_blocking;
-use crate::cache::{Cache, Cached};
+use crate::cache::{Cache, Cached, Swept};
 use crate::classify::chosen::{Applied, Resolved as Classes, Unused};
 use crate::config::Config;
 use crate::current::{How, Snapshot};
 use crate::db::{Changes, Db, FileRow, Install, InstallId, NewInstall, Placed, Policy, Sha256};
 use crate::dirs::{Dirs, Prefix};
-use crate::edit::{self, Edits, FileEdit};
+use crate::edit::{self, Edits, FileEdit, Removed};
 use crate::entry::{
     self, Choices, Entrypoint, Entrypoints, Exposure, File, Missing, Modified, Names, Origin,
     Wanted,
@@ -320,8 +320,8 @@ pub struct Pruned {
     pub installs: usize,
     /// How large those were.
     pub unpacked: u64,
-    /// How large the archives that were removed from the cache were.
-    pub cached: u64,
+    /// The archives that were removed from the cache.
+    pub cached: Swept,
     /// Why anything else could not be removed.
     pub errors: Vec<anyhow::Error>,
 }
@@ -329,9 +329,9 @@ pub struct Pruned {
 impl Pruned {
     /// Describe how much space was freed.
     pub fn freed(&self) -> String {
-        let total = ui::bytes(self.unpacked.saturating_add(self.cached));
+        let total = ui::bytes(self.unpacked.saturating_add(self.cached.size));
 
-        match self.cached {
+        match self.cached.size {
             0 => format!("freed {total}"),
             cached => format!("freed {total}, {} of it in the cache", ui::bytes(cached)),
         }
@@ -2570,6 +2570,11 @@ impl App {
             exposed.extend(self.db.exposed(install.id).await?);
         }
 
+        self.there(exposed).await
+    }
+
+    /// What there is of something that is recorded as exposed.
+    async fn there(&self, exposed: Vec<Placed>) -> Result<Before> {
         let fs = self.fs.clone();
 
         run_blocking(move || {
@@ -2627,7 +2632,12 @@ impl App {
         );
 
         let files = self.different(name, before, ready).await?;
-        Ok(Edits { settings, files })
+
+        Ok(Edits {
+            settings,
+            files,
+            removed: Vec::new(),
+        })
     }
 
     /// Determine which files are going to be different.
@@ -2799,8 +2809,8 @@ impl App {
 
     /// Remove the icons of a package which no longer are for anything. Whatever
     /// that is because of has already been done, so it does not fail if this
-    /// does.
-    async fn clean_icons(&self, package: &str) {
+    /// does. Returns where they were.
+    async fn clean_icons(&self, package: &str) -> Vec<PathBuf> {
         let result = async {
             let entrypoints = self.db.entrypoints(package).await?;
             let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
@@ -2808,9 +2818,10 @@ impl App {
             run_blocking(move || assets::clean(&*fs, &dirs, &package, &entrypoints)).await
         };
 
-        if let Err(e) = result.await {
+        result.await.unwrap_or_else(|e| {
             tracing::warn!("could not remove icons of {package} that are no longer used: {e:#}");
-        }
+            Vec::new()
+        })
     }
 
     /// Whether the copy of an icon is as it should be.
@@ -3817,40 +3828,53 @@ impl App {
         let dir = self.dirs.install(name, version);
         task.phase("Removing");
 
-        let exposed = self.db.exposed(install.id).await?;
-        let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
-        let (owned, path) = (name.clone(), dir.clone());
         let live = self.live(install).await?;
+        let before = self.there(self.db.exposed(install.id).await?).await?;
+        let nothing = Arc::<[Ready]>::default();
 
-        let size = run_blocking(move || {
-            let size = dir_size(&*fs, &[&path, &live])?;
+        let mut edits = Edits {
+            files: self.different(name, &before, &nothing).await?,
+            ..Edits::default()
+        };
 
-            for placed in exposed {
-                expose::remove(&*fs, &dirs, &owned, Path::new(&placed.path))?;
-            }
+        let size = {
+            let (fs, path) = (self.fs.clone(), dir.clone());
+            run_blocking(move || dir_size(&*fs, &[&path, &live])).await?
+        };
 
-            Ok(size)
-        })
-        .await?;
+        let exposing = self
+            .stage_exposed(self.stage_changes(), name, &nothing, &before)
+            .await?;
 
         let taken = self.take_away(install).await?;
 
         // What is left behind if this is interrupted is replaced if the same
         // version is installed again.
-        let deleted = self.db.delete_install(name.clone(), version.clone()).await;
+        let result = async {
+            self.expose(exposing).await?;
+            self.db.delete_install(name.clone(), version.clone()).await
+        }
+        .await;
 
-        if deleted.is_err()
-            && let Some(taken) = &taken
-        {
-            let (fs, taken) = (self.fs.clone(), taken.clone());
+        if let Err(e) = result {
+            if let Some(taken) = taken {
+                let fs = self.fs.clone();
 
-            if let Err(e) = run_blocking(move || taken.undo(&*fs)).await {
-                tracing::warn!("could not put back what was in use: {e:#}");
+                if let Err(e) = run_blocking(move || taken.undo(&*fs)).await {
+                    tracing::warn!("could not put back what was in use: {e:#}");
+                }
             }
+
+            if let Err(e) = self.restore(name, &before, &[]).await {
+                tracing::warn!("could not restore what was exposed before: {e:#}");
+            }
+
+            return Err(e);
         }
 
-        deleted?;
-        self.clean_icons(name).await;
+        let icons = self.clean_icons(name).await;
+        edits.removed.extend(icons.into_iter().map(Removed::Icon));
+        edits.removed.push(Removed::Directory(dir.clone()));
 
         let fs = self.fs.clone();
 
@@ -3876,7 +3900,12 @@ impl App {
         };
 
         let prefix = prefix.unwrap_or_default();
-        task.done(format!("Removed {name} {version}{prefix}"));
+
+        task.done_with(
+            format!("Removed {name} {version}{prefix}"),
+            edits.describe(),
+        );
+
         Ok(size)
     }
 
@@ -4024,7 +4053,7 @@ impl App {
         }
 
         match self.prune_cache().await {
-            Ok(size) => pruned.cached = size,
+            Ok(swept) => pruned.cached = swept,
             Err(e) => pruned.errors.push(e),
         }
 
@@ -4378,21 +4407,33 @@ impl App {
         Ok(results)
     }
 
-    /// Returns how large what was removed from the cache was.
-    async fn prune_cache(&self) -> Result<u64> {
+    /// Remove the archives that there is no longer any reason to keep.
+    async fn prune_cache(&self) -> Result<Swept> {
         let used = self.used.lock().await;
-        let (count, size) = self.cache.prune(self.config.keep_archives, &used).await?;
+        let swept = self.cache.prune(self.config.keep_archives, &used).await?;
 
-        if count > 0 {
-            tracing::debug!("removed {count} files ({}) from the cache", ui::bytes(size));
+        if !swept.files.is_empty() {
+            tracing::debug!("{}", swept.describe());
         }
 
-        Ok(size)
+        Ok(swept)
     }
 
     /// Remove every archive from the cache.
-    pub async fn clear_cache(&self) -> Result<(usize, u64)> {
+    pub async fn clear_cache(&self) -> Result<Swept> {
         self.cache.clear().await
+    }
+
+    /// Tell what was removed from the cache.
+    pub fn tell_swept(&self, swept: &Swept) {
+        let removed = swept.files.iter().cloned().map(Removed::File).collect();
+
+        let edits = Edits {
+            removed,
+            ..Edits::default()
+        };
+
+        self.ui.done_with(swept.describe(), edits.describe());
     }
 }
 

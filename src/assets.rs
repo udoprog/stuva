@@ -38,18 +38,20 @@ pub fn store(fs: &dyn Filesystem, dirs: &Dirs, package: &str, image: &Image) -> 
 }
 
 /// Remove the icons of a package which are not for any of its entrypoints.
+/// Returns where they were.
 pub fn clean(
     fs: &dyn Filesystem,
     dirs: &Dirs,
     package: &str,
     entrypoints: &Entrypoints,
-) -> Result<()> {
+) -> Result<Vec<PathBuf>> {
     let dir = dirs.assets.join(package);
+    let mut removed = Vec::new();
 
     let Some(entries) =
         optional(fs.read_dir(&dir)).with_context(|| format!("reading {}", dir.display()))?
     else {
-        return Ok(());
+        return Ok(removed);
     };
 
     let used = entrypoints.icons().collect::<Vec<_>>();
@@ -64,10 +66,13 @@ pub fn clean(
         if entry.kind == Kind::File && icon.is_some_and(|icon| !used.contains(&&icon)) {
             fs.remove_file(&entry.path)
                 .with_context(|| format!("removing {}", entry.path.display()))?;
+            removed.push(entry.path);
         }
     }
 
+    removed.sort();
+
     // Only succeeds if there is nothing else in it.
     _ = fs.remove_dir(&dir);
-    Ok(())
+    Ok(removed)
 }

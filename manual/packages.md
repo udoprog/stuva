@@ -280,6 +280,7 @@ previous one are removed:
 ✓ Downloaded ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz (2.1 MiB in 65ms)
 ✓ Installed ripgrep 16.0.0, up from 14.1.1 (rg)
 ✓ Removed ripgrep 14.1.1
+  removed directory /home/you/.local/share/stuva/packages/ripgrep/14.1.1
 · freed 6.6 MiB
 ```
 
@@ -293,11 +294,12 @@ updating, either for every package or for those that you name:
 ```text
 > stuva prune
 ✓ Removed ripgrep 13.0.0
+  removed directory /home/you/.local/share/stuva/packages/ripgrep/13.0.0
 · freed 5.3 MiB
 ```
 
 This also removes archives from [the cache](configuration.md#the-cache) which
-are no longer needed, and what is freed includes those.
+are no longer needed, which are listed as well. What is freed includes those.
 
 There are two installs left of each package, unless you set
 [`keep_versions`](configuration.md) to something else. The one in use is never

@@ -299,6 +299,11 @@ something that you want to keep:
 ```text
 > stuva remove vodka
 ✓ Removed vodka 0.6.1 and its Wine prefix in /home/you/.local/share/stuva/prefixes/vodka
+  removed script /home/you/.local/bin/vodka
+  removed script /home/you/.local/bin/vodka-launcher
+  removed desktop entry /home/you/.local/share/applications/vodka-launcher.desktop
+  removed icon /home/you/.local/share/stuva/icons/vodka-launcher.png
+  removed directory /home/you/.local/share/stuva/packages/vodka/0.6.1
 ```
 
 This does not need `--force`. Links in a prefix are removed, but never what they
