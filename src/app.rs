@@ -434,9 +434,11 @@ impl App {
             None => db,
         };
 
+        let saved_token = github::load_token(&*system.fs, &dirs.github_token());
+
         Ok(Self {
             cache,
-            github: Github::new(client, &config.github_api, &system.env),
+            github: Github::new(client, &config.github_api, &system.env, saved_token),
             fs,
             dry,
             host,
@@ -1553,6 +1555,119 @@ impl App {
             .clone();
 
         Ok(Some((found, picked.pattern)))
+    }
+
+    /// Guide the user through creating a narrow read-only GitHub token, verify
+    /// it against the API, and save it with owner-only permissions.
+    pub async fn login(&self, env: &Env, with_token: bool) -> Result<()> {
+        let token = if with_token {
+            let ui = self.ui.clone();
+            let raw = run_blocking(move || Ok(ui.read_token_stdin()?)).await?;
+            raw.unwrap_or_default()
+        } else {
+            let guide = format!(
+                "\
+To avoid GitHub's 60 requests/hour unauthenticated limit, create a
+read-only fine-grained personal access token (5,000 requests/hour):
+
+  1. Open:
+     {}
+  2. Keep \"Public Repositories (read-only)\" selected — no extra
+     permissions are needed to list and download public releases.
+     (For private repos, choose \"Only select repositories\" with
+     Contents: Read-only.)
+  3. Set an expiration and click \"Generate token\".
+  4. Paste the token below (input is hidden):
+
+",
+                github::TOKEN_URL
+            );
+
+            self.ui.write_err(&guide);
+
+            let ui = self.ui.clone();
+            let entered = run_blocking(move || Ok(ui.prompt_secret("GitHub token: ")?)).await?;
+
+            let Some(entered) = entered else {
+                bail!(
+                    "could not read token interactively; pipe one with `stuva login --with-token`"
+                );
+            };
+
+            entered
+        };
+
+        let token = token.trim();
+        if token.is_empty() {
+            bail!("no token was provided");
+        }
+
+        let task = self.ui.task("Verifying", "GitHub token");
+        let rate = self.github.rate_limit(Some(token)).await?;
+
+        let path = self.dirs.github_token();
+        let (fs, path_clone, token_owned) = (self.fs.clone(), path.clone(), token.to_owned());
+        run_blocking(move || github::save_token(&*fs, &path_clone, &token_owned)).await?;
+
+        task.done_with(
+            format!(
+                "Saved GitHub token ({}/{} requests/hour remaining)",
+                rate.remaining, rate.limit
+            ),
+            vec![ui::Line {
+                tone: ui::Tone::Detail,
+                origin: None,
+                text: format!("stored at {}", path.display()),
+            }],
+        );
+
+        if let Some((var, _)) = github::env_token(env) {
+            tracing::warn!(
+                "{var} is currently set in your environment and takes precedence over the saved token"
+            );
+        }
+
+        Ok(())
+    }
+
+    /// Show GitHub authentication status and current API rate limit.
+    pub async fn login_status(&self) -> Result<String> {
+        let task = self.ui.task("Checking", "GitHub rate limit");
+        let rate = self.github.rate_limit(None).await?;
+        drop(task);
+
+        let auth = match self.github.token_source() {
+            Some(github::TokenSource::Env(var)) => format!("authenticated via {var}"),
+            Some(github::TokenSource::File) => {
+                format!("authenticated via {}", self.dirs.github_token().display())
+            }
+            None => String::from("not authenticated (run `stuva login` to raise the rate limit)"),
+        };
+
+        Ok(format!(
+            "GitHub: {auth}\nRate limit: {}/{} requests/hour remaining\n",
+            rate.remaining, rate.limit
+        ))
+    }
+
+    /// Remove the saved GitHub token file.
+    pub async fn logout(&self, env: &Env) -> Result<()> {
+        let path = self.dirs.github_token();
+        let (fs, path_clone) = (self.fs.clone(), path.clone());
+        let removed = run_blocking(move || github::remove_token(&*fs, &path_clone)).await?;
+
+        if removed {
+            self.ui
+                .done_with("Removed saved GitHub token", Vec::new());
+        } else {
+            tracing::info!("no saved GitHub token at {}", path.display());
+        }
+
+        if let Some((var, _)) = github::env_token(env) {
+            tracing::info!("{var} is still set in your environment");
+        }
+
+        Ok(())
     }
 
     /// Configure or interactively pick the update asset pattern for an

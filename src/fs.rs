@@ -100,6 +100,12 @@ pub trait Filesystem: Send + Sync + 'static {
     /// Create a file, which fails if there is something at the path.
     fn create(&self, path: &Path, executable: bool) -> io::Result<Box<dyn WriteFile>>;
 
+    /// Create a file readable and writable only by its owner (`0o600`), which
+    /// fails if there is something at the path.
+    fn create_private(&self, path: &Path) -> io::Result<Box<dyn WriteFile>> {
+        self.create(path, false)
+    }
+
     /// Create a symbolic link at `path` which leads to `target`.
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()>;
 

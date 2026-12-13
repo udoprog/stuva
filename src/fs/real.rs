@@ -114,6 +114,16 @@ impl Filesystem for RealFs {
         Ok(Box::new(file))
     }
 
+    fn create_private(&self, path: &Path) -> io::Result<Box<dyn WriteFile>> {
+        let file = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+
+        Ok(Box::new(file))
+    }
+
     fn symlink(&self, target: &Path, path: &Path) -> io::Result<()> {
         std::os::unix::fs::symlink(target, path)
     }

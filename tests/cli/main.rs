@@ -13,6 +13,7 @@ mod fixtures;
 mod icons;
 mod info;
 mod inspect;
+mod login;
 mod moving;
 mod naming;
 mod packages;

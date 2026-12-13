@@ -328,6 +328,64 @@ impl Ui {
         result
     }
 
+    /// Write plain text to standard error, pausing active tasks first.
+    pub(crate) fn write_err(&self, text: &str) {
+        let (tx, rx) = mpsc::channel();
+
+        if self.shared.tx.send(Event::Pause(tx)).is_ok() {
+            _ = rx.recv();
+        }
+
+        {
+            let mut err = lock(&self.shared.output.err);
+            _ = err.write_all(text.as_bytes()).and_then(|()| err.flush());
+        }
+
+        _ = self.shared.tx.send(Event::Resume);
+    }
+
+    /// Prompt for a secret value (such as an API token) without echoing it to
+    /// the terminal. In non-interactive test harnesses with scripted input,
+    /// reads a line from the configured input stream.
+    pub(crate) fn prompt_secret(&self, prompt: &str) -> io::Result<Option<String>> {
+        if self.shared.interactive {
+            let Some(input) = &self.shared.input else {
+                return Ok(None);
+            };
+
+            let _guard = lock(input);
+            let (tx, rx) = mpsc::channel();
+
+            if self.shared.tx.send(Event::Pause(tx)).is_ok() {
+                _ = rx.recv();
+            }
+
+            let result = read_secret_tty(prompt, &self.shared.output.err);
+
+            _ = self.shared.tx.send(Event::Resume);
+            return result;
+        }
+
+        match self.prompt(|ask| ask(prompt))? {
+            Some(answer) => Ok(answer),
+            None => Ok(None),
+        }
+    }
+
+    /// Read a token from standard input (used by `--with-token`).
+    pub(crate) fn read_token_stdin(&self) -> io::Result<Option<String>> {
+        if let Some(input) = &self.shared.input {
+            let mut input = lock(input);
+            let mut line = String::new();
+            let read = input.read_line(&mut line)?;
+            return Ok((read > 0).then(|| line.trim().to_owned()));
+        }
+
+        let mut line = String::new();
+        let read = io::stdin().lock().read_line(&mut line)?;
+        Ok((read > 0).then(|| line.trim().to_owned()))
+    }
+
     /// Ask a question, one at a time. `None` if there is no one to ask, and
     /// anything other than a yes is a no. This blocks.
     pub(crate) fn confirm(&self, question: &str) -> io::Result<Option<bool>> {
@@ -646,6 +704,65 @@ fn run(rx: &Receiver<Event>, interactive: bool, output: &Output) {
     }
 
     output.lines(&mut lines);
+}
+
+fn read_secret_tty(
+    prompt: &str,
+    err: &Mutex<Box<dyn Write + Send>>,
+) -> io::Result<Option<String>> {
+    use ratatui::crossterm::event::{self, Event as KeyEvt, KeyCode, KeyEventKind, KeyModifiers};
+    use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
+
+    struct Guard;
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            _ = disable_raw_mode();
+        }
+    }
+
+    {
+        let mut err = lock(err);
+        write!(err, "{prompt}")?;
+        err.flush()?;
+    }
+
+    enable_raw_mode()?;
+    let _guard = Guard;
+
+    let mut value = String::new();
+    let result = loop {
+        if let KeyEvt::Key(key) = event::read()? {
+            if key.kind == KeyEventKind::Release {
+                continue;
+            }
+
+            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+
+            match key.code {
+                KeyCode::Enter => break Some(value.trim().to_owned()),
+                KeyCode::Esc => break None,
+                KeyCode::Char('c') if ctrl => break None,
+                KeyCode::Char('u') if ctrl => value.clear(),
+                KeyCode::Backspace => {
+                    value.pop();
+                }
+                KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
+                    value.push(c);
+                }
+                _ => {}
+            }
+        }
+    };
+
+    drop(_guard);
+
+    {
+        let mut err = lock(err);
+        writeln!(err)?;
+        err.flush()?;
+    }
+
+    Ok(result)
 }
 
 /// Make text from elsewhere safe to write to a terminal.

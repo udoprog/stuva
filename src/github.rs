@@ -1,6 +1,8 @@
 //! Reading releases from GitHub, and picking what to download from them.
 
 use core::cmp::Ordering;
+use std::io::ErrorKind;
+use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 use glob::{MatchOptions, Pattern};
@@ -10,6 +12,7 @@ use serde::Deserialize;
 
 use crate::archive::Archive;
 use crate::db::Sha256;
+use crate::fs::Filesystem;
 use crate::identify::{self, Parsed, Tag};
 use crate::platform::{Host, Libc, Platform};
 use crate::system::Env;
@@ -17,6 +20,95 @@ use crate::version;
 
 /// The environment variables which might have a token, in order of preference.
 const TOKENS: &[&str] = &["GITHUB_TOKEN", "GH_TOKEN"];
+
+/// URL for creating a fine-grained GitHub personal access token with minimal
+/// read-only access to public repositories.
+pub const TOKEN_URL: &str = "https://github.com/settings/personal-access-tokens/new?name=stuva&description=Read-only+public+releases+for+stuva";
+
+/// Where an active GitHub token came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenSource {
+    Env(&'static str),
+    File,
+}
+
+/// Core REST API rate-limit status returned by GitHub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RateLimit {
+    pub limit: u64,
+    pub remaining: u64,
+}
+
+#[derive(Deserialize)]
+struct RateLimitResponse {
+    resources: RateLimitResources,
+}
+
+#[derive(Deserialize)]
+struct RateLimitResources {
+    core: RateLimitCore,
+}
+
+#[derive(Deserialize)]
+struct RateLimitCore {
+    limit: u64,
+    remaining: u64,
+}
+
+/// Load a saved GitHub token from `path`, returning `None` if the file does not
+/// exist or is empty.
+pub fn load_token(fs: &dyn Filesystem, path: &Path) -> Option<String> {
+    let text = fs.read_to_string(path).ok()?;
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Save a GitHub token to `path` with owner-only (`0o600`) permissions.
+pub fn save_token(fs: &dyn Filesystem, path: &Path, token: &str) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        fs.create_dir_all(parent)
+            .with_context(|| format!("creating {}", parent.display()))?;
+    }
+
+    let tmp = path.with_extension("tmp");
+    _ = fs.remove_file(&tmp);
+
+    let write = (|| -> std::io::Result<()> {
+        let mut file = fs.create_private(&tmp)?;
+        file.write_all(token.as_bytes())?;
+        file.write_all(b"\n")?;
+        file.flush()
+    })();
+
+    if let Err(err) = write {
+        _ = fs.remove_file(&tmp);
+        return Err(err).with_context(|| format!("writing {}", path.display()));
+    }
+
+    if let Err(err) = fs.rename(&tmp, path) {
+        _ = fs.remove_file(&tmp);
+        return Err(err).with_context(|| format!("saving {}", path.display()));
+    }
+
+    Ok(())
+}
+
+/// Remove the saved GitHub token file, returning whether one existed.
+pub fn remove_token(fs: &dyn Filesystem, path: &Path) -> Result<bool> {
+    match fs.remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err).with_context(|| format!("removing {}", path.display())),
+    }
+}
+
+/// Check if an environment variable provides a GitHub token.
+pub fn env_token(env: &Env) -> Option<(&'static str, String)> {
+    TOKENS.iter().find_map(|&name| {
+        let value = env.var(name)?.to_str()?.trim();
+        (!value.is_empty()).then(|| (name, value.to_owned()))
+    })
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Release {
@@ -64,21 +156,52 @@ impl Release {
 pub struct Github {
     client: Client,
     api: String,
-    token: Option<String>,
+    token: Option<(String, TokenSource)>,
 }
 
 impl Github {
-    pub fn new(client: Client, api: &str, env: &Env) -> Self {
-        let token = TOKENS
-            .iter()
-            .find_map(|name| env.var(name)?.to_str())
-            .map(str::to_owned);
+    pub fn new(client: Client, api: &str, env: &Env, saved_token: Option<String>) -> Self {
+        let token = env_token(env)
+            .map(|(name, value)| (value, TokenSource::Env(name)))
+            .or_else(|| {
+                saved_token
+                    .map(|t| t.trim().to_owned())
+                    .filter(|t| !t.is_empty())
+                    .map(|t| (t, TokenSource::File))
+            });
 
         Self {
             client,
             api: api.trim_end_matches('/').to_owned(),
             token,
         }
+    }
+
+    /// Where the currently configured token came from, if any.
+    pub fn token_source(&self) -> Option<TokenSource> {
+        self.token.as_ref().map(|(_, source)| *source)
+    }
+
+    /// Query the core API rate limit, optionally overriding the token to verify
+    /// a candidate credential before saving it.
+    pub async fn rate_limit(&self, token_override: Option<&str>) -> Result<RateLimit> {
+        let auth = match token_override {
+            Some(token) => Some((token, None)),
+            None => self
+                .token
+                .as_ref()
+                .map(|(token, source)| (token.as_str(), Some(*source))),
+        };
+
+        let response: RateLimitResponse = self
+            .get_with("rate_limit", auth)
+            .await?
+            .context("GitHub did not return rate limit information")?;
+
+        Ok(RateLimit {
+            limit: response.resources.core.limit,
+            remaining: response.resources.core.remaining,
+        })
     }
 
     /// The release which is marked as the latest one.
@@ -108,6 +231,21 @@ impl Github {
     where
         T: for<'de> Deserialize<'de>,
     {
+        let auth = self
+            .token
+            .as_ref()
+            .map(|(token, source)| (token.as_str(), Some(*source)));
+        self.get_with(path, auth).await
+    }
+
+    async fn get_with<T>(
+        &self,
+        path: &str,
+        auth: Option<(&str, Option<TokenSource>)>,
+    ) -> Result<Option<T>>
+    where
+        T: for<'de> Deserialize<'de>,
+    {
         let url = format!("{}/{path}", self.api);
         tracing::debug!("requesting {url}");
 
@@ -117,7 +255,7 @@ impl Github {
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28");
 
-        if let Some(token) = &self.token {
+        if let Some((token, _)) = auth {
             request = request.bearer_auth(token);
         }
 
@@ -141,19 +279,27 @@ impl Github {
         {
             bail!(
                 "GitHub does not allow any more requests for now, {}",
-                if self.token.is_some() {
+                if auth.is_some() {
                     "try again later"
                 } else {
-                    "try again later or set GITHUB_TOKEN"
+                    "try again later, run `stuva login`, or set GITHUB_TOKEN"
                 }
             );
         }
 
         match status {
             StatusCode::NOT_FOUND => return Ok(None),
-            StatusCode::UNAUTHORIZED if self.token.is_some() => {
-                bail!("GitHub rejected the token in GITHUB_TOKEN or GH_TOKEN")
-            }
+            StatusCode::UNAUTHORIZED if auth.is_some() => match auth.and_then(|(_, s)| s) {
+                Some(TokenSource::Env(name)) => {
+                    bail!("GitHub rejected the token in {name}")
+                }
+                Some(TokenSource::File) => {
+                    bail!(
+                        "GitHub rejected the saved token; run `stuva login` to replace it or `stuva logout` to remove it"
+                    )
+                }
+                None => bail!("GitHub rejected the token (401 Unauthorized)"),
+            },
             status if !status.is_success() => bail!("requesting {url}: {status}"),
             _ => {}
         }

@@ -213,6 +213,11 @@ impl Dirs {
         })
     }
 
+    /// The path of the saved GitHub token file.
+    pub fn github_token(&self) -> PathBuf {
+        self.config.join("stuva/github_token")
+    }
+
     /// The directory of an area.
     pub fn area(&self, area: Area) -> &Path {
         match area {

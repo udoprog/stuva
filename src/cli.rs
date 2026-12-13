@@ -323,6 +323,22 @@ enum Command {
     },
     /// List what `stuva://` URIs stand for.
     Paths,
+    /// Log in to GitHub to raise API rate limits when checking releases.
+    ///
+    /// Guides you through creating a read-only fine-grained personal access
+    /// token, verifies it against the GitHub API, and saves it with owner-only
+    /// permissions.
+    Login {
+        /// Read the token from standard input instead of prompting
+        /// interactively.
+        #[arg(long, conflicts_with = "status")]
+        with_token: bool,
+        /// Show whether a GitHub token is active and check its rate limit.
+        #[arg(long)]
+        status: bool,
+    },
+    /// Remove the saved GitHub token.
+    Logout,
     /// Update stuva itself to the latest release.
     SelfUpdate {
         /// Install the latest release even if it is not newer.
@@ -1352,6 +1368,20 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 Ok(true)
             }
         },
+        Command::Login { with_token, status } => {
+            if status {
+                let text = app.login_status().await?;
+                ui.close();
+                ui.print(&text);
+            } else {
+                app.login(env, with_token).await?;
+            }
+            Ok(true)
+        }
+        Command::Logout => {
+            app.logout(env).await?;
+            Ok(true)
+        }
         // Dealt with above, since they need none of the rest.
         Command::Path { .. } | Command::Paths | Command::SelfUpdate { .. } => Ok(true),
     }

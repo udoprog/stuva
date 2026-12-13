@@ -38,6 +38,10 @@ struct State {
     releases: BTreeMap<String, Vec<Value>>,
     files: BTreeMap<String, Vec<u8>>,
     downloads: usize,
+    /// Accepted Bearer tokens (if set, other tokens receive 401).
+    valid_tokens: Vec<String>,
+    /// Bearer tokens seen on incoming API requests.
+    seen_auth: Vec<Option<String>>,
 }
 
 pub struct Server {
@@ -70,6 +74,20 @@ impl Server {
     /// The number of files which have been downloaded.
     pub fn downloads(&self) -> usize {
         self.state.lock().unwrap().downloads
+    }
+
+    /// Register a valid GitHub Bearer token for API requests.
+    pub fn accept_token(&self, token: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .valid_tokens
+            .push(token.to_owned());
+    }
+
+    /// Return the Bearer tokens observed on `/api/...` requests so far.
+    pub fn seen_auth(&self) -> Vec<Option<String>> {
+        self.state.lock().unwrap().seen_auth.clone()
     }
 
     pub fn file(&self, name: &str, data: Vec<u8>) {
@@ -112,6 +130,7 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
     reader.read_line(&mut request).unwrap();
 
     let mut matches = None;
+    let mut auth = None;
 
     loop {
         let mut line = String::new();
@@ -121,10 +140,15 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
             break;
         }
 
-        if let Some((name, value)) = line.split_once(':')
-            && name.eq_ignore_ascii_case("if-none-match")
-        {
-            matches = Some(value.trim().to_owned());
+        if let Some((name, value)) = line.split_once(':') {
+            if name.eq_ignore_ascii_case("if-none-match") {
+                matches = Some(value.trim().to_owned());
+            } else if name.eq_ignore_ascii_case("authorization") {
+                auth = value
+                    .trim()
+                    .strip_prefix("Bearer ")
+                    .map(str::to_owned);
+            }
         }
     }
 
@@ -133,6 +157,7 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
 
     let mut state = state.lock().unwrap();
     let mut etag = String::new();
+    let mut unauthorized = false;
 
     let found = if let Some(name) = path.strip_prefix("/files/") {
         let file = state.files.get(name).cloned();
@@ -144,12 +169,34 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
 
         file
     } else {
-        api(&state, path).map(|value| value.to_string().into_bytes())
+        state.seen_auth.push(auth.clone());
+
+        if let Some(token) = &auth
+            && !state.valid_tokens.is_empty()
+            && !state.valid_tokens.iter().any(|valid| valid == token)
+        {
+            unauthorized = true;
+            None
+        } else if path == "/api/rate_limit" {
+            let limit = if auth.is_some() { 5000 } else { 60 };
+            let body = json!({
+                "resources": {
+                    "core": {
+                        "limit": limit,
+                        "remaining": limit,
+                    }
+                }
+            });
+            Some(body.to_string().into_bytes())
+        } else {
+            api(&state, path).map(|value| value.to_string().into_bytes())
+        }
     };
 
     drop(state);
 
     let (status, body) = match found {
+        _ if unauthorized => ("401 Unauthorized", Vec::new()),
         Some(..) if matches == Some(format!("\"{etag}\"")) => ("304 Not Modified", Vec::new()),
         Some(body) => ("200 OK", body),
         None => ("404 Not Found", Vec::new()),
