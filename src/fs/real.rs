@@ -73,6 +73,10 @@ impl Filesystem for RealFs {
     }
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        // On macOS, `realpath(3)` can succeed on paths that traverse `..`
+        // through a non-directory (or a symlink to one), whereas `stat(2)`
+        // enforces `ENOTDIR` on every intermediate component.
+        fs::metadata(path)?;
         fs::canonicalize(path)
     }
 

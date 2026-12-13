@@ -345,6 +345,13 @@ fn links(env: &Env) {
     assert_eq!(real.unwrap(), env.path("dir/file"));
     let error = env.fs.canonicalize(&env.path("dangling")).unwrap_err();
     assert_eq!(error.kind(), NotFound);
+    let error = env.fs.canonicalize(&env.path("link/../dir")).unwrap_err();
+    assert_eq!(error.kind(), NotADirectory);
+    let error = env
+        .fs
+        .canonicalize(&env.path("dir/file/../file"))
+        .unwrap_err();
+    assert_eq!(error.kind(), NotADirectory);
 
     let target = env.fs.read_link(&env.path("link")).unwrap();
     assert_eq!(target, Path::new("dir/file"));
