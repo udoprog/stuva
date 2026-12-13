@@ -5,12 +5,13 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result, anyhow, bail};
+use because::Context;
 use relative_path::{RelativePath, RelativePathBuf};
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::archive::Selection;
 use crate::db::{Checksum, FileRow};
+use crate::error::{Error, Message, Result, fail};
 use crate::fs::{Elsewhere, Filesystem, Kind, StagedFs};
 use crate::tree::{NodeKind, Tree};
 
@@ -32,12 +33,16 @@ pub fn unpack(
     progress: &dyn Fn(u64),
 ) -> Result<Vec<FileRow>> {
     if let Some((name, reason)) = tree.rejected.first() {
-        bail!("{name} can't be unpacked, {reason}");
+        fail!(Message::CantUnpack {
+            name: name.clone(),
+            reason
+        });
     }
 
     let create = |dir: &Path| {
-        fs.create_dir_all(dir)
-            .with_context(|| format!("creating {}", dir.display()))
+        fs.create_dir_all(dir).with_context(|| Message::Creating {
+            path: dir.to_owned(),
+        })
     };
 
     create(dest)?;
@@ -78,18 +83,27 @@ pub fn unpack(
             let row = rows
                 .get(target)
                 .cloned()
-                .ok_or_else(|| anyhow!("{path} links to {target}, which is not there"))?;
+                .with_context(|| Message::LinksToNothing {
+                    path: path.to_owned(),
+                    target: target.clone(),
+                })?;
 
             fs.hard_link(&target.to_path(dest), &to)
-                .with_context(|| format!("creating {}", to.display()))?;
+                .with_context(|| Message::Creating {
+                    path: to.to_owned(),
+                })?;
 
             FileRow {
                 path: path.as_str().to_owned(),
                 ..row
             }
         } else {
-            let creating = || format!("creating {}", to.display());
-            let unpacking = || format!("unpacking {path}");
+            let creating = || Message::Creating {
+                path: to.to_owned(),
+            };
+            let unpacking = || Message::Unpacking {
+                path: path.to_owned(),
+            };
 
             // Never follows links, or replaces anything.
             let (size, checksum) = match staged {
@@ -126,7 +140,11 @@ pub fn unpack(
 
             FileRow {
                 path: path.as_str().to_owned(),
-                size: i64::try_from(size)?,
+                size: i64::try_from(size)
+                    .ok()
+                    .with_context(|| Message::TooLarge {
+                        path: path.to_owned(),
+                    })?,
                 executable: node.executable,
                 checksum: Some(checksum),
                 target: None,
@@ -134,11 +152,11 @@ pub fn unpack(
         };
 
         rows.insert(path.to_owned(), row);
-        Ok::<_, anyhow::Error>(())
+        Ok::<_, Error>(())
     })?;
 
     if rows.len() != entries.len() {
-        bail!("the archive changed while it was being unpacked");
+        fail!(Message::ArchiveChanged);
     }
 
     // Links come last so that nothing is ever written through one.
@@ -150,7 +168,9 @@ pub fn unpack(
         }
 
         fs.symlink(Path::new(target), &to)
-            .with_context(|| format!("creating {}", to.display()))?;
+            .with_context(|| Message::Creating {
+                path: to.to_owned(),
+            })?;
 
         rows.insert(
             path.to_owned(),
@@ -166,15 +186,17 @@ pub fn unpack(
 
     // Where links lead has been checked by name, but links through other links
     // can still end up somewhere else.
-    let root = fs
-        .canonicalize(dest)
-        .with_context(|| format!("reading {}", dest.display()))?;
+    let root = fs.canonicalize(dest).with_context(|| Message::Reading {
+        path: dest.to_owned(),
+    })?;
 
     for (path, _) in links {
         if let Ok(real) = fs.canonicalize(&path.to_path(dest))
             && !real.starts_with(&root)
         {
-            bail!("{path} links to something outside of the archive");
+            fail!(Message::LinksOutside {
+                path: path.to_owned()
+            });
         }
     }
 
@@ -222,14 +244,17 @@ fn read_later(
             .read(&*fs, &archive, &mut |entry| {
                 if index == position {
                     let mut data = Vec::new();
-                    entry.reader().read_to_end(&mut data)?;
+                    entry
+                        .reader()
+                        .read_to_end(&mut data)
+                        .context(Message::ReadingArchive)?;
                     found = Some(data);
                 }
 
                 index += 1;
-                Ok::<_, anyhow::Error>(())
+                Ok::<_, Error>(())
             })
-            .map_err(|e| io::Error::other(format!("{e:#}")))?;
+            .map_err(|e| io::Error::other(format!("{:#}", anyhow::Error::from(e))))?;
 
         found.ok_or_else(|| ErrorKind::NotFound.into())
     })
@@ -264,13 +289,17 @@ pub fn has_files(
         index += 1;
 
         if let Some(path) = entries.get(&at).filter(|_| same) {
-            let (_, checksum) = copy(entry.reader(), &mut io::sink(), progress)
-                .with_context(|| format!("reading {path}"))?;
+            let (_, checksum) =
+                copy(entry.reader(), &mut io::sink(), progress).with_context(|| {
+                    Message::Reading {
+                        path: PathBuf::from(path.as_str()),
+                    }
+                })?;
 
             same = installed.remove(path.as_str()) == Some(checksum);
         }
 
-        Ok::<_, anyhow::Error>(())
+        Ok::<_, Error>(())
     })?;
 
     Ok(same && installed.is_empty())
@@ -337,9 +366,9 @@ pub fn unpacked_at(fs: &dyn Filesystem, dir: &Path, rows: &[FileRow]) -> Result<
     for row in rows.iter().filter(|row| row.checksum.is_some()) {
         let path = RelativePath::new(&row.path).to_path(dir);
 
-        let metadata = fs
-            .metadata(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
+        let metadata = fs.metadata(&path).with_context(|| Message::Reading {
+            path: path.to_owned(),
+        })?;
 
         last = last.max(metadata.changed);
     }
@@ -349,7 +378,9 @@ pub fn unpacked_at(fs: &dyn Filesystem, dir: &Path, rows: &[FileRow]) -> Result<
 
 /// Whether what is at a path is the same as something that was unpacked.
 pub fn is_unpacked(fs: &dyn Filesystem, path: &Path, row: &FileRow) -> Result<bool> {
-    is_row(fs, path, row).with_context(|| format!("reading {}", path.display()))
+    is_row(fs, path, row).with_context(|| Message::Reading {
+        path: path.to_owned(),
+    })
 }
 
 fn is_row(fs: &dyn Filesystem, path: &Path, row: &FileRow) -> std::io::Result<bool> {

@@ -14,7 +14,7 @@ use crate::blocking::run_blocking;
 use crate::current::How;
 use crate::db::{FileRow, Install, Placed, Policy};
 use crate::entry::{Choices, Entrypoints, Exposure, Kind, Origin};
-use crate::error::{Message, fail};
+use crate::error::{self, Message, fail};
 use crate::expose::{any_size, argument, shown_in_menu};
 use crate::hex;
 use crate::hint::{self, Hints};
@@ -921,7 +921,7 @@ pub async fn files(app: &App, spec: &str, paths: &[String]) -> Result<String> {
     let paths = paths
         .iter()
         .map(|text| app::inside(name, text))
-        .collect::<Result<Vec<_>>>()?;
+        .collect::<error::Result<Vec<_>>>()?;
 
     let mut files = app.db.files(install.id).await?;
 

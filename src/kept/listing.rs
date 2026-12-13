@@ -7,10 +7,11 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-use anyhow::{Context, Result, bail};
+use because::Context;
 
 use super::Decision;
 use crate::app::inside;
+use crate::error::{Message, Result, fail};
 
 /// How many of the files that a line is about to name.
 const FILES: usize = 10;
@@ -125,16 +126,20 @@ pub fn parse(name: &str, text: &str) -> Result<BTreeMap<String, Option<Decision>
             continue;
         }
 
-        let (path, decision) =
-            parse_line(name, line).with_context(|| format!("line {n}: {line}"))?;
+        let (path, decision) = parse_line(name, line).with_context(|| Message::Line {
+            n,
+            line: line.to_owned(),
+        })?;
 
         if let Some(other) = out.insert(path.clone(), decision)
             && other != decision
         {
-            bail!(
-                "line {n}: {line}: {path} already is {} on another line",
-                word(other)
-            );
+            fail!(Message::DecidedTwice {
+                n,
+                line: line.to_owned(),
+                path,
+                decision: word(other)
+            });
         }
     }
 
@@ -148,7 +153,9 @@ fn parse_line(name: &str, line: &str) -> Result<(String, Option<Decision>)> {
         "k" | "keep" => Some(Decision::Keep),
         "i" | "ignore" => Some(Decision::Ignore),
         "u" | "undecided" => None,
-        _ => bail!("expected keep, ignore or undecided, but got {first}"),
+        _ => fail!(Message::NotDecision {
+            text: first.to_owned()
+        }),
     };
 
     let rest = rest.trim_start();
@@ -159,12 +166,12 @@ fn parse_line(name: &str, line: &str) -> Result<(String, Option<Decision>)> {
         let path = parts
             .next()
             .and_then(Result::ok)
-            .context("there is something wrong with the quotes around the path")?;
+            .context(Message::BadQuotes)?;
 
         let after = rest.get(parts.byte_offset()..).unwrap_or_default().trim();
 
         if !after.is_empty() && !after.starts_with('#') {
-            bail!("there is something after the path");
+            fail!(Message::AfterPath);
         }
 
         path
@@ -178,7 +185,9 @@ fn parse_line(name: &str, line: &str) -> Result<(String, Option<Decision>)> {
     };
 
     if path.is_empty() {
-        bail!("there has to be a path after {first}");
+        fail!(Message::NoPathAfter {
+            word: first.to_owned()
+        });
     }
 
     Ok((inside(name, &path)?, decision))
@@ -292,7 +301,10 @@ mod tests {
             ("keep \"a\" b", "something after the path"),
             ("keep a\nignore a/", "line 2: ignore a/: a already is keep"),
         ] {
-            let error = format!("{:#}", parse("tool", text).unwrap_err());
+            let error = format!(
+                "{:#}",
+                anyhow::Error::from(parse("tool", text).unwrap_err())
+            );
             assert!(error.contains(expected), "{error}");
         }
     }

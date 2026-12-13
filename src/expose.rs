@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow};
+use because::Context;
 use relative_path::{RelativePath, RelativePathBuf};
 
 pub use self::replace::write;
@@ -27,6 +27,7 @@ use crate::db::{Checksum, Placed};
 use crate::dirs::{Dirs, Prefix};
 use crate::edit::FileEdit;
 use crate::entry::Names;
+use crate::error::{Message, Result};
 use crate::exe::{self, Bundled};
 use crate::format::{HEAD, is_graphical};
 use crate::fs::{Filesystem, Kind, optional};
@@ -153,10 +154,9 @@ impl<'a> Icons<'a> {
 
         let path = program.source.to_path(self.from.dir);
 
-        let data = self
-            .fs
-            .read(&path)
-            .with_context(|| format!("reading {}", path.display()))?;
+        let data = self.fs.read(&path).with_context(|| Message::Reading {
+            path: path.to_owned(),
+        })?;
 
         let bundled = exe::read(&data, &self.comment());
         self.bundled.insert(&program.source, bundled.clone());
@@ -399,7 +399,9 @@ pub fn prepare(
 
                 fs.open(&program)
                     .and_then(|file| file.take(HEAD as u64).read_to_end(&mut head))
-                    .with_context(|| format!("reading {}", program.display()))?;
+                    .with_context(|| Message::Reading {
+                        path: program.to_owned(),
+                    })?;
 
                 let command = link.dest.as_str();
                 let prefix = dirs.prefix(name).chosen(names.prefix(command));
@@ -416,9 +418,9 @@ pub fn prepare(
             LinkKind::Desktop => {
                 let path = link.source.to_path(dir);
 
-                let text = fs
-                    .read_to_string(&path)
-                    .with_context(|| format!("reading {}", path.display()))?;
+                let text = fs.read_to_string(&path).with_context(|| Message::Reading {
+                    path: path.to_owned(),
+                })?;
 
                 let commands = commands(&text);
                 let command = commands.first().map(|command| names.exposed(command));
@@ -524,15 +526,18 @@ pub fn prepare(
 pub fn current(fs: &dyn Filesystem, placed: Placed) -> Result<Option<Ready>> {
     let path = PathBuf::from(placed.path);
 
-    let content =
-        Content::read(fs, &path).with_context(|| format!("reading {}", path.display()))?;
+    let content = Content::read(fs, &path).with_context(|| Message::Reading {
+        path: path.to_owned(),
+    })?;
 
     Ok(content.map(|content| Ready::new(placed.link, path, content)))
 }
 
 /// Determine what is at `path`, and if it was put there for the package `name`.
 pub fn occupant(fs: &dyn Filesystem, dirs: &Dirs, name: &str, path: &Path) -> Result<Occupant> {
-    let context = || format!("reading {}", path.display());
+    let context = || Message::Reading {
+        path: path.to_owned(),
+    };
 
     let Some(metadata) = optional(fs.metadata(path)).with_context(context)? else {
         return Ok(Occupant::Nothing);
@@ -605,9 +610,9 @@ pub fn any_size(kind: LinkKind, path: &Path) -> Option<PathBuf> {
 pub fn remove(fs: &dyn Filesystem, dirs: &Dirs, name: &str, path: &Path) -> Result<()> {
     match occupant(fs, dirs, name, path)? {
         Occupant::Nothing => {}
-        Occupant::Ours => fs
-            .remove_file(path)
-            .with_context(|| format!("removing {}", path.display()))?,
+        Occupant::Ours => fs.remove_file(path).with_context(|| Message::Removing {
+            path: path.to_owned(),
+        })?,
         Occupant::Directory | Occupant::Other => {
             tracing::warn!(
                 "leaving {} alone, since it is no longer what stuva put there",
@@ -728,7 +733,9 @@ fn script(name: &str) -> String {
 fn quote_path(path: &Path) -> Result<String> {
     path.to_str()
         .map(quote_shell)
-        .ok_or_else(|| anyhow!("{} is not valid unicode", path.display()))
+        .with_context(|| Message::NotUnicode {
+            path: path.to_owned(),
+        })
 }
 
 pub fn quote_shell(text: &str) -> String {
@@ -1018,7 +1025,9 @@ fn launcher(
     let exec = program
         .to_str()
         .map(quote_exec)
-        .ok_or_else(|| anyhow!("{} is not valid unicode", program.display()))?;
+        .with_context(|| Message::NotUnicode {
+            path: program.to_owned(),
+        })?;
 
     let comment = description
         .map(|text| format!("Comment={}\n", escape(text)))
@@ -1077,7 +1086,9 @@ fn unescape(text: &str) -> String {
 fn escape_path(path: &Path) -> Result<String> {
     path.to_str()
         .map(escape)
-        .ok_or_else(|| anyhow!("{} is not valid unicode", path.display()))
+        .with_context(|| Message::NotUnicode {
+            path: path.to_owned(),
+        })
 }
 
 /// Split the command off of the value of `Exec`.

@@ -101,10 +101,78 @@ pub(crate) enum Message {
     Creating { path: PathBuf },
     #[message("removing {path}")]
     Removing { path: PathBuf },
+    #[message("replacing {path}")]
+    Replacing { path: PathBuf },
+    #[message("moving {from} to {to}")]
+    Moving { from: PathBuf, to: PathBuf },
+    #[message("moving {path} aside")]
+    MovingAside { path: PathBuf },
+    #[message("moving {path} back")]
+    MovingBack { path: PathBuf },
+    #[message("copying {from} to {to}")]
+    Copying { from: PathBuf, to: PathBuf },
+    #[message("comparing {path} to {other}")]
+    Comparing { path: PathBuf, other: PathBuf },
     #[message("looking for {path}")]
     LookingFor { path: PathBuf },
     #[message("reading the archive")]
     ReadingArchive,
+    #[message("{name} can't be unpacked, {reason}")]
+    CantUnpack { name: String, reason: &'static str },
+    #[message("unpacking {path}")]
+    Unpacking { path: RelativePathBuf },
+    #[message("{path} is too large")]
+    TooLarge { path: RelativePathBuf },
+    #[message("{path} links to {target}, which is not there")]
+    LinksToNothing {
+        path: RelativePathBuf,
+        target: RelativePathBuf,
+    },
+    #[message("{path} links to something outside of the archive")]
+    LinksOutside { path: RelativePathBuf },
+    #[message("the archive changed while it was being unpacked")]
+    ArchiveChanged,
+    #[message("{path} leads to something outside of the install")]
+    OutsideInstall { path: RelativePathBuf },
+    #[message("an install has a name")]
+    NamelessInstall,
+    #[message("putting back what was changed in {current} in {install}")]
+    PuttingBack { current: PathBuf, install: PathBuf },
+    #[message("saving {path}")]
+    Saving { path: PathBuf },
+    #[message("saving {path} in {dir}")]
+    SavingIn { path: PathBuf, dir: PathBuf },
+    #[message("there are too many files like {name}")]
+    TooManyLike { name: String },
+    #[message("keeping {path}")]
+    Keeping { path: String },
+    #[message("there is a directory at {path}")]
+    DirectoryAt { path: PathBuf },
+    #[message("{from} has changed since it was moved to {to}, so both are still there")]
+    ChangedSinceMoved { from: PathBuf, to: PathBuf },
+    #[message("{path} has changed since it was carried over from {from}, so both are still there")]
+    ChangedSinceCarried { path: PathBuf, from: PathBuf },
+    #[message("{path} is still there, since there is something else at {other}")]
+    StillThere { path: PathBuf, other: PathBuf },
+    #[message("line {n}: {line}")]
+    Line { n: usize, line: String },
+    #[message("line {n}: {line}: {path} already is {decision} on another line")]
+    DecidedTwice {
+        n: usize,
+        line: String,
+        path: String,
+        decision: &'static str,
+    },
+    #[message("expected keep, ignore or undecided, but got {text}")]
+    NotDecision { text: String },
+    #[message("there is something wrong with the quotes around the path")]
+    BadQuotes,
+    #[message("there is something after the path")]
+    AfterPath,
+    #[message("there has to be a path after {word}")]
+    NoPathAfter { word: String },
+    #[message("{path} has to be a path inside of {name}, relative to it")]
+    NotInside { path: String, name: String },
     #[message("working in the background")]
     Blocking,
     #[message("setting up the HTTP client")]

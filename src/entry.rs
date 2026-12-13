@@ -12,7 +12,7 @@ use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use because::Context;
 use clap::ValueEnum;
 use relative_path::{RelativePath, RelativePathBuf};
 
@@ -20,6 +20,7 @@ use crate::assets::Asset;
 use crate::capabilities::Capabilities;
 use crate::classify::chosen::{Applied, Classified, Resolved};
 use crate::db::Policy;
+use crate::error::{Message, Result, fail};
 use crate::expose::{desktop_commands, program_name};
 use crate::format::{Format, head_size, is_graphical};
 use crate::fs::{self, Filesystem, optional};
@@ -377,7 +378,9 @@ impl File {
     /// Look for a file in the directory of an install.
     pub fn on_disk(fs: &dyn Filesystem, dir: &Path, path: &RelativePath) -> Result<Option<Self>> {
         let full = path.to_path(dir);
-        let context = || format!("reading {}", full.display());
+        let context = || Message::Reading {
+            path: full.to_owned(),
+        };
 
         let real = match fs.canonicalize(&full) {
             // What leads up to it is a file.
@@ -390,7 +393,9 @@ impl File {
         };
 
         if !real.starts_with(fs.canonicalize(dir).with_context(context)?) {
-            bail!("{path} leads to something outside of the install");
+            fail!(Message::OutsideInstall {
+                path: path.to_owned()
+            });
         }
 
         let metadata = fs.metadata(&real).with_context(context)?;

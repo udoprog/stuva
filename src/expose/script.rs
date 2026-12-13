@@ -3,10 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
-
 use super::links::Links;
 use super::quote_path;
+use crate::error::Result;
 
 /// Has what finds the directory that paths in a script are relative to.
 const FIND: &str = include_str!("find.sh");

@@ -22,12 +22,13 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use because::Context;
 use glob::{MatchOptions, Pattern};
 use relative_path::{RelativePath, RelativePathBuf};
 
 use crate::db::FileRow;
 use crate::entry::File;
+use crate::error::{Error, Message, Result, fail};
 use crate::expose::argument;
 use crate::fs::{Filesystem, Kind};
 use crate::tree::confine;
@@ -412,7 +413,7 @@ impl Carried {
 
     /// Remove it from where it was, now that there is no going back. Returns
     /// what went wrong, none of which loses anything.
-    pub fn finish(self, fs: &dyn Filesystem) -> Vec<anyhow::Error> {
+    pub fn finish(self, fs: &dyn Filesystem) -> Vec<Error> {
         let mut errors = Vec::new();
 
         for (from, to) in &self.moved {
@@ -421,12 +422,13 @@ impl Carried {
             let result = match unpack::is_same(fs, &from, &to) {
                 Ok(true) => fs.remove_file(&from).with_context(|| removing(&from)),
                 // Something has saved to it in the meantime.
-                Ok(false) => Err(anyhow::anyhow!(
-                    "{} has changed since it was moved to {}, so both are still there",
-                    from.display(),
-                    to.display()
-                )),
-                Err(e) => Err(e).with_context(|| format!("reading {}", from.display())),
+                Ok(false) => Err(Error::from(Message::ChangedSinceMoved {
+                    from: from.clone(),
+                    to: to.clone(),
+                })),
+                Err(e) => Err(e).with_context(|| Message::Reading {
+                    path: from.to_owned(),
+                }),
             };
 
             errors.extend(result.err());
@@ -445,15 +447,16 @@ fn undo_created(fs: &dyn Filesystem, from: &Path, path: &Path) -> Result<()> {
         return Ok(());
     }
 
-    let is_same = unpack::is_same(fs, from, path)
-        .with_context(|| format!("comparing {} to {}", path.display(), from.display()))?;
+    let is_same = unpack::is_same(fs, from, path).with_context(|| Message::Comparing {
+        path: path.to_owned(),
+        other: from.to_owned(),
+    })?;
 
     if !is_same {
-        bail!(
-            "{} has changed since it was carried over from {}, so both are still there",
-            path.display(),
-            from.display()
-        );
+        fail!(Message::ChangedSinceCarried {
+            path: path.to_owned(),
+            from: from.to_owned()
+        });
     }
 
     fs.remove_file(path).with_context(|| removing(path))
@@ -461,19 +464,21 @@ fn undo_created(fs: &dyn Filesystem, from: &Path, path: &Path) -> Result<()> {
 
 fn undo_renamed(fs: &dyn Filesystem, from: &Path, to: &Path) -> Result<()> {
     if find(fs, from)?.is_some() {
-        bail!(
-            "{} is still there, since there is something else at {}",
-            to.display(),
-            from.display()
-        );
+        fail!(Message::StillThere {
+            path: to.to_owned(),
+            other: from.to_owned()
+        });
     }
 
-    fs.rename(to, from)
-        .with_context(|| format!("moving {} back", to.display()))
+    fs.rename(to, from).with_context(|| Message::MovingBack {
+        path: to.to_owned(),
+    })
 }
 
-fn removing(path: &Path) -> String {
-    format!("removing {}", path.display())
+fn removing(path: &Path) -> Message {
+    Message::Removing {
+        path: path.to_owned(),
+    }
 }
 
 /// Give what came with an install its name back, unless there is something else
@@ -484,7 +489,9 @@ fn put_back(fs: &dyn Filesystem, dir: &Path, row: &FileRow) -> Result<()> {
 
     if find(fs, &path)?.is_none() && unpack::is_unpacked(fs, &default, row)? {
         fs.rename(&default, &path)
-            .with_context(|| format!("moving {} back", default.display()))?;
+            .with_context(|| Message::MovingBack {
+                path: default.to_owned(),
+            })?;
     }
 
     Ok(())
@@ -520,12 +527,17 @@ pub fn carry(
     let result = paths.iter().try_for_each(|path| {
         let rows = (from_rows.get(*path), to_rows.get(*path));
 
-        carry_one(fs, path, rows, conflict, &mut carried).with_context(|| format!("keeping {path}"))
+        carry_one(fs, path, rows, conflict, &mut carried).with_context(|| Message::Keeping {
+            path: String::from(*path),
+        })
     });
 
     if let Err(e) = result {
         if let Err(undo) = carried.undo(fs) {
-            tracing::warn!("could not undo what was carried over: {undo:#}");
+            tracing::warn!(
+                "could not undo what was carried over: {:#}",
+                anyhow::Error::from(undo)
+            );
         }
 
         return Err(e);
@@ -559,8 +571,13 @@ fn carry_one(
 
     match find(fs, &to)? {
         None => {}
-        Some(Kind::Dir) => bail!("there is a directory at {}", to.display()),
-        Some(_) if unpack::is_same(fs, &from, &to)? => {
+        Some(Kind::Dir) => fail!(Message::DirectoryAt { path: to }),
+        Some(_)
+            if unpack::is_same(fs, &from, &to).with_context(|| Message::Comparing {
+                path: from.clone(),
+                other: to.clone(),
+            })? =>
+        {
             carried.moved.push((path.to_owned(), name));
             carried.defaults.extend(from_row.cloned());
             return Ok(());
@@ -722,9 +739,9 @@ fn follow(
             return Ok(Found::Carried(File::on_disk(fs, dir, &path)?));
         }
 
-        let target = fs
-            .read_link(&full)
-            .with_context(|| format!("reading {}", full.display()))?;
+        let target = fs.read_link(&full).with_context(|| Message::Reading {
+            path: full.to_owned(),
+        })?;
 
         let target = path
             .parent()
@@ -795,13 +812,16 @@ fn find(fs: &dyn Filesystem, path: &Path) -> Result<Option<Kind>> {
         {
             Ok(None)
         }
-        Err(e) => Err(e).with_context(|| format!("reading {}", path.display())),
+        Err(e) => Err(e).with_context(|| Message::Reading {
+            path: path.to_owned(),
+        }),
     }
 }
 
 fn rename(fs: &dyn Filesystem, from: &Path, to: &Path, carried: &mut Carried) -> Result<()> {
-    fs.rename(from, to)
-        .with_context(|| format!("moving {} aside", from.display()))?;
+    fs.rename(from, to).with_context(|| Message::MovingAside {
+        path: from.to_owned(),
+    })?;
 
     carried.steps.push(Step::Renamed {
         from: from.to_owned(),
@@ -823,9 +843,10 @@ pub fn is_carried(fs: &dyn Filesystem, path: &str, from: &Path, to: &Path) -> Re
             break;
         }
 
-        if unpack::is_same(fs, &from, &to)
-            .with_context(|| format!("comparing {} to {}", from.display(), to.display()))?
-        {
+        if unpack::is_same(fs, &from, &to).with_context(|| Message::Comparing {
+            path: from.to_owned(),
+            other: to.to_owned(),
+        })? {
             return Ok(true);
         }
     }
@@ -849,7 +870,9 @@ fn vacant(fs: &dyn Filesystem, dir: &Path, path: &str, suffix: &str) -> Result<S
         }
     }
 
-    bail!("there are too many files like {path}{suffix}");
+    fail!(Message::TooManyLike {
+        name: format!("{path}{suffix}")
+    });
 }
 
 /// Create the directories that something is in. None of them are allowed to be
@@ -859,13 +882,17 @@ fn create_parent(fs: &dyn Filesystem, dir: &Path, path: &str) -> Result<()> {
         let parent = at(dir, path.get(..end).unwrap_or_default());
 
         if find(fs, &parent)?.is_some_and(|kind| kind != Kind::Dir) {
-            bail!("{} is not a directory", parent.display());
+            fail!(Message::NotDirectory {
+                path: parent.to_owned()
+            });
         }
     }
 
     if let Some(parent) = at(dir, path).parent() {
         fs.create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
+            .with_context(|| Message::Creating {
+                path: parent.to_owned(),
+            })?;
     }
 
     Ok(())
@@ -874,7 +901,9 @@ fn create_parent(fs: &dyn Filesystem, dir: &Path, path: &str) -> Result<()> {
 /// Give something another name. This way what a program writes to it until it
 /// loses the one it had is not lost, unlike with a copy.
 pub fn place(fs: &dyn Filesystem, from: &Path, to: &Path) -> Result<()> {
-    let context = || format!("creating {}", to.display());
+    let context = || Message::Creating {
+        path: to.to_owned(),
+    };
 
     if fs.metadata(from).with_context(context)?.kind == Kind::Symlink {
         let target = fs.read_link(from).with_context(context)?;
@@ -890,8 +919,10 @@ pub fn place(fs: &dyn Filesystem, from: &Path, to: &Path) -> Result<()> {
 }
 
 fn copy(fs: &dyn Filesystem, from: &Path, to: &Path) -> Result<()> {
-    fs.copy(from, to)
-        .with_context(|| format!("copying {} to {}", from.display(), to.display()))
+    fs.copy(from, to).with_context(|| Message::Copying {
+        from: from.to_owned(),
+        to: to.to_owned(),
+    })
 }
 
 #[cfg(test)]

@@ -32,11 +32,12 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use because::Context;
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 
 use crate::db::{Checksum, FileRow};
+use crate::error::{Error, Message, Result, fail};
 use crate::fs::{Filesystem, Kind, Metadata, optional};
 use crate::hex;
 use crate::kept::{self, OTHER};
@@ -398,7 +399,9 @@ impl Tree {
             let full = dir.join(&next);
 
             let entries = optional(fs.read_dir(&full))
-                .with_context(|| format!("reading {}", full.display()))?
+                .with_context(|| Message::Reading {
+                    path: full.to_owned(),
+                })?
                 .unwrap_or_default();
 
             for entry in entries {
@@ -414,8 +417,11 @@ impl Tree {
                     continue;
                 }
 
-                let found = look(fs, &entry.path, &path, base, known)
-                    .with_context(|| format!("reading {}", entry.path.display()))?;
+                let found = look(fs, &entry.path, &path, base, known).with_context(|| {
+                    Message::Reading {
+                        path: entry.path.to_owned(),
+                    }
+                })?;
 
                 if let Some(found) = found {
                     progress(found.metadata.size);
@@ -497,8 +503,7 @@ impl Tree {
 
             let full = dir.join(path);
 
-            let metadata =
-                stat(fs, &full).with_context(|| format!("reading {}", full.display()))?;
+            let metadata = read_metadata(fs, &full)?;
 
             let metadata = metadata.filter(|m| self.unwritten(path, m).is_some());
 
@@ -638,6 +643,12 @@ fn read(fs: &dyn Filesystem, path: &Path, metadata: &Metadata) -> io::Result<Opt
     }))
 }
 
+fn read_metadata(fs: &dyn Filesystem, path: &Path) -> Result<Option<Metadata>> {
+    stat(fs, path).with_context(|| Message::Reading {
+        path: path.to_owned(),
+    })
+}
+
 fn stat(fs: &dyn Filesystem, path: &Path) -> io::Result<Option<Metadata>> {
     match fs.metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotADirectory => Ok(None),
@@ -676,11 +687,15 @@ impl Merge {
         // Otherwise everything would look like it was removed.
         let kind = fs
             .metadata(current)
-            .with_context(|| format!("reading {}", current.display()))?
+            .with_context(|| Message::Reading {
+                path: current.to_owned(),
+            })?
             .kind;
 
         if kind != Kind::Dir {
-            bail!("{} is not a directory", current.display());
+            fail!(Message::NotDirectory {
+                path: current.to_owned()
+            });
         }
 
         let (from, to) = (current, install);
@@ -730,7 +745,10 @@ impl Merge {
                 (Some(ours), Some(theirs)) => {
                     let (to, from) = (to.join(path), from.join(path));
                     is_same(fs, (&to, ours), (&from, theirs)).with_context(|| {
-                        format!("comparing {} to {}", from.display(), to.display())
+                        Message::Comparing {
+                            path: from.to_owned(),
+                            other: to.to_owned(),
+                        }
                     })?
                 }
                 _ => false,
@@ -797,6 +815,13 @@ fn is_same(
     }
 }
 
+fn compare_files(fs: &dyn Filesystem, a: &Path, b: &Path) -> Result<bool> {
+    unpack::is_same(fs, a, b).with_context(|| Message::Comparing {
+        path: a.to_owned(),
+        other: b.to_owned(),
+    })
+}
+
 /// Whether what an install has is only what was in `current` before it was
 /// replaced or removed there.
 ///
@@ -825,12 +850,9 @@ pub fn gather(
     base: &Base,
     temporary: &Path,
 ) -> Result<Vec<String>> {
-    let context = || {
-        format!(
-            "putting back what was changed in {} in {}",
-            current.display(),
-            install.display()
-        )
+    let context = || Message::PuttingBack {
+        current: current.to_owned(),
+        install: install.to_owned(),
     };
 
     let merge = Merge::look(fs, install, current, base, &|_| {}).with_context(context)?;
@@ -841,7 +863,9 @@ pub fn gather(
         let full = install.join(path);
 
         optional(fs.remove_file(&full))
-            .with_context(|| format!("removing {}", full.display()))
+            .with_context(|| Message::Removing {
+                path: full.to_owned(),
+            })
             .with_context(context)?;
 
         for parent in path.ancestors().skip(1) {
@@ -860,7 +884,9 @@ pub fn gather(
     for (path, step) in &merge.steps {
         if *step != Step::Remove {
             take(fs, install, current, path, *step, temporary, &mut notes)
-                .with_context(|| format!("saving {}", path.display()))
+                .with_context(|| Message::Saving {
+                    path: path.to_owned(),
+                })
                 .with_context(context)?;
         }
     }
@@ -871,7 +897,9 @@ pub fn gather(
 
         if stat(fs, &full).with_context(context)?.is_none() {
             fs.create_dir_all(&full)
-                .with_context(|| format!("creating {}", full.display()))
+                .with_context(|| Message::Creating {
+                    path: full.to_owned(),
+                })
                 .with_context(context)?;
         }
     }
@@ -892,14 +920,16 @@ fn take(
     for parent in path.ancestors().skip(1) {
         let full = install.join(parent);
 
-        if !parent.as_os_str().is_empty() && stat(fs, &full)?.is_some_and(|m| m.kind != Kind::Dir) {
+        if !parent.as_os_str().is_empty()
+            && read_metadata(fs, &full)?.is_some_and(|m| m.kind != Kind::Dir)
+        {
             move_aside(fs, install, parent, notes)?;
         }
     }
 
     let to = install.join(path);
 
-    let in_the_way = match stat(fs, &to)? {
+    let in_the_way = match read_metadata(fs, &to)? {
         // Unless there is nothing in it.
         Some(metadata) if metadata.kind == Kind::Dir => fs.remove_dir(&to).is_err(),
         Some(..) => step == Step::Both,
@@ -912,17 +942,22 @@ fn take(
 
     if let Some(parent) = to.parent() {
         fs.create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
+            .with_context(|| Message::Creating {
+                path: parent.to_owned(),
+            })?;
     }
 
     // As another name for the same file, so that what is written to it until
     // `current` is replaced is not lost.
-    optional(fs.remove_file(temporary))
-        .with_context(|| format!("removing {}", temporary.display()))?;
+    optional(fs.remove_file(temporary)).with_context(|| Message::Removing {
+        path: temporary.to_owned(),
+    })?;
     kept::place(fs, &current.join(path), temporary)?;
 
     fs.rename(temporary, &to)
-        .with_context(|| format!("creating {}", to.display()))
+        .with_context(|| Message::Creating {
+            path: to.to_owned(),
+        })
 }
 
 /// Give something in an install another name, so that something else can have
@@ -937,7 +972,9 @@ fn move_aside(
     let from = install.join(path);
 
     fs.rename(&from, &install.join(&name))
-        .with_context(|| format!("moving {} aside", from.display()))?;
+        .with_context(|| Message::MovingAside {
+            path: from.to_owned(),
+        })?;
 
     notes.push(format!(
         "{} was changed in both {CURRENT} and {}, where the latter is in {} now",
@@ -959,12 +996,14 @@ fn vacant(fs: &dyn Filesystem, dir: &Path, path: &Path) -> Result<PathBuf> {
             name.push(format!("-{n}"));
         }
 
-        if stat(fs, &dir.join(&name))?.is_none() {
+        if read_metadata(fs, &dir.join(&name))?.is_none() {
             return Ok(name.into());
         }
     }
 
-    bail!("there are too many files like {}{OTHER}", path.display());
+    fail!(Message::TooManyLike {
+        name: format!("{}{OTHER}", path.display())
+    });
 }
 
 /// Put what was saved in `current` in others as well, since it is not going to be
@@ -1003,12 +1042,17 @@ pub fn rescue(
         for path in &saved {
             let is_before = |there: &Path| {
                 let before = install.join(path);
-                let was_there = replace && stat(fs, &before)?.is_some();
-                Ok(was_there && unpack::is_same(fs, &before, there)?)
+                let was_there = replace && read_metadata(fs, &before)?.is_some();
+                Ok(was_there && compare_files(fs, &before, there)?)
             };
 
-            let name = rescue_one(fs, current, path, into, &is_before, temporary)
-                .with_context(|| format!("saving {} in {}", path.display(), into.display()))?;
+            let name =
+                rescue_one(fs, current, path, into, &is_before, temporary).with_context(|| {
+                    Message::SavingIn {
+                        path: path.to_path_buf(),
+                        dir: into.to_owned(),
+                    }
+                })?;
 
             out.extend(name.filter(|_| n == 0));
         }
@@ -1054,12 +1098,17 @@ pub fn rescue_since(
             let is_before = |there: &Path| {
                 // What has been carried over can still be a hard link to this, in
                 // which case it has changed when that was replaced.
-                let found = stat(fs, there)?;
+                let found = read_metadata(fs, there)?;
                 Ok(found.is_some_and(|m| m.kind == Kind::File && m.modified <= since))
             };
 
-            let name = rescue_one(fs, install, path, into, &is_before, temporary)
-                .with_context(|| format!("saving {} in {}", path.display(), into.display()))?;
+            let name =
+                rescue_one(fs, install, path, into, &is_before, temporary).with_context(|| {
+                    Message::SavingIn {
+                        path: path.to_path_buf(),
+                        dir: into.to_owned(),
+                    }
+                })?;
 
             out.extend(name.filter(|_| n == 0));
         }
@@ -1085,14 +1134,14 @@ fn rescue_one(
         .ancestors()
         .skip(1)
         .try_fold(false, |blocked, parent| {
-            let found = stat(fs, &into.join(parent))?;
-            io::Result::Ok(blocked || found.is_some_and(|m| m.kind != Kind::Dir))
+            let found = read_metadata(fs, &into.join(parent))?;
+            Ok::<_, Error>(blocked || found.is_some_and(|m| m.kind != Kind::Dir))
         })?;
 
     if blocked {
         name = vacant(fs, into, Path::new(path.file_name().unwrap_or_default()))?;
-    } else if stat(fs, &into.join(path))?.is_some() {
-        if unpack::is_same(fs, &from, &into.join(path))? {
+    } else if read_metadata(fs, &into.join(path))?.is_some() {
+        if compare_files(fs, &from, &into.join(path))? {
             return Ok(None);
         }
 
@@ -1105,15 +1154,20 @@ fn rescue_one(
 
     if let Some(parent) = to.parent() {
         fs.create_dir_all(parent)
-            .with_context(|| format!("creating {}", parent.display()))?;
+            .with_context(|| Message::Creating {
+                path: parent.to_owned(),
+            })?;
     }
 
-    optional(fs.remove_file(temporary))
-        .with_context(|| format!("removing {}", temporary.display()))?;
+    optional(fs.remove_file(temporary)).with_context(|| Message::Removing {
+        path: temporary.to_owned(),
+    })?;
     kept::place(fs, &from, temporary)?;
 
     fs.rename(temporary, &to)
-        .with_context(|| format!("creating {}", to.display()))?;
+        .with_context(|| Message::Creating {
+            path: to.to_owned(),
+        })?;
 
     Ok(Some(name.to_string_lossy().into_owned()))
 }
@@ -1135,12 +1189,14 @@ pub fn build(
     rows: &[FileRow],
     snapshot: &Snapshot,
 ) -> Result<Built> {
-    let creating = |path: &Path| format!("creating {}", path.display());
+    let creating = |path: &Path| Message::Creating {
+        path: path.to_owned(),
+    };
     let mut copied = None;
 
     if how == How::Symlink {
         // Relative, so that all of it can be moved.
-        let name = install.file_name().context("an install has a name")?;
+        let name = install.file_name().context(Message::NamelessInstall)?;
 
         fs.symlink(Path::new(name), to)
             .with_context(|| creating(to))?;
@@ -1185,9 +1241,9 @@ pub fn build(
 
         fs.copy(&from, &to).with_context(|| creating(&to))?;
 
-        let metadata = fs
-            .metadata(&to)
-            .with_context(|| format!("reading {}", to.display()))?;
+        let metadata = fs.metadata(&to).with_context(|| Message::Reading {
+            path: to.to_owned(),
+        })?;
 
         last = last.max(metadata.changed);
     }
@@ -1277,13 +1333,16 @@ impl Switch {
         build: impl FnOnce(&Path) -> Result<Built>,
     ) -> Result<(Self, Built)> {
         let create = |path: &Path| {
-            fs.create_dir_all(path)
-                .with_context(|| format!("creating {}", path.display()))
+            fs.create_dir_all(path).with_context(|| Message::Creating {
+                path: path.to_owned(),
+            })
         };
 
         let rename = |from: &Path, to: &Path| {
-            fs.rename(from, to)
-                .with_context(|| format!("moving {} to {}", from.display(), to.display()))
+            fs.rename(from, to).with_context(|| Message::Moving {
+                from: from.to_owned(),
+                to: to.to_owned(),
+            })
         };
 
         let building = dir.join("building");
@@ -1292,14 +1351,14 @@ impl Switch {
         let path = building.join(to).join(CURRENT);
         let built = build(&path)?;
 
-        let made = stat(fs, &path)
-            .with_context(|| format!("reading {}", path.display()))?
-            .map(|metadata| metadata.id.1);
+        let made = read_metadata(fs, &path)?.map(|metadata| metadata.id.1);
 
         if let Some(made) = made {
             let path = building.join(to).join(format!("{MADE}{made}"));
             fs.write_new(&path, b"", false)
-                .with_context(|| format!("creating {}", path.display()))?;
+                .with_context(|| Message::Creating {
+                    path: path.to_owned(),
+                })?;
         }
 
         let mut switch = Self {
@@ -1317,9 +1376,7 @@ impl Switch {
                 create(parent)?;
             }
 
-            let there = stat(fs, current)
-                .with_context(|| format!("reading {}", current.display()))?
-                .is_some();
+            let there = read_metadata(fs, current)?.is_some();
 
             let new = switch.built();
 
@@ -1338,7 +1395,9 @@ impl Switch {
                 }
                 Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
                 Err(e) => {
-                    return Err(e).with_context(|| format!("replacing {}", current.display()));
+                    return Err(e).with_context(|| Message::Replacing {
+                        path: current.to_owned(),
+                    });
                 }
             }
 
@@ -1350,7 +1409,11 @@ impl Switch {
 
         if let Err(e) = result {
             if let Err(undo) = switch.undo(fs) {
-                tracing::warn!("could not put back {}: {undo:#}", current.display());
+                tracing::warn!(
+                    "could not put back {}: {:#}",
+                    current.display(),
+                    anyhow::Error::from(undo)
+                );
             } else {
                 switch.discard(fs);
             }
@@ -1373,14 +1436,17 @@ impl Switch {
         let aside = dir.join("old").join(from);
 
         for path in [&dir.join("new").join(to), &aside] {
-            fs.create_dir_all(path)
-                .with_context(|| format!("creating {}", path.display()))?;
+            fs.create_dir_all(path).with_context(|| Message::Creating {
+                path: path.to_owned(),
+            })?;
         }
 
         let aside = aside.join(CURRENT);
 
         fs.rename(current, &aside)
-            .with_context(|| format!("moving {} aside", current.display()))?;
+            .with_context(|| Message::MovingAside {
+                path: current.to_owned(),
+            })?;
 
         Ok(Self {
             current: current.to_owned(),
@@ -1395,14 +1461,16 @@ impl Switch {
     pub fn find(fs: &dyn Filesystem, dir: PathBuf, current: &Path) -> Result<Option<Self>> {
         let names = |path: &Path| {
             let entries = optional(fs.read_dir(path))
-                .with_context(|| format!("reading {}", path.display()))?
+                .with_context(|| Message::Reading {
+                    path: path.to_owned(),
+                })?
                 .unwrap_or_default();
 
             let names = entries
                 .into_iter()
                 .filter_map(|e| Some(e.path.file_name()?.to_str()?.to_owned()));
 
-            anyhow::Ok(names.collect::<Vec<_>>())
+            Ok::<_, Error>(names.collect::<Vec<_>>())
         };
 
         let Some(to) = names(&dir.join("new"))?.pop() else {
@@ -1427,7 +1495,7 @@ impl Switch {
                 false => switch.dir.join("old").join(&from).join(CURRENT),
             };
 
-            let there = stat(fs, &path).with_context(|| format!("reading {}", path.display()))?;
+            let there = read_metadata(fs, &path)?;
             switch.old = there.map(|_| (from, path));
         }
 
@@ -1447,14 +1515,14 @@ impl Switch {
 
         let path = self.dir.join("new").join(&self.to);
         let path = path.join(format!("{MADE}{made}"));
-        let found = stat(fs, &path).with_context(|| format!("reading {}", path.display()))?;
+        let found = read_metadata(fs, &path)?;
         Ok(found.map(|metadata| metadata.changed))
     }
 
     /// The number of what is where the new one is before it is in place.
     fn number(&self, fs: &dyn Filesystem) -> Result<Option<u64>> {
         let new = self.built();
-        let found = stat(fs, &new).with_context(|| format!("reading {}", new.display()))?;
+        let found = read_metadata(fs, &new)?;
         Ok(found.map(|metadata| metadata.id.1))
     }
 
@@ -1473,7 +1541,7 @@ impl Switch {
     /// been saved in it.
     pub fn was_placed(&self, fs: &dyn Filesystem) -> Result<bool> {
         let unused = self.dir.join(UNUSED);
-        let found = stat(fs, &unused).with_context(|| format!("reading {}", unused.display()))?;
+        let found = read_metadata(fs, &unused)?;
         Ok(found.is_none())
     }
 
@@ -1481,27 +1549,28 @@ impl Switch {
     /// reverse, so this can be interrupted as well.
     pub fn undo(&self, fs: &dyn Filesystem) -> Result<()> {
         let rename = |from: &Path, to: &Path| {
-            fs.rename(from, to)
-                .with_context(|| format!("moving {} back", from.display()))
+            fs.rename(from, to).with_context(|| Message::MovingBack {
+                path: from.to_owned(),
+            })
         };
 
-        let there = || {
-            let found = stat(fs, &self.current);
-            found.with_context(|| format!("reading {}", self.current.display()))
-        };
+        let there = || read_metadata(fs, &self.current);
 
         let new = self.built();
 
         if self.is_placed(fs)? {
             let unused = self.dir.join(UNUSED);
-            optional(fs.remove_dir(&unused))
-                .with_context(|| format!("removing {}", unused.display()))?;
+            optional(fs.remove_dir(&unused)).with_context(|| Message::Removing {
+                path: unused.to_owned(),
+            })?;
         }
 
         if self.is_exchanged(fs)? {
             return fs
                 .exchange(&new, &self.current)
-                .with_context(|| format!("moving {} back", new.display()));
+                .with_context(|| Message::MovingBack {
+                    path: new.to_owned(),
+                });
         }
 
         if self.is_placed(fs)? && there()?.is_some() {
@@ -1538,11 +1607,15 @@ impl Switch {
         if let Some((_, old)) = &self.old {
             let removed = self.dir.join("removed");
             fs.rename(old, &removed)
-                .with_context(|| format!("removing {}", old.display()))?;
+                .with_context(|| Message::Removing {
+                    path: old.to_owned(),
+                })?;
         }
 
         fs.remove_dir_all(&self.dir)
-            .with_context(|| format!("removing {}", self.dir.display()))
+            .with_context(|| Message::Removing {
+                path: self.dir.to_owned(),
+            })
     }
 }
 

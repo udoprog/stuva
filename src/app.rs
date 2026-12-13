@@ -2404,7 +2404,7 @@ impl App {
 
         let (fs, dir, files) = (self.fs.clone(), dir.to_owned(), files.to_vec());
 
-        run_blocking(move || {
+        Ok(run_blocking(move || {
             let paths = leaving
                 .differences
                 .iter()
@@ -2433,7 +2433,7 @@ impl App {
 
             Ok((leaving, carried))
         })
-        .await
+        .await?)
     }
 
     /// Carry over what is kept to an install that has been unpacked to `dir`,
@@ -2655,7 +2655,7 @@ impl App {
         match run_blocking(move || Ok::<_, anyhow::Error>(carried.finish(&*fs))).await {
             Ok(errors) => {
                 for e in errors {
-                    tracing::warn!("{name}: {e:#}");
+                    tracing::warn!("{name}: {:#}", anyhow::Error::from(e));
                 }
             }
             Err(e) => tracing::warn!("{name}: {e:#}"),
@@ -2873,7 +2873,7 @@ impl App {
             let fs = self.fs.clone();
 
             for e in run_blocking(move || Ok::<_, anyhow::Error>(carried.finish(&*fs))).await? {
-                tracing::warn!("{name}: {e:#}");
+                tracing::warn!("{name}: {:#}", anyhow::Error::from(e));
             }
         }
 
@@ -2974,7 +2974,7 @@ impl App {
                 paths
                     .iter()
                     .map(|path| expose::occupant(&*fs, &dirs, &name, path))
-                    .collect::<Result<Vec<_>>>()
+                    .collect::<error::Result<Vec<_>>>()
             })
             .await?
         };
@@ -3036,7 +3036,7 @@ impl App {
             let ready = exposed
                 .into_iter()
                 .filter_map(|placed| expose::current(&*fs, placed).transpose())
-                .collect::<Result<_>>()?;
+                .collect::<error::Result<_>>()?;
 
             Ok(Before { paths, ready })
         })
@@ -3370,7 +3370,7 @@ impl App {
         let heuristics = self.heuristics().await?.clone();
         let name = install.name.clone();
 
-        run_blocking(move || {
+        Ok(run_blocking(move || {
             let target = entry::Target {
                 name: &name,
                 resolved: &resolved,
@@ -3384,7 +3384,7 @@ impl App {
                 coming.look(path, |path| File::on_disk(&*fs, &dir, path))
             })
         })
-        .await
+        .await?)
     }
 
     /// Expose something from an install and make it the active one, unless it
@@ -3643,7 +3643,7 @@ impl App {
     pub async fn file(&self, install: &Install, path: &RelativePath) -> Result<Option<File>> {
         let dir = self.live(install).await?;
         let (fs, path) = (self.fs.clone(), path.to_owned());
-        run_blocking(move || File::on_disk(&*fs, &dir, &path)).await
+        Ok(run_blocking(move || File::on_disk(&*fs, &dir, &path)).await?)
     }
 
     /// Name something to run in a package.
@@ -4371,7 +4371,9 @@ impl App {
             if let Some(taken) = taken {
                 let fs = self.fs.clone();
 
-                if let Err(e) = run_blocking(move || taken.undo(&*fs)).await {
+                if let Err(e) =
+                    run_blocking(move || Ok::<_, anyhow::Error>(taken.undo(&*fs)?)).await
+                {
                     tracing::warn!("could not put back what was in use: {e:#}");
                 }
             }
@@ -5070,7 +5072,10 @@ fn recover(fs: &dyn Filesystem, staging: &Path) -> Result<()> {
 /// fails.
 fn undo(fs: &dyn Filesystem, carried: Carried) {
     if let Err(e) = carried.undo(fs) {
-        tracing::warn!("could not undo what was carried over to another install: {e:#}");
+        tracing::warn!(
+            "could not undo what was carried over to another install: {:#}",
+            anyhow::Error::from(e)
+        );
     }
 }
 
@@ -5381,11 +5386,16 @@ fn path_text(path: &Path) -> Result<String> {
 }
 
 /// Normalize a path which is given as one inside of the package `name`.
-pub fn inside(name: &str, text: &str) -> Result<String> {
+pub fn inside(name: &str, text: &str) -> error::Result<String> {
     confine(RelativePath::new(""), text)
         .map(RelativePathBuf::into_string)
         .filter(|path| !path.is_empty())
-        .with_context(|| format!("{text} has to be a path inside of {name}, relative to it"))
+        .ok_or_else(|| {
+            Error::from(Message::NotInside {
+                path: text.to_owned(),
+                name: name.to_owned(),
+            })
+        })
 }
 
 /// Parse `<name>[@<version>]`.

@@ -1,10 +1,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use because::Context;
+
 use super::{
     Base, Built, CURRENT, How, Merge, Snapshot, Switch, Tree, build, compare, gather, left, rescue,
 };
 use crate::db::FileRow;
+use crate::error::Message;
 use crate::fs::{Filesystem, Kind, MemoryFs};
 use crate::unpack::{Change, checksum, unpacked_at};
 
@@ -520,8 +523,12 @@ fn interrupted_switches() {
 
                     let build = |path: &Path| {
                         let fs: &dyn Filesystem = &fs;
-                        fs.create_dir_all(path)?;
-                        fs.write_new(&path.join("a"), b"new", false)?;
+                        let creating = || Message::Creating {
+                            path: path.to_owned(),
+                        };
+                        fs.create_dir_all(path).with_context(creating)?;
+                        fs.write_new(&path.join("a"), b"new", false)
+                            .with_context(creating)?;
 
                         Ok(Built {
                             snapshot: None,
@@ -605,7 +612,7 @@ fn finishing_a_switch() {
         let dir = PathBuf::from("/staging/app");
 
         let build = |path: &Path| {
-            fs.create_dir_all(path)?;
+            fs.create_dir_all(path).unwrap();
 
             Ok(Built {
                 snapshot: None,

@@ -546,9 +546,10 @@ impl App {
         );
 
         run_blocking(move || match there(&*fs, &current)? {
-            There::Nothing => Ok(None),
+            There::Nothing => Ok::<_, anyhow::Error>(None),
             There::Dir | There::Link => {
-                Switch::take_away(&*fs, dir, &current, (&label, &version)).map(Some)
+                let switch = Switch::take_away(&*fs, dir, &current, (&label, &version))?;
+                Ok(Some(switch))
             }
             There::Other => {
                 tracing::warn!(
@@ -664,7 +665,7 @@ impl App {
                     tell(&name, notes);
                 }
 
-                switch.finish(&*fs)
+                Ok::<_, anyhow::Error>(switch.finish(&*fs)?)
             })
             .await?;
 
@@ -774,7 +775,7 @@ fn gather(
             .with_context(|| format!("creating {}", parent.display()))?;
     }
 
-    current::gather(fs, install, current, base, temporary)
+    Ok(current::gather(fs, install, current, base, temporary)?)
 }
 
 /// An install which was not switched to after all.

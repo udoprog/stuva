@@ -9,12 +9,12 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
-use anyhow::Result;
 use relative_path::{RelativePath, RelativePathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{Kind, PLANNED};
 use crate::entry::{Choices, Look, Program, Target};
+use crate::error::Result;
 use crate::icon::find::{Pictures, is_image};
 use crate::kept::Matcher;
 use crate::strategy::{Area, Link, LinkKind, Plan, command, extras};
