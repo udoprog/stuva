@@ -171,6 +171,7 @@ mod wine;
 
 pub use crate::cli::Opts;
 pub use crate::db::Db;
+pub use crate::error::Error;
 pub use crate::logging::{log_globally, subscriber};
 pub use crate::system::{Env, RealRunner, Runner, System};
 pub use crate::ui::Ui;
@@ -190,7 +191,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> bool {
     match result {
         Ok(ok) => ok,
         Err(error) => {
-            ui.error(&error.into());
+            ui.error(&error);
             false
         }
     }

@@ -564,7 +564,7 @@ pub async fn describe_entry(
                 Ok(exposure) => exposure,
                 // The rest of it is still of use.
                 Err(e) => {
-                    tracing::warn!("{}", e.chain());
+                    tracing::warn!("{e:#}");
                     Exposure::default()
                 }
             };

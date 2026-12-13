@@ -729,8 +729,7 @@ impl App {
 
         if let Err(e) = result.await {
             tracing::warn!(
-                "{name} might not work, since it could not be exposed again after being interrupted: {}",
-                e.chain()
+                "{name} might not work, since it could not be exposed again after being interrupted: {e:#}"
             );
             error::log_hints(&e);
             hint!("use `stuva use {name}@<version>` to fix it");

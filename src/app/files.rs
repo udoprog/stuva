@@ -358,7 +358,7 @@ impl App {
                     break decided;
                 }
                 Err(e) => {
-                    self.ui.error(&e.into());
+                    self.ui.error(&e);
                     let ui = self.ui.clone();
 
                     let again = run_blocking(move || {

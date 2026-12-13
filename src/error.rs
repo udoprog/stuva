@@ -39,16 +39,6 @@ impl Error {
     pub(crate) fn hints(&self) -> Vec<String> {
         self.message.hints()
     }
-
-    /// Show it along with everything that led to it.
-    pub(crate) fn chain(&self) -> impl fmt::Display {
-        fmt::from_fn(move |f| {
-            write!(f, "{self}")?;
-            causes(self)
-                .skip(1)
-                .try_for_each(|cause| write!(f, ": {cause}"))
-        })
-    }
 }
 
 impl From<JoinError> for Error {
@@ -78,16 +68,11 @@ impl From<fmt::Error> for Error {
     }
 }
 
-/// An error followed by everything that led to it.
-fn causes<'a>(
-    error: &'a (dyn StdError + 'static),
-) -> impl Iterator<Item = &'a (dyn StdError + 'static)> {
-    iter::successors(Some(error), |&error| error.source())
-}
-
 /// What can be done about an error, and everything that led to it.
-pub(crate) fn hints(error: &(dyn StdError + 'static)) -> Vec<String> {
-    causes(error)
+pub(crate) fn hints(error: &Error) -> Vec<String> {
+    let error: &(dyn StdError + 'static) = error;
+
+    iter::successors(Some(error), |&error| error.source())
         .filter_map(|cause| cause.downcast_ref::<Error>())
         .flat_map(Error::hints)
         .collect()
@@ -122,7 +107,7 @@ impl Command {
 /// Fail with a [`Message`].
 macro_rules! fail {
     ($message:expr $(,)?) => {
-        return Err($crate::error::Error::from($message).into())
+        return Err($crate::error::Error::from($message))
     };
 }
 
@@ -1178,6 +1163,10 @@ impl Message {
 
 #[cfg(test)]
 mod tests {
+    use std::io;
+
+    use because::Context as _;
+
     use super::{Error, Message, hints};
 
     #[test]
@@ -1190,21 +1179,33 @@ mod tests {
             name: String::from("a"),
         };
 
-        let outer = because::Context::context(Err::<(), _>(inner()), unusable()).unwrap_err();
+        let outer = Err::<(), _>(inner()).context(unusable()).unwrap_err();
         assert!(outer.hints().is_empty());
         assert_eq!(hints(&outer), expected);
         assert_eq!(
-            outer.chain().to_string(),
+            format!("{outer:#}"),
             format!("a can't be used: {}", inner())
         );
 
-        // With something else around each of them.
-        let outer = because::Context::context(Err::<(), _>(inner()), unusable());
-        let outer = anyhow::Context::context(outer, "b").unwrap_err();
+        let outer = Err::<(), _>(outer).context(Message::Asking).unwrap_err();
         assert_eq!(
             format!("{outer:#}"),
-            format!("b: a can't be used: {}", inner())
+            format!("{}: a can't be used: {}", Message::Asking, inner())
         );
-        assert_eq!(hints(outer.as_ref()), expected);
+        assert_eq!(hints(&outer), expected);
+    }
+
+    #[test]
+    fn shows_every_cause() {
+        let outer = Err::<(), _>(io::Error::other("c"))
+            .context(Message::ReadingToken)
+            .context(Message::Asking)
+            .unwrap_err();
+
+        assert_eq!(outer.to_string(), Message::Asking.to_string());
+        assert_eq!(
+            format!("{outer:#}"),
+            format!("{}: {}: c", Message::Asking, Message::ReadingToken)
+        );
     }
 }

@@ -251,7 +251,7 @@ impl<'a> Icons<'a> {
             let image = match Image::read(self.fs, &found.path.to_path(dir)) {
                 Ok(image) => image,
                 Err(e) => {
-                    tracing::debug!("{}", e.chain());
+                    tracing::debug!("{e:#}");
                     return None;
                 }
             };

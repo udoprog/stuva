@@ -347,10 +347,7 @@ fn failed(asset: &Asset, errors: Vec<(String, Error)>) -> Result<()> {
     };
 
     for (package, e) in errors {
-        tracing::warn!(
-            "{package} could not be changed along with {asset}: {}",
-            e.chain()
-        );
+        tracing::warn!("{package} could not be changed along with {asset}: {e:#}");
         error::log_hints(&e);
     }
 

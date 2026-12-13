@@ -26,7 +26,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use self::term::Term;
-use crate::error;
+use crate::error::{self, Error};
 
 /// How often what is shown is updated.
 const TICK: Duration = Duration::from_millis(80);
@@ -619,7 +619,7 @@ impl Ui {
 
     /// Stop showing things and write an error, which can be several lines
     /// long. What can be done about it comes last.
-    pub fn error(&self, error: &anyhow::Error) {
+    pub fn error(&self, error: &Error) {
         self.close();
 
         let text = format!("{error:#}");
@@ -627,7 +627,7 @@ impl Ui {
         let prefix = self.theme().paint_mark(Role::Bad, "error:");
         _ = writeln!(lock(&self.shared.output.err), "{prefix} {text}");
 
-        for hint in error::hints(error.as_ref()) {
+        for hint in error::hints(error) {
             self.shared.output.line(&Line::hint(hint));
         }
     }

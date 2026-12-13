@@ -534,7 +534,7 @@ pub fn carry(
 
     if let Err(e) = result {
         if let Err(undo) = carried.undo(fs) {
-            tracing::warn!("could not undo what was carried over: {}", undo.chain());
+            tracing::warn!("could not undo what was carried over: {undo:#}");
         }
 
         return Err(e);

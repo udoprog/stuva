@@ -106,9 +106,8 @@ impl App {
             Ok(ready) => ready,
             Err(e) => {
                 tracing::debug!(
-                    "{}: could not generate what is exposed: {}",
-                    install.name,
-                    e.chain()
+                    "{}: could not generate what is exposed: {e:#}",
+                    install.name
                 );
                 Arc::default()
             }
@@ -195,7 +194,7 @@ impl App {
         if result.is_err()
             && let Err(e) = self.restore(name, &before, &ready).await
         {
-            tracing::warn!("could not restore what was exposed before: {}", e.chain());
+            tracing::warn!("could not restore what was exposed before: {e:#}");
         }
 
         result?;

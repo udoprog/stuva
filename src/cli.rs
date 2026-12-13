@@ -1881,7 +1881,7 @@ fn finish(ui: &Ui, results: Vec<Result<()>>) -> bool {
     let mut ok = true;
 
     for error in results.into_iter().filter_map(Result::err) {
-        ui.error(&error.into());
+        ui.error(&error);
         ok = false;
     }
 

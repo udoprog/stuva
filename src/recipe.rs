@@ -315,7 +315,7 @@ fn broken(mut recipe: Recipe, e: Error) -> Recipe {
 }
 
 fn describe(e: Error) -> String {
-    e.chain().to_string().trim_end().to_owned()
+    format!("{e:#}").trim_end().to_owned()
 }
 
 /// What is built in, by name.

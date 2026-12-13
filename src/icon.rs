@@ -518,7 +518,7 @@ mod tests {
 
     #[track_caller]
     fn fails(data: impl Into<Vec<u8>>, expected: &str) {
-        let error = Image::parse(data.into()).unwrap_err().chain().to_string();
+        let error = format!("{:#}", Image::parse(data.into()).unwrap_err());
         assert!(error.contains(expected), "{error}");
     }
 
@@ -586,7 +586,7 @@ mod tests {
         let mut encoder = png::Encoder::new(&mut data, 2_000_000, 2_000_000);
         encoder.set_color(png::ColorType::Rgba);
         drop(encoder.write_header().unwrap());
-        let error = Image::parse_chosen(data).unwrap_err().chain().to_string();
+        let error = format!("{:#}", Image::parse_chosen(data).unwrap_err());
         assert!(error.contains("damaged"), "{error}");
     }
 

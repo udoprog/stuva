@@ -16,7 +16,7 @@ async fn main() -> ExitCode {
             match stuva::log_globally(&opts, &system, &ui) {
                 Ok(()) => stuva::run(opts, &system, &ui).await,
                 Err(error) => {
-                    ui.error(&error.into());
+                    ui.error(&error);
                     false
                 }
             }

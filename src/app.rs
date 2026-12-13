@@ -1084,8 +1084,7 @@ impl App {
 
                 if let Err(e) = undo.await {
                     tracing::warn!(
-                        "could not restore what was there before {name} {version}: {}",
-                        e.chain()
+                        "could not restore what was there before {name} {version}: {e:#}"
                     );
                 }
 
@@ -2573,7 +2572,7 @@ impl App {
             Ok(found) => found,
             // There only is something to warn about.
             Err(e) if !rules.keeps() => {
-                tracing::warn!("{}", e.chain());
+                tracing::warn!("{e:#}");
                 (Vec::new(), Vec::new())
             }
             Err(e) => return Err(e),
@@ -2812,7 +2811,7 @@ impl App {
             });
 
             if let Err(e) = result.await {
-                tracing::warn!("{}", e.chain());
+                tracing::warn!("{e:#}");
             }
         }
     }
@@ -2852,10 +2851,10 @@ impl App {
         match run_blocking(move || Ok(carried.finish(&*fs))).await {
             Ok(errors) => {
                 for e in errors {
-                    tracing::warn!("{name}: {}", e.chain());
+                    tracing::warn!("{name}: {e:#}");
                 }
             }
-            Err(e) => tracing::warn!("{name}: {}", e.chain()),
+            Err(e) => tracing::warn!("{name}: {e:#}"),
         }
 
         let undecided = differences
@@ -3026,10 +3025,7 @@ impl App {
         };
 
         result.await.unwrap_or_else(|e| {
-            tracing::warn!(
-                "{name}: could not make what is exposed again: {}",
-                e.chain()
-            );
+            tracing::warn!("{name}: could not make what is exposed again: {e:#}");
             error::log_hints(&e);
             Vec::new()
         })
@@ -3084,7 +3080,7 @@ impl App {
             let fs = self.fs.clone();
 
             for e in run_blocking(move || Ok(carried.finish(&*fs))).await? {
-                tracing::warn!("{name}: {}", e.chain());
+                tracing::warn!("{name}: {e:#}");
             }
         }
 
@@ -3445,10 +3441,7 @@ impl App {
         };
 
         if let Err(e) = result.await {
-            tracing::warn!(
-                "{name}: could not finish replacing what was in use before: {}",
-                e.chain()
-            );
+            tracing::warn!("{name}: could not finish replacing what was in use before: {e:#}");
         }
     }
 
@@ -3465,11 +3458,11 @@ impl App {
         if let Some(switched) = switched
             && let Err(e) = self.put_back(switched).await
         {
-            tracing::warn!("could not put back what was in use before: {}", e.chain());
+            tracing::warn!("could not put back what was in use before: {e:#}");
         }
 
         if let Err(e) = self.restore(name, before, ready).await {
-            tracing::warn!("could not restore what was exposed before: {}", e.chain());
+            tracing::warn!("could not restore what was exposed before: {e:#}");
         }
 
         self.uncarry(carried).await;
@@ -3490,10 +3483,7 @@ impl App {
         result.await.unwrap_or_else(|e| {
             let of = package.map(|package| format!(" of {package}"));
             let of = of.unwrap_or_default();
-            tracing::warn!(
-                "could not remove assets{of} that are no longer used: {}",
-                e.chain()
-            );
+            tracing::warn!("could not remove assets{of} that are no longer used: {e:#}");
             Vec::new()
         })
     }
@@ -4445,7 +4435,7 @@ impl App {
                     Ok(planned) => planned,
                     // The rest of it is still of use.
                     Err(e) => {
-                        tracing::warn!("{}", e.chain());
+                        tracing::warn!("{e:#}");
                         self.db.links(install.id).await?
                     }
                 };
@@ -4624,12 +4614,12 @@ impl App {
                 let fs = self.fs.clone();
 
                 if let Err(e) = run_blocking(move || taken.undo(&*fs)).await {
-                    tracing::warn!("could not put back what was in use: {}", e.chain());
+                    tracing::warn!("could not put back what was in use: {e:#}");
                 }
             }
 
             if let Err(e) = self.restore(name, &before, &[]).await {
-                tracing::warn!("could not restore what was exposed before: {}", e.chain());
+                tracing::warn!("could not restore what was exposed before: {e:#}");
             }
 
             return Err(e);
@@ -4873,7 +4863,7 @@ impl App {
         }
 
         for e in errors {
-            tracing::warn!("could not clean up old installs: {}", e.chain());
+            tracing::warn!("could not clean up old installs: {e:#}");
             error::log_hints(&e);
             hint!("use `stuva prune` to try again");
         }
@@ -5112,7 +5102,7 @@ impl App {
 
             // Files are often added some time after the release itself is made.
             if let Err(e) = self.pick(release, &options, policy.platform) {
-                tracing::debug!("skipping {what}: {}", e.chain());
+                tracing::debug!("skipping {what}: {e:#}");
                 continue;
             }
 
@@ -5361,10 +5351,7 @@ fn recover(fs: &dyn Filesystem, staging: &Path) -> Result<()> {
 /// fails.
 fn undo(fs: &dyn Filesystem, carried: Carried) {
     if let Err(e) = carried.undo(fs) {
-        tracing::warn!(
-            "could not undo what was carried over to another install: {}",
-            e.chain()
-        );
+        tracing::warn!("could not undo what was carried over to another install: {e:#}");
     }
 }
 

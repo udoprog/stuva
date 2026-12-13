@@ -14,8 +14,7 @@ categories = ["command-line-utilities"]
 exclude = ["/site", "/.github"]
 
 [dependencies]
-anyhow = "1.0.105"
-because = "0.1.2"
+because = "0.1.3"
 clap = { version = "4.6.10", features = ["derive", "unicode", "wrap_help"] }
 flate2 = "1.1.11"
 getrandom = "0.4.4"
