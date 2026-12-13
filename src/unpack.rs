@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, ErrorKind, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, anyhow, bail};
 use relative_path::{RelativePath, RelativePathBuf};
@@ -10,14 +11,20 @@ use xxhash_rust::xxh3::Xxh3;
 
 use crate::archive::Selection;
 use crate::db::{Checksum, FileRow};
-use crate::fs::{Filesystem, Kind};
+use crate::fs::{Elsewhere, Filesystem, Kind, StagedFs};
 use crate::tree::{NodeKind, Tree};
+
+/// The size of the largest file to hold on to when unpacking without writing
+/// anything, and how much to hold on to in total.
+const HELD: (u64, u64) = (1 << 20, 1 << 26);
 
 /// Unpack an archive into `dest`, which must not exist.
 ///
 /// The tree must come from the same archive, and have nothing rejected from it.
+/// If `fs` only is `staged` then what is in large files is left in the archive.
 pub fn unpack(
     fs: &dyn Filesystem,
+    staged: Option<&StagedFs>,
     selection: Selection,
     path: &Path,
     tree: &Tree,
@@ -50,8 +57,10 @@ pub fn unpack(
 
     let mut rows = BTreeMap::<RelativePathBuf, FileRow>::new();
     let mut index = 0;
+    let mut left = HELD.1;
+    let archive = path;
 
-    selection.read(fs, path, &mut |entry| {
+    selection.read(fs, archive, &mut |entry| {
         let at = index;
         index += 1;
 
@@ -79,13 +88,41 @@ pub fn unpack(
                 ..row
             }
         } else {
-            // Never follows links, or replaces anything.
-            let mut file = fs
-                .create(&to, node.executable)
-                .with_context(|| format!("creating {}", to.display()))?;
+            let creating = || format!("creating {}", to.display());
+            let unpacking = || format!("unpacking {path}");
 
-            let (size, checksum) = copy(entry.reader(), &mut file, progress)
-                .with_context(|| format!("unpacking {path}"))?;
+            // Never follows links, or replaces anything.
+            let (size, checksum) = match staged {
+                None => {
+                    let mut file = fs.create(&to, node.executable).with_context(creating)?;
+                    copy(entry.reader(), &mut file, progress).with_context(unpacking)?
+                }
+                Some(staged) => {
+                    let mut held = Held {
+                        data: Some(Vec::new()),
+                        most: HELD.0.min(left),
+                    };
+
+                    let (size, checksum) =
+                        copy(entry.reader(), &mut held, progress).with_context(unpacking)?;
+
+                    let read: Elsewhere = match held.data {
+                        Some(data) => {
+                            left = left.saturating_sub(size);
+                            Arc::new(move || Ok(data.clone()))
+                        }
+                        None => {
+                            read_later(staged.base().clone(), selection, archive.to_owned(), at)
+                        }
+                    };
+
+                    staged
+                        .create_from(&to, node.executable, size, read)
+                        .with_context(creating)?;
+
+                    (size, checksum)
+                }
+            };
 
             FileRow {
                 path: path.as_str().to_owned(),
@@ -142,6 +179,60 @@ pub fn unpack(
     }
 
     Ok(rows.into_values().collect())
+}
+
+/// Holds on to what is written to it, until that is too much.
+struct Held {
+    data: Option<Vec<u8>>,
+    most: u64,
+}
+
+impl Write for Held {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if let Some(data) = &mut self.data {
+            let size = data.len().saturating_add(buf.len());
+
+            if u64::try_from(size).is_ok_and(|size| size <= self.most) {
+                data.extend_from_slice(buf);
+            } else {
+                self.data = None;
+            }
+        }
+
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Read an entry of an archive once it is needed, by its position.
+fn read_later(
+    fs: Arc<dyn Filesystem>,
+    selection: Selection,
+    archive: PathBuf,
+    position: usize,
+) -> Elsewhere {
+    Arc::new(move || {
+        let mut index = 0;
+        let mut found = None;
+
+        selection
+            .read(&*fs, &archive, &mut |entry| {
+                if index == position {
+                    let mut data = Vec::new();
+                    entry.reader().read_to_end(&mut data)?;
+                    found = Some(data);
+                }
+
+                index += 1;
+                Ok::<_, anyhow::Error>(())
+            })
+            .map_err(|e| io::Error::other(format!("{e:#}")))?;
+
+        found.ok_or_else(|| ErrorKind::NotFound.into())
+    })
 }
 
 /// Test if the files in an archive are those of an install, going by what was

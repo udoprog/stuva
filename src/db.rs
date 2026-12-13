@@ -698,6 +698,16 @@ fn seen(snapshot: &Snapshot) -> [Setting; 2] {
     ]
 }
 
+/// Come up with the path of a database in memory.
+fn in_memory() -> PathBuf {
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+
+    // Every connection to what is called `:memory:` has a database of its own,
+    // while this is shared between those which use the same name.
+    let n = COUNT.fetch_add(1, Ordering::Relaxed);
+    PathBuf::from(format!("file:/stuva-{n}?vfs=memdb"))
+}
+
 /// A handle to the database.
 #[derive(Clone)]
 pub struct Db {
@@ -739,19 +749,48 @@ impl Db {
         self.write(|w| w.forget_newer.execute(()).map(drop)).await
     }
 
-    /// Construct a database in memory, for use in tests. It is there for as
-    /// long as any clone of this is.
+    /// Construct a database in memory. It is there for as long as any clone of
+    /// this is.
     pub async fn memory() -> Result<Self> {
-        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let mut options = OpenOptions::new();
+        options.uri();
+        Self::open_with(options, in_memory()).await
+    }
 
-        // Every connection to what is called `:memory:` has a database of its
-        // own, while this is shared between those which use the same name.
-        let n = COUNT.fetch_add(1, Ordering::Relaxed);
-        let path = format!("file:/stuva-{n}?vfs=memdb");
+    /// Copy the database to one in memory, which nothing that is done to it
+    /// leaves. This is to be followed by [`Self::within`].
+    pub(crate) async fn copy(&self) -> Result<Self> {
+        let (from, to) = (self.path.clone(), in_memory());
 
         let mut options = OpenOptions::new();
         options.uri();
-        Self::open_with(options, PathBuf::from(path)).await
+
+        let path = to.clone();
+
+        // It is only there for as long as something has it open.
+        let held = run_blocking(move || {
+            let mut create = OpenOptions::new();
+            create.uri().read_write().create();
+            let held = create.open(&path)?;
+
+            let mut options = OpenOptions::new();
+            options
+                .uri()
+                .read_only()
+                .busy_timeout(Duration::from_secs(10));
+
+            let path = path.to_str().context("the name is not valid unicode")?;
+            let from = options.open(&from)?;
+            let mut copy = from.prepare("VACUUM INTO ?")?;
+            copy.execute((path,))?;
+            Ok(held)
+        })
+        .await
+        .context("copying the database")?;
+
+        let copy = Self::open_with(options, to).await;
+        drop(held);
+        copy
     }
 
     async fn open_with(mut options: OpenOptions, path: PathBuf) -> Result<Self> {

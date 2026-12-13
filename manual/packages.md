@@ -164,6 +164,29 @@ Use `-q` or `--quiet` with any command to leave all of this out:
 ✓ Using ripgrep 16.0.0
 ```
 
+### Trying it out first
+
+Every command that changes something takes `--dry-run`. It shows what would be
+changed, the same way as when it is, and leaves everything as it was:
+
+```text
+> stuva entry edit ripgrep rg --as grep --dry-run
+✓ Dry run: Changed rg to grep in ripgrep 16.0.0, which links to rg
+  name of rg: rg -> grep
+  created link /home/you/.local/bin/grep
+  removed link /home/you/.local/bin/rg
+· nothing was changed, since this is a dry run
+```
+
+With `stuva install` and `stuva update` what you try out is downloaded to [the
+cache](configuration.md#the-cache), which is the only thing that is different
+afterwards. Nothing is unpacked. If you have used stuva before, it does not have
+to be downloaded again once you do it.
+
+If something is in the way you are told about that too. What can't be known
+ahead is if something goes wrong while the changes are made, such as if the disk
+gets full.
+
 ## Listing
 
 ```text
@@ -327,7 +350,8 @@ there. Use `stuva install --force` to restore it.
 
 If you have [moved everything](configuration.md#moving-an-installation) to another
 directory, desktop entries still lead to where it was. Those are corrected before
-anything is compared, as long as you have not changed them. One that can't be,
+anything is compared, as long as you have not changed them. With `--dry-run` you
+only see what would be corrected. One that can't be,
 such as if what it is made from is missing, is listed as `stale`.
 
 The same goes for [the directory that programs are run
@@ -365,6 +389,9 @@ the package is left alone unless you use `--force`. That includes every install
 which you asked to remove, even if only one of them has changed. This does not
 go for what you have decided to ignore, but does for [the only copy of what you
 keep](files.md#when-removing).
+
+With `--dry-run` you see which files would be removed, without removing any of
+them.
 
 Removing the last install of something for Windows also removes [its Wine
 prefix](windows.md#removing-them), including anything that was saved in it.

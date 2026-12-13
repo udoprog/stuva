@@ -94,7 +94,7 @@
 //!   choose which one to run each program with, and where it keeps its saves.
 //! * **It shows what it changes.** When you change how something is run, you see which
 //!   files were created or removed, and a diff of the scripts and desktop entries
-//!   that are different.
+//!   that are different. With `--dry-run` you see it without anything being changed.
 //! * **It notices changes.** The size and checksum of every file is stored when it
 //!   is installed, so `stuva verify` can tell if anything is no longer what was in
 //!   the archive, and `stuva files info` shows what was stored.

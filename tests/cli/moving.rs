@@ -56,7 +56,7 @@ impl Env {
 
     /// Move everything to another directory, the way that copying the files and
     /// removing the old ones does.
-    fn move_to(&mut self, root: &str) {
+    pub(crate) fn move_to(&mut self, root: &str) {
         let from = std::mem::replace(&mut self.root, PathBuf::from(root));
         self.home = Some(self.root.clone());
         let fs: &dyn Filesystem = &self.fs;

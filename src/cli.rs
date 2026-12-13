@@ -95,6 +95,8 @@ enum Command {
         /// which are in the way.
         #[arg(short, long)]
         force: bool,
+        #[command(flatten)]
+        dry: DryRunArgs,
     },
     /// Show what is in an archive or an install, what each file in it is used
     /// as, and how it would be installed.
@@ -135,6 +137,8 @@ enum Command {
         /// Replace files which are in the way.
         #[arg(short, long)]
         force: bool,
+        #[command(flatten)]
+        dry: DryRunArgs,
     },
     /// List what is installed.
     #[command(visible_alias = "ls")]
@@ -154,6 +158,8 @@ enum Command {
         /// Replace files which are in the way.
         #[arg(short, long)]
         force: bool,
+        #[command(flatten)]
+        dry: DryRunArgs,
     },
     /// Manage what packages are run by.
     ///
@@ -187,6 +193,8 @@ enum Command {
         /// Remove it even if it has changed since it was installed.
         #[arg(short, long)]
         force: bool,
+        #[command(flatten)]
+        dry: DryRunArgs,
     },
     /// Remove old installs of packages.
     ///
@@ -201,6 +209,8 @@ enum Command {
         /// Remove them even if they have changed since they were installed.
         #[arg(short, long)]
         force: bool,
+        #[command(flatten)]
+        dry: DryRunArgs,
     },
     /// Check if anything has changed since it was installed.
     ///
@@ -214,6 +224,8 @@ enum Command {
         /// What to check, which is everything by default.
         #[arg(value_name = "PACKAGE")]
         packages: Vec<String>,
+        #[command(flatten)]
+        dry: DryRunArgs,
     },
     /// List what there are newer releases of.
     Outdated {
@@ -239,6 +251,8 @@ enum Command {
         pre: bool,
         #[command(flatten)]
         missing: MissingArgs,
+        #[command(flatten)]
+        dry: DryRunArgs,
     },
     /// Show what there is to run programs for Windows with, and add to it.
     ///
@@ -273,6 +287,45 @@ enum Command {
     },
 }
 
+impl Command {
+    /// What to tell about not having changed anything, if that is what is asked
+    /// for.
+    fn dry_run(&self) -> Option<&'static str> {
+        let (dry, text) = match self {
+            Self::Install { dry, .. } | Self::Update { dry, .. } => (
+                dry,
+                "nothing was changed apart from the cache, since this is a dry run",
+            ),
+            Self::Classify { dry, .. }
+            | Self::Use { dry, .. }
+            | Self::Entry {
+                command:
+                    EntryCommand::Add { dry, .. }
+                    | EntryCommand::Edit { dry, .. }
+                    | EntryCommand::Remove { dry, .. },
+            }
+            | Self::Files {
+                command:
+                    FilesCommand::Keep { dry, .. }
+                    | FilesCommand::Ignore { dry, .. }
+                    | FilesCommand::Forget { dry, .. },
+            }
+            | Self::Remove { dry, .. }
+            | Self::Prune { dry, .. }
+            | Self::Verify { dry, .. }
+            | Self::Wine {
+                command: WineCommand::Add { dry, .. } | WineCommand::Remove { dry, .. },
+            }
+            | Self::Cache {
+                command: CacheCommand::Clear { dry },
+            } => (dry, "nothing was changed, since this is a dry run"),
+            _ => return None,
+        };
+
+        dry.dry_run.then_some(text)
+    }
+}
+
 #[derive(Subcommand)]
 enum FilesCommand {
     /// Keep files or directories when switching to another version.
@@ -286,6 +339,8 @@ enum FilesCommand {
         /// also be a pattern, where `*` is anything other than a `/`.
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<String>,
+        #[command(flatten)]
+        dry: DryRunArgs,
     },
     /// Do not care about files or directories, like logs and caches.
     Ignore {
@@ -294,6 +349,8 @@ enum FilesCommand {
         /// What to ignore, like for `stuva files keep`.
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<String>,
+        #[command(flatten)]
+        dry: DryRunArgs,
     },
     /// Forget that something is kept or ignored.
     Forget {
@@ -302,6 +359,8 @@ enum FilesCommand {
         /// What to forget about, the way it was decided on.
         #[arg(required = true, value_name = "PATH")]
         paths: Vec<String>,
+        #[command(flatten)]
+        dry: DryRunArgs,
     },
     /// Show what is stored about the files of a package, such as their
     /// checksums.
@@ -346,6 +405,8 @@ enum EntryCommand {
         /// Replace files which are in the way.
         #[arg(short, long)]
         force: bool,
+        #[command(flatten)]
+        dry: DryRunArgs,
     },
     /// Change something that a package is run by.
     ///
@@ -381,6 +442,8 @@ enum EntryCommand {
         /// Replace files which are in the way.
         #[arg(short, long)]
         force: bool,
+        #[command(flatten)]
+        dry: DryRunArgs,
     },
     /// Show everything about something that a package is run by, and how to
     /// change it.
@@ -409,7 +472,17 @@ enum EntryCommand {
         package: String,
         /// What it is run by.
         name: String,
+        #[command(flatten)]
+        dry: DryRunArgs,
     },
+}
+
+/// For every command that changes something.
+#[derive(Args)]
+struct DryRunArgs {
+    /// Show what would be changed, without changing any of it.
+    #[arg(long)]
+    dry_run: bool,
 }
 
 #[derive(Args)]
@@ -531,12 +604,16 @@ enum WineCommand {
         /// What to call it, instead of something made up from the path.
         #[arg(long = "as", value_name = "NAME")]
         name: Option<String>,
+        #[command(flatten)]
+        dry: DryRunArgs,
     },
     /// Forget about a Wine or Proton that you have added. It is not deleted.
     #[command(visible_alias = "rm")]
     Remove {
         /// What it is called.
         name: String,
+        #[command(flatten)]
+        dry: DryRunArgs,
     },
 }
 
@@ -546,7 +623,10 @@ enum CacheCommand {
     #[command(visible_alias = "ls")]
     List,
     /// Remove all archives from the cache.
-    Clear,
+    Clear {
+        #[command(flatten)]
+        dry: DryRunArgs,
+    },
 }
 
 #[derive(Args)]
@@ -606,8 +686,8 @@ impl IdentityArgs {
 pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
     ui.quiet(opts.quiet);
 
-    let (fs, env) = (&*system.fs, &system.env);
-    let config = Config::load(fs, &env.config_file()?)?;
+    let env = &system.env;
+    let config = Config::load(&*system.fs, &env.config_file()?)?;
     let dirs = Dirs::new(env, &config)?;
 
     if let Command::SelfUpdate { force } = opts.command {
@@ -641,9 +721,26 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
         _ => {}
     }
 
-    let app = Arc::new(App::new(config, dirs, ui.clone(), system).await?);
+    let dry = opts.command.dry_run();
+    ui.dry_run(dry.is_some());
 
-    match opts.command {
+    let result = async {
+        let app = App::new(config, dirs, ui.clone(), system, dry.is_some()).await?;
+        run_command(opts.command, Arc::new(app), system, ui).await
+    }
+    .await;
+
+    if let Some(text) = dry {
+        tracing::info!("{text}");
+    }
+
+    result
+}
+
+async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) -> Result<bool> {
+    let (fs, env) = (&*system.fs, &system.env);
+
+    match command {
         Command::Install {
             sources,
             identity,
@@ -653,6 +750,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             current,
             missing,
             force,
+            dry: _,
         } => {
             let nothing = stow && entries.is_empty();
 
@@ -707,6 +805,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             priority,
             reset,
             force,
+            dry: _,
         } => {
             let _lock = app.lock().await?;
 
@@ -749,6 +848,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             package,
             missing,
             force,
+            dry: _,
         } => {
             let _lock = app.lock().await?;
             app.activate(&package, force, &missing.allow_missing)
@@ -762,6 +862,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                 name,
                 choices,
                 force,
+                dry: _,
             } => {
                 let (choices, image) = choices.choices(&app, system).await?;
 
@@ -788,6 +889,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                 no_prefix,
                 reset,
                 force,
+                dry: _,
             } => {
                 let (choices, image) = choices.choices(&app, system).await?;
 
@@ -843,7 +945,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
 
                 Ok(true)
             }
-            EntryCommand::Remove { package, name } => {
+            EntryCommand::Remove { package, name, .. } => {
                 let _lock = app.lock().await?;
                 app.remove_entrypoint(&package, &name).await?;
                 Ok(true)
@@ -851,9 +953,11 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
         },
         Command::Files { command } => {
             let (package, paths, decision) = match command {
-                FilesCommand::Keep { package, paths } => (package, paths, Some(Decision::Keep)),
-                FilesCommand::Ignore { package, paths } => (package, paths, Some(Decision::Ignore)),
-                FilesCommand::Forget { package, paths } => (package, paths, None),
+                FilesCommand::Keep { package, paths, .. } => (package, paths, Some(Decision::Keep)),
+                FilesCommand::Ignore { package, paths, .. } => {
+                    (package, paths, Some(Decision::Ignore))
+                }
+                FilesCommand::Forget { package, paths, .. } => (package, paths, None),
                 FilesCommand::Info { package, paths } => {
                     let text = info::files(&app, &package, &paths).await?;
                     ui.close();
@@ -893,7 +997,9 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             app.decide(&package, &paths, decision).await?;
             Ok(true)
         }
-        Command::Remove { packages, force } => {
+        Command::Remove {
+            packages, force, ..
+        } => {
             let _lock = app.lock().await?;
             let mut installs = select(&app, &packages).await?;
             installs.sort_by(|a, b| a.name.cmp(&b.name));
@@ -923,7 +1029,9 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
 
             Ok(finish(ui, results))
         }
-        Command::Prune { packages, force } => {
+        Command::Prune {
+            packages, force, ..
+        } => {
             for spec in &packages {
                 if let (name, Some(version)) = app::parse_spec(spec)? {
                     bail!(
@@ -948,7 +1056,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
 
             Ok(finish(ui, pruned.errors.into_iter().map(Err).collect()))
         }
-        Command::Verify { packages } => {
+        Command::Verify { packages, .. } => {
             let installs = select(&app, &packages).await?;
             let results = app.verify(installs).await?;
             ui.close();
@@ -1013,6 +1121,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
             packages,
             pre,
             missing,
+            dry: _,
         } => {
             let _lock = app.lock().await?;
             let installs = select(&app, &packages).await?;
@@ -1053,12 +1162,12 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                 tell_default(&wines);
                 Ok(true)
             }
-            WineCommand::Add { path, name } => {
+            WineCommand::Add { path, name, .. } => {
                 let _lock = app.lock().await?;
                 app.add_wine(env, &path, name).await?;
                 Ok(true)
             }
-            WineCommand::Remove { name } => {
+            WineCommand::Remove { name, .. } => {
                 let _lock = app.lock().await?;
                 app.remove_wine(env, &name).await?;
                 Ok(true)
@@ -1080,7 +1189,7 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
                 ui.print(&table(rows.collect()));
                 Ok(true)
             }
-            CacheCommand::Clear => {
+            CacheCommand::Clear { .. } => {
                 let _lock = app.lock().await?;
                 let swept = app.clear_cache().await?;
                 app.tell_swept(&swept);
@@ -1142,7 +1251,7 @@ fn tell_default(wines: &Wines) {
 
 /// Warn if what is exposed can't be found.
 fn check_path(app: &App, system: &System) {
-    if !app.dirs.bin_in_path(&system.env, &*system.fs) {
+    if !app.dirs.bin_in_path(&system.env, &*app.fs) {
         tracing::warn!(
             "{} is not in your PATH, so what is installed can't be run by its name",
             app.dirs.bin.display()

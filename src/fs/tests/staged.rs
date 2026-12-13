@@ -462,6 +462,43 @@ fn does_not_read() {
 }
 
 #[test]
+fn reads_from_elsewhere() {
+    let (base, fs) = with(&[]);
+    let reads = Arc::new(Mutex::new(0));
+
+    let read = {
+        let (elsewhere, reads) = (fs.base().clone(), reads.clone());
+
+        Arc::new(move || {
+            *reads.lock().unwrap() += 1;
+            elsewhere.read(p("/archive"))
+        })
+    };
+
+    base.put("/archive", b"data").unwrap();
+    fs.create_from(p("/a"), true, 4, read).unwrap();
+    let metadata = fs.metadata(p("/a")).unwrap();
+    assert!(metadata.executable);
+    assert_eq!(metadata.size, 4);
+
+    fs.rename(p("/a"), p("/b")).unwrap();
+    fs.copy(p("/b"), p("/c")).unwrap();
+    assert_eq!(changes(&fs).len(), 2);
+    assert_eq!(*reads.lock().unwrap(), 0);
+
+    let read = |fs: &dyn Filesystem, path| fs.read(p(path)).unwrap();
+    assert_eq!(read(&fs, "/b"), b"data");
+    assert_eq!(*reads.lock().unwrap(), 1);
+
+    fs.apply().unwrap();
+
+    for path in ["/b", "/c"] {
+        assert_eq!(read(&base, path), b"data");
+        assert!(base.metadata(p(path)).unwrap().executable);
+    }
+}
+
+#[test]
 fn keeps_order() {
     let (base, fs) = with(&["/dir/a"]);
 

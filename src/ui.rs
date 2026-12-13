@@ -127,6 +127,8 @@ struct Shared {
     ids: AtomicU64,
     /// Whether to leave out the details of what is done.
     quiet: AtomicBool,
+    /// Whether what is done is not really being done.
+    dry_run: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -192,6 +194,7 @@ impl Ui {
                 tx,
                 ids: AtomicU64::new(0),
                 quiet: AtomicBool::new(false),
+                dry_run: AtomicBool::new(false),
                 thread: Mutex::new(thread),
             }),
         }
@@ -215,13 +218,24 @@ impl Ui {
         self.shared.quiet.store(quiet, Ordering::Relaxed);
     }
 
+    /// Choose whether to tell that what is done is only tried out.
+    pub(crate) fn dry_run(&self, dry_run: bool) {
+        self.shared.dry_run.store(dry_run, Ordering::Relaxed);
+    }
+
     /// Tell that something is done, followed by the details of it unless those
     /// are not wanted.
     pub(crate) fn done_with(&self, text: impl Into<String>, details: Vec<Line>) {
+        let mut text = text.into();
+
+        if self.shared.dry_run.load(Ordering::Relaxed) {
+            text.insert_str(0, "Dry run: ");
+        }
+
         let mut lines = vec![Line {
             tone: Tone::Done,
             origin: None,
-            text: text.into(),
+            text,
         }];
 
         if !self.shared.quiet.load(Ordering::Relaxed) {
@@ -430,6 +444,16 @@ impl Task {
     /// unless those are not wanted.
     pub fn done_with(&self, text: impl Into<String>, details: Vec<Line>) {
         self.ui.done_with(text, details);
+    }
+
+    /// Tell that something has been put in the cache, which it is even if
+    /// nothing else is changed.
+    pub fn fetched(&self, text: impl Into<String>) {
+        self.ui.line(Line {
+            tone: Tone::Done,
+            origin: None,
+            text: text.into(),
+        });
     }
 
     /// Tell that the task failed.

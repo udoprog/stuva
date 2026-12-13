@@ -40,6 +40,8 @@ pub struct Cache {
     fs: Arc<dyn Filesystem>,
     client: Client,
     db: Db,
+    /// What to remove things from instead, if none of it is to be.
+    dry: Option<(Arc<dyn Filesystem>, Db)>,
     dir: PathBuf,
     partial: Arc<AtomicU64>,
     /// Held while something is downloaded, by its URL.
@@ -52,9 +54,24 @@ impl Cache {
             fs,
             client,
             db,
+            dry: None,
             dir,
             partial: Arc::default(),
             busy: Arc::default(),
+        }
+    }
+
+    /// Only remove things from `fs` and `db` from here on, which are copies of
+    /// what there is. What is downloaded still is added to both.
+    pub fn dry_run(&mut self, fs: Arc<dyn Filesystem>, db: Db) {
+        self.dry = Some((fs, db));
+    }
+
+    /// Where to remove things from.
+    fn target(&self) -> (&Arc<dyn Filesystem>, &Db) {
+        match &self.dry {
+            Some((fs, db)) => (fs, db),
+            None => (&self.fs, &self.db),
         }
     }
 
@@ -188,7 +205,7 @@ impl Cache {
                 .map(str::to_owned)
         };
 
-        task.done(format!(
+        task.fetched(format!(
             "Downloaded {name} ({} in {})",
             ui::bytes(size),
             ui::duration(task.elapsed())
@@ -322,6 +339,10 @@ impl Cache {
         run_blocking(move || partial.persist(&to)).await?;
         self.db.put_archive(row.clone()).await?;
 
+        if let Some((_, db)) = &self.dry {
+            db.put_archive(row.clone()).await?;
+        }
+
         if let Some(replaces) = replaces
             && replaces.path != path
         {
@@ -343,16 +364,16 @@ impl Cache {
     ///
     /// Returns what was removed.
     pub async fn prune(&self, keep: u32, also: &[String]) -> Result<Swept> {
-        let retained = self
-            .db
+        let (_, db) = self.target();
+
+        let retained = db
             .retained(keep)
             .await?
             .into_iter()
             .chain(also.iter().cloned())
             .collect::<HashSet<_>>();
 
-        let (keep, remove) = self
-            .db
+        let (keep, remove) = db
             .archives()
             .await?
             .into_iter()
@@ -365,12 +386,13 @@ impl Cache {
     /// Remove everything from the cache. The same goes for this as for
     /// [`Cache::prune`].
     pub async fn clear(&self) -> Result<Swept> {
-        let remove = self.db.archives().await?;
+        let remove = self.target().1.archives().await?;
         self.remove(HashSet::new(), remove).await
     }
 
     async fn remove(&self, keep: HashSet<String>, remove: Vec<ArchiveRow>) -> Result<Swept> {
-        let (staged, dir) = (StagedFs::new(self.fs.clone()), self.dir.clone());
+        let (fs, db) = self.target();
+        let (staged, dir) = (StagedFs::new(fs.clone()), self.dir.clone());
 
         let swept = run_blocking(move || {
             let swept = sweep(&staged, &dir, &keep)?;
@@ -381,7 +403,7 @@ impl Cache {
 
         if !remove.is_empty() {
             let urls = remove.into_iter().map(|row| row.url).collect();
-            self.db.delete_archives(urls).await?;
+            db.delete_archives(urls).await?;
         }
 
         Ok(swept)

@@ -20,6 +20,7 @@ mod prefixes;
 mod recipes;
 mod server;
 mod stored;
+mod trying;
 mod windows;
 mod wine;
 
@@ -54,6 +55,8 @@ struct Env {
     /// Variables to set on top of those for where everything is.
     vars: Vec<(&'static str, String)>,
     home: Option<PathBuf>,
+    /// Whether stuva has never been used, so that there is no database.
+    unused: bool,
 }
 
 /// How the install in use is run from `current`, and how programs save things
@@ -110,6 +113,7 @@ impl Env {
             way,
             vars: Vec::new(),
             home: Some(PathBuf::from(ROOT)),
+            unused: false,
         };
 
         env.fs.basic(way.basic);
@@ -262,7 +266,7 @@ impl Env {
         let system = System {
             fs: Arc::new(self.fs.clone()),
             env,
-            db: Some(self.db.clone()),
+            db: (!self.unused).then(|| self.db.clone()),
             proxy: false,
         };
 

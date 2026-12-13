@@ -26,6 +26,10 @@ use super::{DirEntry, Filesystem, Kind, Lock, Metadata, ReadFile, WriteFile};
 
 type Id = (u64, u64);
 
+/// Reads what is in a file that is somewhere else than in the filesystem below,
+/// each time that something needs it.
+pub type Elsewhere = Arc<dyn Fn() -> io::Result<Vec<u8>> + Send + Sync>;
+
 /// A filesystem on top of another one, which is not changed until what has been
 /// staged is applied.
 ///
@@ -71,6 +75,7 @@ enum Source {
     Symlink(PathBuf),
     Memory(Arc<Vec<u8>>),
     Base(PathBuf),
+    Elsewhere(Elsewhere),
 }
 
 /// Something that is done when applying what is staged.
@@ -159,6 +164,7 @@ enum Data {
     Memory(Arc<Vec<u8>>),
     /// A copy of a file in the base.
     Base(PathBuf, u64),
+    Elsewhere(Elsewhere, u64),
 }
 
 /// Something that is there.
@@ -234,7 +240,7 @@ impl File {
             kind: Kind::File,
             size: match &self.data {
                 Data::Memory(data) => data.len() as u64,
-                Data::Base(_, size) => *size,
+                Data::Base(_, size) | Data::Elsewhere(_, size) => *size,
             },
             executable: self.executable,
             changed: self.changed,
@@ -657,7 +663,12 @@ impl State {
         Ok(())
     }
 
-    fn create(&mut self, path: &Path, executable: bool) -> io::Result<(PathBuf, Arc<Mutex<File>>)> {
+    fn create(
+        &mut self,
+        path: &Path,
+        executable: bool,
+        data: Data,
+    ) -> io::Result<(PathBuf, Arc<Mutex<File>>)> {
         let path = self.vacant(path)?;
 
         let operation = Operation::Create {
@@ -665,7 +676,6 @@ impl State {
             executable,
         };
 
-        let data = Data::Memory(Arc::default());
         let mut made = None;
 
         self.make(path.clone(), operation, Vec::new(), |id| {
@@ -965,6 +975,7 @@ impl State {
             Node::File(file) => match &guard(file).data {
                 Data::Memory(data) => Source::Memory(data.clone()),
                 Data::Base(base, _) => Source::Base(base.clone()),
+                Data::Elsewhere(read, _) => Source::Elsewhere(read.clone()),
             },
             Node::Dir(..) | Node::Gone => Source::Dir,
         };
@@ -1155,6 +1166,7 @@ impl Contents {
             (_, Kind::Dir) => error(ErrorKind::IsADirectory),
             (_, Kind::Symlink) => error(ErrorKind::InvalidInput),
             (Source::Memory(data), _) => Ok(read(data)),
+            (Source::Elsewhere(read), _) => Ok(Box::new(Cursor::new(read()?))),
             (Source::Base(path), _) => self.base.open(path),
             _ => error(ErrorKind::InvalidInput),
         }
@@ -1237,6 +1249,27 @@ impl StagedFs {
             state: Arc::new(Mutex::new(State::new(base.clone()))),
             base,
         }
+    }
+
+    /// The filesystem below.
+    pub fn base(&self) -> &Arc<dyn Filesystem> {
+        &self.base
+    }
+
+    /// Create a file of a known size without holding on to what is in it, which
+    /// is read from somewhere else than this filesystem.
+    pub fn create_from(
+        &self,
+        path: &Path,
+        executable: bool,
+        size: u64,
+        read: Elsewhere,
+    ) -> io::Result<()> {
+        let mut state = guard(&self.state);
+        let (path, file) = state.create(path, executable, Data::Elsewhere(read, size))?;
+        let id = guard(&file).id;
+        state.wrote(&path, &file, id, 0, 0);
+        Ok(())
     }
 
     /// What applying everything that is staged would change, by path. This is how
@@ -1478,12 +1511,20 @@ impl<'a> Apply<'a> {
             return Ok(());
         };
 
-        let data = match &guard(file).data {
-            Data::Memory(data) => data.clone(),
+        let data = guard(file).data.clone();
+
+        // All of it is written at once if it is from elsewhere.
+        let (data, part) = match data {
+            Data::Memory(data) => (data, *start..*end),
+            Data::Elsewhere(read, _) => {
+                let data = read()?;
+                let end = data.len();
+                (Arc::new(data), 0..end)
+            }
             Data::Base(..) => return error(ErrorKind::InvalidInput),
         };
 
-        let (Some(mut out), Some(data)) = (self.open.remove(id), data.get(*start..*end)) else {
+        let (Some(mut out), Some(data)) = (self.open.remove(id), data.get(part)) else {
             return error(ErrorKind::InvalidInput);
         };
 
@@ -1553,13 +1594,18 @@ impl Filesystem for StagedFs {
     }
 
     fn open(&self, path: &Path) -> io::Result<Box<dyn ReadFile>> {
-        let mut state = guard(&self.state);
-        let (_, thing) = state.find(path, true)?;
-        state.contents(&thing).open()
+        let contents = {
+            let mut state = guard(&self.state);
+            let (_, thing) = state.find(path, true)?;
+            state.contents(&thing)
+        };
+
+        contents.open()
     }
 
     fn create(&self, path: &Path, executable: bool) -> io::Result<Box<dyn WriteFile>> {
-        let (path, file) = guard(&self.state).create(path, executable)?;
+        let data = Data::Memory(Arc::default());
+        let (path, file) = guard(&self.state).create(path, executable, data)?;
 
         Ok(Box::new(Writer {
             state: self.state.clone(),
@@ -1632,7 +1678,7 @@ impl Write for Writer {
 
         let data = match &mut file.data {
             Data::Memory(data) => data,
-            Data::Base(..) => return error(ErrorKind::InvalidInput),
+            Data::Base(..) | Data::Elsewhere(..) => return error(ErrorKind::InvalidInput),
         };
 
         let start = data.len();

@@ -39,7 +39,7 @@ use crate::entry::{
     Wanted,
 };
 use crate::expose::{self, Occupant, Ready};
-use crate::fs::{Filesystem, Kind, Lock, optional};
+use crate::fs::{Filesystem, Kind, Lock, StagedFs, optional};
 use crate::github::{self, Github, Pick};
 use crate::icon::find::is_image;
 use crate::icon::{Icon, Image};
@@ -346,6 +346,9 @@ pub struct App {
     pub db: Db,
     pub host: Host,
     pub fs: Arc<dyn Filesystem>,
+    /// Set if nothing is to be changed, in which case this is what `fs` is and
+    /// `db` is a copy.
+    dry: Option<StagedFs>,
     cache: Cache,
     github: Github,
     recipes: Arc<OnceCell<Recipes>>,
@@ -355,12 +358,31 @@ pub struct App {
     /// if they were not installed, since that is likely to be tried again.
     used: Arc<Mutex<Vec<String>>>,
     staged: Arc<AtomicU64>,
+    /// The lock if it already is held, see [`Self::lock`].
+    locked: Arc<Mutex<Option<Lock>>>,
 }
 
 impl App {
-    pub async fn new(config: Config, dirs: Dirs, ui: Ui, system: &System) -> Result<Self> {
+    /// With `dry_run` nothing is changed apart from the cache, while everything
+    /// looks like it is.
+    pub async fn new(
+        config: Config,
+        dirs: Dirs,
+        ui: Ui,
+        system: &System,
+        dry_run: bool,
+    ) -> Result<Self> {
         let client = crate::http::client(system.proxy)?;
-        let fs = system.fs.clone();
+        let archives = dirs.archives.clone();
+
+        let Rehearsal { fs, dry, locked } = match dry_run {
+            true => Rehearsal::new(&system.fs, &dirs).await?,
+            false => Rehearsal {
+                fs: system.fs.clone(),
+                dry: None,
+                locked: None,
+            },
+        };
 
         // The lock and the database are next to the packages.
         let host = {
@@ -375,18 +397,33 @@ impl App {
         };
 
         let db = match &system.db {
-            Some(db) => db.clone(),
-            None => Db::open(&dirs.database).await?,
+            Some(db) => Some(db.clone()),
+            None if dry.is_some() && !has_database(&system.fs, &dirs).await? => None,
+            None => Some(Db::open(&dirs.database).await?),
         };
 
-        let db = db.within(&dirs).await?;
+        let db = match db {
+            Some(db) => db.within(&dirs).await?,
+            // There is nothing to copy.
+            None => Db::memory().await?.within(&dirs).await?,
+        };
 
-        let archives = dirs.archives.clone();
+        let mut cache = Cache::new(system.fs.clone(), client.clone(), db.clone(), archives);
+
+        let db = match &dry {
+            Some(..) => {
+                let copy = db.copy().await?.within(&dirs).await?;
+                cache.dry_run(fs.clone(), copy.clone());
+                copy
+            }
+            None => db,
+        };
 
         Ok(Self {
-            cache: Cache::new(fs.clone(), client.clone(), db.clone(), archives),
+            cache,
             github: Github::new(client, &config.github_api, &system.env),
             fs,
+            dry,
             host,
             config,
             dirs,
@@ -396,6 +433,7 @@ impl App {
             commit: Arc::default(),
             used: Arc::default(),
             staged: Arc::default(),
+            locked: Arc::new(Mutex::new(locked)),
         })
     }
 
@@ -415,16 +453,15 @@ impl App {
         let fs = self.fs.clone();
         let path = self.dirs.lock.clone();
         let staging = self.dirs.packages.join(STAGING);
+        let locked = self.locked.lock().await.take();
+        let is_dry = self.dry.is_some();
 
         let lock = run_blocking(move || {
-            let context = || format!("locking {}", path.display());
-
-            let lock = match fs.try_lock(&path).with_context(context)? {
+            let lock: Lock = match locked {
                 Some(lock) => lock,
-                None => {
-                    tracing::info!("waiting for another stuva to finish");
-                    fs.lock(&path).with_context(context)?
-                }
+                // There was nothing to lock.
+                None if is_dry => Box::new(()),
+                None => take_lock(&*fs, &path)?,
             };
 
             // Anything there is from a stuva which did not get to finish.
@@ -758,12 +795,26 @@ impl App {
         let dir = self.dirs.install(&name, &version);
         let current = self.dirs.current(&name);
 
-        task.bytes("Unpacking", tree.size());
+        let verb = match self.dry {
+            Some(..) => "Reading",
+            None => "Unpacking",
+        };
+
+        task.bytes(verb, tree.size());
 
         let (staging, files, unpacked_at) = {
             let (fs, path) = (self.fs.clone(), cached.path.clone());
+            let dry = self.dry.clone();
             counted(task, move |progress| {
-                let files = unpack::unpack(&*fs, selection, &path, &tree, &staging, progress)?;
+                let files = unpack::unpack(
+                    &*fs,
+                    dry.as_ref(),
+                    selection,
+                    &path,
+                    &tree,
+                    &staging,
+                    progress,
+                )?;
                 let unpacked_at = unpack::unpacked_at(&*fs, &staging, &files)?;
                 Ok((staging, files, unpacked_at))
             })
@@ -4435,6 +4486,62 @@ impl App {
 
         self.ui.done_with(swept.describe(), edits.describe());
     }
+}
+
+/// What to run on, depending on if it is to be changed.
+struct Rehearsal {
+    fs: Arc<dyn Filesystem>,
+    dry: Option<StagedFs>,
+    locked: Option<Lock>,
+}
+
+impl Rehearsal {
+    /// Run on top of `fs` without changing it. What is there is locked right
+    /// away, since it is copied before anything is done.
+    async fn new(fs: &Arc<dyn Filesystem>, dirs: &Dirs) -> Result<Self> {
+        let staged = StagedFs::new(fs.clone());
+        let (fs, path) = (fs.clone(), dirs.lock.clone());
+
+        let locked = run_blocking(move || {
+            let context = || format!("reading {}", path.display());
+
+            // Locking it creates the file. Nothing else can have been running if
+            // that is missing.
+            match optional(fs.metadata(&path)).with_context(context)? {
+                Some(..) => take_lock(&*fs, &path).map(Some),
+                None => Ok(None),
+            }
+        })
+        .await?;
+
+        Ok(Self {
+            fs: Arc::new(staged.clone()),
+            dry: Some(staged),
+            locked,
+        })
+    }
+}
+
+async fn has_database(fs: &Arc<dyn Filesystem>, dirs: &Dirs) -> Result<bool> {
+    let (fs, path) = (fs.clone(), dirs.database.clone());
+
+    run_blocking(move || {
+        let found = optional(fs.metadata(&path));
+        let found = found.with_context(|| format!("reading {}", path.display()))?;
+        Ok(found.is_some())
+    })
+    .await
+}
+
+fn take_lock(fs: &dyn Filesystem, path: &Path) -> Result<Lock> {
+    let context = || format!("locking {}", path.display());
+
+    if let Some(lock) = fs.try_lock(path).with_context(context)? {
+        return Ok(lock);
+    }
+
+    tracing::info!("waiting for another stuva to finish");
+    fs.lock(path).with_context(context)
 }
 
 /// How many files or directories are told about at once.
