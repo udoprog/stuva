@@ -3,8 +3,9 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -51,6 +52,23 @@ struct State {
 pub struct Server {
     addr: SocketAddr,
     state: Arc<Mutex<State>>,
+    closed: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for Server {
+    /// Some tests start hundreds of servers, and the threads of those that are
+    /// left running add up to more than macOS allows.
+    fn drop(&mut self) {
+        self.closed.store(true, Ordering::SeqCst);
+
+        // It only notices once there is another connection.
+        if TcpStream::connect(self.addr).is_ok()
+            && let Some(thread) = self.thread.take()
+        {
+            _ = thread.join();
+        }
+    }
 }
 
 impl Server {
@@ -59,16 +77,28 @@ impl Server {
         let addr = listener.local_addr().unwrap();
         let state = Arc::<Mutex<State>>::default();
 
-        let shared = state.clone();
+        let closed = Arc::<AtomicBool>::default();
 
-        thread::spawn(move || {
+        let shared = state.clone();
+        let stop = closed.clone();
+
+        let thread = thread::spawn(move || {
             for stream in listener.incoming() {
+                if stop.load(Ordering::SeqCst) {
+                    break;
+                }
+
                 let shared = shared.clone();
                 thread::spawn(move || serve(stream.unwrap(), &shared));
             }
         });
 
-        Self { addr, state }
+        Self {
+            addr,
+            state,
+            closed,
+            thread: Some(thread),
+        }
     }
 
     pub fn url(&self, path: &str) -> String {

@@ -353,6 +353,23 @@ async fn kinds_are_worked_out() {
     assert_eq!(env.entries().await, "");
 }
 
+/// The rest of what they do is in `capabilities.rs`.
+#[tokio::test]
+#[cfg(not(target_os = "linux"))]
+async fn capabilities_are_only_on_linux() {
+    let env = Env::new().await;
+    env.kit("1.0", &["tools/run"]);
+    env.ok(&["install", "owner/kit", "--stow", "--entry", "tools/run"])
+        .await;
+
+    let edit = ["entry", "edit", "kit", "run", "--capabilities"];
+    let expected = "there only are capabilities on Linux, so run can't have any";
+    env.fails(&[&edit[..], &["cap_net_raw"]].concat(), expected)
+        .await;
+    let output = env.ok(&["entry", "info", "kit", "run"]).await.stdout;
+    assert!(!output.contains("capabilities"), "{output}");
+}
+
 #[tokio::test]
 async fn explains_what_can_not_be_run() {
     let env = Env::new().await;

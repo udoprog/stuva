@@ -1,5 +1,7 @@
 //! Letting programs do some of what only root can.
 
+#![cfg(target_os = "linux")]
+
 use crate::fixtures::{Item, program, tar_gz, target};
 use crate::server::Asset;
 use crate::{Env, Way};

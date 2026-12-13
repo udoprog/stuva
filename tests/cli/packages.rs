@@ -1126,8 +1126,10 @@ async fn archives_are_not_updated_to_packages() {
     assert_eq!(env.bin(), pairs(&[("tool", "tool/1.1.0/tool")]));
 }
 
-/// They name the file, since an archive in the same release goes first.
+/// They name the file, since an archive in the same release goes first. On other
+/// platforms neither would be picked, so there it is the URL that they have.
 #[tokio::test]
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 async fn hints_pick_the_same_package() {
     let env = Env::new().await;
     let archive = tar_gz(&[Item::Program("tool", linux_program("1"))]);
