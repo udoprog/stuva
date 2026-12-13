@@ -104,11 +104,13 @@ pub fn paint(style: Style, text: &str) -> String {
         (Modifier::UNDERLINED, "4"),
     ];
 
+    // Written the way crossterm does, since some terminals show bold text in
+    // another color after `36`, but not after `38;5;6`.
     let color = match style.fg {
-        Some(Color::Red) => Some("31"),
-        Some(Color::Green) => Some("32"),
-        Some(Color::Yellow) => Some("33"),
-        Some(Color::Cyan) => Some("36"),
+        Some(Color::Red) => Some("38;5;1"),
+        Some(Color::Green) => Some("38;5;2"),
+        Some(Color::Yellow) => Some("38;5;3"),
+        Some(Color::Cyan) => Some("38;5;6"),
         _ => None,
     };
 
@@ -128,7 +130,11 @@ pub fn paint(style: Style, text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{Role, Theme};
+    use ratatui::backend::IntoCrossterm;
+    use ratatui::crossterm::style::Colored;
+    use ratatui::style::Style;
+
+    use super::{Role, Theme, paint};
 
     const ROLES: [Role; 9] = [
         Role::Good,
@@ -145,11 +151,27 @@ mod tests {
     #[test]
     fn paints() {
         let theme = Theme::COLOR;
-        assert_eq!(theme.paint(Role::Hint, "a"), "\x1b[36ma\x1b[0m");
-        assert_eq!(theme.paint_mark(Role::Warn, "a"), "\x1b[1;33ma\x1b[0m");
-        assert_eq!(theme.paint(Role::Link, "a"), "\x1b[4;36ma\x1b[0m");
+        assert_eq!(theme.paint(Role::Hint, "a"), "\x1b[38;5;6ma\x1b[0m");
+        assert_eq!(theme.paint_mark(Role::Warn, "a"), "\x1b[1;38;5;3ma\x1b[0m");
+        assert_eq!(theme.paint(Role::Link, "a"), "\x1b[4;38;5;6ma\x1b[0m");
         assert_eq!(theme.paint(Role::Text, "a"), "a");
         assert_eq!(theme.paint(Role::Bad, ""), "");
+    }
+
+    #[test]
+    fn colors_are_written_like_crossterm() {
+        // It otherwise writes no colors when NO_COLOR is set.
+        Colored::set_ansi_color_disabled(false);
+
+        for role in ROLES {
+            let Some(color) = Theme::COLOR.style(role).fg else {
+                continue;
+            };
+
+            let expected = Colored::ForegroundColor(color.into_crossterm()).to_string();
+            let painted = paint(Style::new().fg(color), "a");
+            assert_eq!(painted, format!("\x1b[{expected}ma\x1b[0m"), "{role:?}");
+        }
     }
 
     #[test]

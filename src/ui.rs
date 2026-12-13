@@ -1116,10 +1116,11 @@ mod tests {
         );
 
         let colored = format_stow_prompt("app\x1b[31m.tar", "app\nname", Theme::COLOR);
-        assert!(colored.contains("\x1b[1;33mwarning: \x1b[0m"));
+        assert!(colored.contains("\x1b[1;38;5;3mwarning: \x1b[0m"));
         assert!(
-            colored
-                .contains("\x1b[36madd them later with `stuva entry add app name <path>`\x1b[0m")
+            colored.contains(
+                "\x1b[38;5;6madd them later with `stuva entry add app name <path>`\x1b[0m"
+            )
         );
         assert!(colored.contains("app\u{fffd}[31m.tar"));
         assert_eq!(colored.lines().count(), 3);
@@ -1142,7 +1143,7 @@ mod tests {
             "warning: app.zip is for Windows, not x86_64-linux\nInstall it to be run through Wine? [y/N] "
         );
         let win_color = format_windows_prompt("app.zip", "x86_64-linux", Theme::COLOR);
-        assert!(win_color.contains("\x1b[1;33mwarning: \x1b[0m"));
+        assert!(win_color.contains("\x1b[1;38;5;3mwarning: \x1b[0m"));
         assert_eq!(win_color.lines().count(), 2);
 
         let items = vec![String::from("one"), String::from("two")];
@@ -1150,7 +1151,9 @@ mod tests {
             format_choose("Pick:", &items, Theme::PLAIN),
             "Pick:\n  1) one\n  2) two\nWhich one is it? [1-2] "
         );
-        assert!(format_choose("Pick:", &items, Theme::COLOR).contains("\x1b[1;36m1)\x1b[0m one"));
+        assert!(
+            format_choose("Pick:", &items, Theme::COLOR).contains("\x1b[1;38;5;6m1)\x1b[0m one")
+        );
 
         assert_eq!(
             format_line_prompt(Some("missing version"), "Version", Theme::PLAIN),
@@ -1158,11 +1161,11 @@ mod tests {
         );
         assert!(
             format_line_prompt(Some("missing version"), "Version", Theme::COLOR)
-                .contains("\x1b[1;33mwarning: \x1b[0m")
+                .contains("\x1b[1;38;5;3mwarning: \x1b[0m")
         );
 
         let guide = format_login_guide("https://example.test/token", Theme::COLOR);
-        assert!(guide.contains("\x1b[4;36mhttps://example.test/token\x1b[0m"));
+        assert!(guide.contains("\x1b[4;38;5;6mhttps://example.test/token\x1b[0m"));
         assert!(guide.contains("Public Repositories (read-only)"));
     }
 }

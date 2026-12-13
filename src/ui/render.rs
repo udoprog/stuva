@@ -469,13 +469,13 @@ mod tests {
 
         assert_eq!(
             painted(&hint, Theme::COLOR),
-            "\x1b[1;36mHint: \x1b[0m\x1b[36muse `a\u{fffd}[31m`\x1b[0m"
+            "\x1b[1;38;5;6mHint: \x1b[0m\x1b[38;5;6muse `a\u{fffd}[31m`\x1b[0m"
         );
 
         let done = line(Tone::Done, "Installed it");
         assert_eq!(
             painted(&done, Theme::COLOR),
-            "\x1b[1;32m✓ \x1b[0mInstalled it"
+            "\x1b[1;38;5;2m✓ \x1b[0mInstalled it"
         );
 
         let mut warning = line(Tone::Warn, "careful");
@@ -483,7 +483,7 @@ mod tests {
 
         assert_eq!(
             painted(&warning, Theme::COLOR),
-            "\x1b[1;33mwarning: \x1b[0m\x1b[2mhyper: \x1b[0mcareful"
+            "\x1b[1;38;5;3mwarning: \x1b[0m\x1b[2mhyper: \x1b[0mcareful"
         );
     }
 }
