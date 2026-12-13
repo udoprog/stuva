@@ -16,7 +16,7 @@ use xxhash_rust::xxh3::xxh3_64;
 
 use crate::archive::Archive;
 use crate::blocking::run_blocking;
-use crate::checksums::{Algorithm, Checksum, Digests, Hasher};
+use crate::checksums::{self, Algorithm, Checksum, Digests, Hasher};
 use crate::db::{ArchiveRow, Db};
 use crate::error::{Error, Message, Result, fail};
 use crate::fs::{DirEntry, Filesystem, Kind, StagedFs, WriteFile, optional};
@@ -307,7 +307,7 @@ impl Cache {
         self.store(partial, row, cached).await
     }
 
-    /// Read a small file with text in it, which is not kept.
+    /// Read a small file with checksums in it, which is not kept.
     pub async fn read(&self, url: &Url, limit: u64, task: &Task) -> Result<String> {
         let context = || Message::Downloading {
             url: url.to_string(),
@@ -345,7 +345,7 @@ impl Cache {
             }
         }
 
-        Ok(String::from_utf8_lossy(&data).into_owned())
+        Ok(checksums::decode(&data))
     }
 
     /// The digests of what actually is in the cache, which takes a while for

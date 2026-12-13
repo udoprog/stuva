@@ -4,6 +4,8 @@
 //!
 //! * `<checksum>  <name>` or `<checksum> *<name>` by `sha256sum`.
 //! * `SHA256 (<name>) = <checksum>` by `sha256sum --tag` and on BSD.
+//! * `Algorithm : SHA256`, `Hash : <checksum>` and `Path : <name>` on a line each
+//!   by `Get-FileHash | Format-List` in PowerShell.
 //! * Only the checksum, if it is for a single file.
 
 use serde::Deserialize;
@@ -112,6 +114,23 @@ impl Digests {
     }
 }
 
+/// The text in a file with checksums. Windows PowerShell writes UTF-16 with a
+/// byte order mark when its output goes to a file.
+pub fn decode(data: &[u8]) -> String {
+    let (data, unit): (_, fn([u8; 2]) -> u16) = match data {
+        [0xff, 0xfe, data @ ..] => (data, u16::from_le_bytes),
+        [0xfe, 0xff, data @ ..] => (data, u16::from_be_bytes),
+        data => return String::from_utf8_lossy(data).into_owned(),
+    };
+
+    let (units, _) = data.as_chunks();
+    let units = units.iter().copied().map(unit);
+
+    char::decode_utf16(units)
+        .map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect()
+}
+
 /// The checksum of the file called `name`, if it is in there.
 ///
 /// One without any name is only used if `alone`, which is if the file with
@@ -131,7 +150,9 @@ pub fn find(text: &str, name: &str, alone: bool, algorithm: Algorithm) -> Option
     // What is called exactly that goes before something in a directory.
     let (mut exact, mut inside) = (Vec::new(), Vec::new());
 
-    for (path, checksum) in lines.filter_map(|line| entry(line, algorithm)) {
+    let entries = lines.filter_map(|line| entry(line, algorithm));
+
+    for (path, checksum) in entries.chain(properties(text, algorithm)) {
         if is_same(path, name) {
             exact.push(checksum);
         } else if path
@@ -162,6 +183,46 @@ fn entry(line: &str, algorithm: Algorithm) -> Option<(&str, Checksum)> {
     Some((path, algorithm.decode(checksum)?))
 }
 
+/// What PowerShell lists the checksums of, with a property on each line and an
+/// empty line between files.
+fn properties(text: &str, algorithm: Algorithm) -> Vec<(&str, Checksum)> {
+    let mut out = Vec::new();
+    let (mut tag, mut hash, mut path) = (None, None, None);
+
+    for line in text.lines() {
+        let Some((key, value)) = line.split_once(':') else {
+            (tag, hash, path) = (None, None, None);
+            continue;
+        };
+
+        let value = Some(value.trim());
+
+        // One that is there already belongs to another file, even if there is no
+        // empty line before it.
+        match key.trim() {
+            "Algorithm" if tag.is_some() => (tag, hash, path) = (value, None, None),
+            "Algorithm" => tag = value,
+            "Hash" if hash.is_some() => (tag, hash, path) = (None, value, None),
+            "Hash" => hash = value,
+            "Path" if path.is_some() => (tag, hash, path) = (None, None, value),
+            "Path" => path = value,
+            _ => continue,
+        }
+
+        if let (Some(t), Some(h), Some(p)) = (tag, hash, path) {
+            if t.eq_ignore_ascii_case(algorithm.tag())
+                && let Some(checksum) = algorithm.decode(h)
+            {
+                out.push((p, checksum));
+            }
+
+            (tag, hash, path) = (None, None, None);
+        }
+    }
+
+    out
+}
+
 /// GitHub replaces spaces in the names of what is uploaded.
 fn is_same(path: &str, name: &str) -> bool {
     path == name || path.replace(' ', ".") == name
@@ -170,7 +231,7 @@ fn is_same(path: &str, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::Algorithm::{Sha256, Sha512};
-    use super::{Checksum, Hasher, find};
+    use super::{Checksum, Hasher, decode, find};
 
     const A: Checksum = Checksum::Sha256([0xaa; 32]);
 
@@ -251,6 +312,82 @@ mod tests {
 
         assert_eq!(find(&long, "tool.zip", true, Sha512), expected);
         assert_eq!(find(&long, "tool.zip", true, Sha256), None);
+    }
+
+    /// What `Get-FileHash | Format-List` writes.
+    fn listed(algorithm: &str, hash: &str, path: &str) -> String {
+        format!("\r\nAlgorithm : {algorithm}\r\nHash      : {hash}\r\nPath      : {path}\r\n\r\n")
+    }
+
+    #[test]
+    fn finds_in_properties() {
+        let (a, b) = (sum('A'), sum('B'));
+        let long = b.repeat(2);
+        let path = r"C:\a\tool\target\release\tool.zip";
+        let one = listed("SHA256", &a, path);
+
+        for text in [
+            one.clone(),
+            one.replace('\r', ""),
+            one.trim().to_owned(),
+            format!("\u{feff}{one}"),
+            format!("Algorithm: SHA256\nHash: {a}\nPath: tool.zip"),
+            listed("SHA256", &b, r"C:\a\other.zip") + &one,
+            one.clone() + &listed("SHA256", &b, r"C:\a\other.zip"),
+            one.clone() + &listed("SHA512", &long, path),
+            one.clone() + &one,
+            format!("Algorithm : SHA256\nHash : {b}\n{}", one.trim()),
+        ] {
+            for alone in [true, false] {
+                let found = find(&text, "tool.zip", alone, Sha256);
+                assert_eq!(found, Some(A), "{text}");
+            }
+        }
+
+        let text = one + &listed("SHA512", &long, path);
+        let expected = Some(Checksum::Sha512(Box::new([0xbb; 64])));
+        assert_eq!(find(&text, "tool.zip", true, Sha512), expected);
+    }
+
+    #[test]
+    fn does_not_guess_from_properties() {
+        let (a, b) = (sum('A'), sum('B'));
+        let path = r"C:\a\tool.zip";
+
+        for text in [
+            listed("SHA256", &a, r"C:\a\tool.exe"),
+            // Others that are as long.
+            listed("SHA3_256", &a, path),
+            listed("SHA512", &a, path),
+            listed("SHA256", &"A".repeat(40), path),
+            listed("SHA256", &a, path) + &listed("SHA256", &b, path),
+            format!("Hash : {a}\nPath : {path}"),
+            format!("Algorithm : SHA256\nHash : {a}"),
+            // These are not of the same file.
+            format!("Algorithm : SHA256\nHash : {a}\n\nPath : {path}"),
+            format!("Algorithm : SHA256\nHash : {a}\nAlgorithm : SHA256\nPath : {path}"),
+        ] {
+            for alone in [true, false] {
+                assert_eq!(find(&text, "tool.zip", alone, Sha256), None, "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn decodes_text() {
+        let text = listed("SHA256", &sum('A'), r"C:\å\🦀\tool.zip");
+        let marked = format!("\u{feff}{text}");
+        let little = marked.encode_utf16().flat_map(u16::to_le_bytes);
+        let big = marked.encode_utf16().flat_map(u16::to_be_bytes);
+
+        for data in [little.collect::<Vec<_>>(), big.collect()] {
+            assert_eq!(decode(&data), text);
+        }
+
+        assert_eq!(decode(marked.as_bytes()), marked);
+        assert_eq!(decode(b"\xff\xfea\0b"), "a");
+        assert_eq!(decode(b"a\xff"), "a\u{fffd}");
+        assert_eq!(decode(b""), "");
     }
 
     #[test]

@@ -2126,9 +2126,19 @@ impl App {
         // One that is only for this file is the smallest.
         files.sort_by(|(a, _), (b, _)| a.cmp(b));
 
+        // Those that are only for this file, but that could not be used.
+        let mut unusable = Vec::new();
+
         for (kinds, file) in files {
+            let alone = kinds.iter().any(|(covers, _)| *covers == Covers::One);
+
             if file.size > CHECKSUMS {
                 tracing::debug!("{} is too large to have checksums", file.name);
+
+                if alone {
+                    unusable.push((file, "is too large to be read"));
+                }
+
                 continue;
             }
 
@@ -2143,6 +2153,11 @@ impl App {
 
             let Some(checksum) = found else {
                 tracing::debug!("{} has no checksum of {}", file.name, asset.name);
+
+                if alone {
+                    unusable.push((file, "has no checksum of it that can be used"));
+                }
+
                 continue;
             };
 
@@ -2163,6 +2178,16 @@ impl App {
             });
 
             break;
+        }
+
+        if expected.is_empty() {
+            for (file, reason) in unusable {
+                tracing::warn!(
+                    "{} is not verified, since {} {reason}",
+                    asset.name,
+                    file.name
+                );
+            }
         }
 
         Ok(expected)

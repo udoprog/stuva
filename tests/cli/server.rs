@@ -117,6 +117,7 @@ impl Server {
             list.push(json!({
                 "name": asset.name,
                 "browser_download_url": self.url(&format!("files/{name}")),
+                "size": asset.data.len(),
                 "digest": asset.digest,
             }));
 

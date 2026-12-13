@@ -66,6 +66,10 @@ mistake with its checksums. If you are sure that this is what it is, `stuva reci
 disable checksums` stops stuva from using them, and `stuva recipe enable checksums`
 brings them back.
 
+If GitHub has no checksum and the project has a file that is named after what is
+downloaded, such as `tool.tar.gz.sha256`, but stuva can't use what is in it, then
+you are warned that the download is not verified. It is still installed.
+
 This protects against files that were damaged or replaced on their own. Someone
 who is able to replace the checksums as well is not stopped by it, and stuva does
 not check signatures.

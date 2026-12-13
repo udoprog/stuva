@@ -168,6 +168,14 @@ What is in the file has to look like one of these:
 SHA256 (tool.tar.gz) = 5b13c9a6b0df6579185e0d856c015afacced2a65d93d4817838ba18f98880a19
 ```
 
+Or like what `Get-FileHash tool.tar.gz | Format-List` writes in PowerShell:
+
+```text
+Algorithm : SHA256
+Hash      : 5B13C9A6B0DF6579185E0D856C015AFACCED2A65D93D4817838BA18F98880A19
+Path      : C:\dist\tool.tar.gz
+```
+
 The checksum can also be all there is in the file, if it is named after what it is
 for with `{asset}`. A file which does not have the checksum of what is downloaded is
 ignored, and so are checksums that do not have the length that those of the
