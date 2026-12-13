@@ -79,6 +79,12 @@ pub struct Options {
     pub asset: Option<String>,
     /// Interactively pick which asset to download from a release.
     pub pick: bool,
+    /// Release tag pattern or filter to pick a release from a repository.
+    pub release: Option<String>,
+    /// Interactively pick which release to install from a repository.
+    pub pick_release: bool,
+    /// Include prereleases when selecting a release by pattern or interactively.
+    pub prereleases: bool,
     /// The platform to install it for, rather than the one stuva runs on.
     pub platform: Option<Platform>,
     /// Whether to add graphical programs to the menu of applications.
@@ -107,6 +113,8 @@ impl Options {
         self.name.is_some()
             || self.asset.is_some()
             || self.pick
+            || self.release.is_some()
+            || self.pick_release
             || self.platform.is_some()
             || self.desktop.is_some()
             || self.recipe.is_some()
@@ -130,6 +138,8 @@ struct Resolved {
     asset: Option<String>,
     /// The asset pattern or filter to remember for future releases.
     asset_pattern: Option<String>,
+    /// The release tag pattern or filter to remember for future releases.
+    release_pattern: Option<String>,
     /// The platform to install it for, unless it is the one stuva runs on.
     platform: Option<Platform>,
     /// The release that it is from.
@@ -1155,6 +1165,7 @@ impl App {
             tag: None,
             asset: None,
             asset_pattern: None,
+            release_pattern: None,
             platform: options.platform,
             release: None,
             recipe: options.recipe.clone(),
@@ -1167,14 +1178,94 @@ impl App {
             Source::Github { repo, tag, asset } => {
                 task.phase("Resolving");
 
-                let release = match &tag {
-                    Some(tag) => self.github.tagged(&repo, tag).await?,
-                    None => self.github.latest(&repo).await?,
+                let (release, picked_release_pattern) = if options.pick_release {
+                    if !self.ui.is_interactive() {
+                        bail!("--pick-release requires an interactive terminal");
+                    }
+
+                    let releases = self.github.releases(&repo).await?;
+                    let latest_tag = self
+                        .github
+                        .latest(&repo)
+                        .await
+                        .ok()
+                        .map(|r| r.tag_name);
+                    let current = options.previous.as_ref().and_then(|i| i.tag.as_deref());
+
+                    let Some((picked, pattern)) = self
+                        .pick_release_interactive(
+                            &repo,
+                            &releases,
+                            latest_tag.as_deref(),
+                            current,
+                            options.prereleases,
+                            task,
+                        )
+                        .await?
+                    else {
+                        bail!("release selection cancelled");
+                    };
+
+                    (picked, Some(pattern))
+                } else if let Some(tag) = &tag {
+                    (self.github.tagged(&repo, tag).await?, None)
+                } else if let Some(pattern) = &options.release {
+                    let releases = self.github.releases(&repo).await?;
+                    let picked = github::pick_release(&releases, &repo, pattern, options.prereleases)?
+                        .clone();
+                    let remembered = if github::is_glob(pattern) {
+                        Some(pattern.clone())
+                    } else if pattern == &picked.tag_name {
+                        Some(github::suggest_release_pattern(&picked.tag_name))
+                    } else {
+                        Some(pattern.clone())
+                    };
+                    (picked, remembered)
+                } else {
+                    match self.github.latest(&repo).await {
+                        Ok(release) => (release, None),
+                        Err(err) => {
+                            let releases = self.github.releases(&repo).await.unwrap_or_default();
+                            let available = releases
+                                .iter()
+                                .filter(|r| !r.draft)
+                                .collect::<Vec<_>>();
+
+                            if !available.is_empty() && options.ask && self.ui.is_interactive() {
+                                let Some((picked, pattern)) = self
+                                    .pick_release_interactive(
+                                        &repo,
+                                        &releases,
+                                        None,
+                                        None,
+                                        true,
+                                        task,
+                                    )
+                                    .await?
+                                else {
+                                    return Err(err);
+                                };
+                                (picked, Some(pattern))
+                            } else if !available.is_empty() {
+                                let tags = available
+                                    .iter()
+                                    .take(10)
+                                    .map(|r| format!("\n  {}", r.tag_name))
+                                    .collect::<String>();
+                                bail!(
+                                    "{repo} has no release marked as latest; use --release <pattern> or `stuva release {repo}` to pick one:{tags}"
+                                );
+                            } else {
+                                return Err(err);
+                            }
+                        }
+                    }
                 };
 
                 let decided = self.decided(&repo, &release.tag_name).await?;
                 let platform = options.platform.or(decided.platform);
                 let recipe = options.recipe.clone().or(decided.recipe);
+                let release_pattern = picked_release_pattern.or(decided.release);
                 let effective;
                 let effective_options = if options.asset.is_none() && decided.asset.is_some() {
                     effective = Options {
@@ -1186,7 +1277,12 @@ impl App {
                     options
                 };
 
-                let release = if tag.is_none() && asset.is_none() && !options.pick {
+                let release = if tag.is_none()
+                    && asset.is_none()
+                    && !options.pick
+                    && !options.pick_release
+                    && options.release.is_none()
+                {
                     self.fitting(
                         &repo,
                         release,
@@ -1211,6 +1307,7 @@ impl App {
                         tag: Some(release.tag_name.clone()),
                         asset: Some(found.name),
                         asset_pattern: decided.asset,
+                        release_pattern,
                         platform,
                         release: Some(release),
                         recipe,
@@ -1226,6 +1323,7 @@ impl App {
                     recipe,
                     options.asset.is_some(),
                     decided.asset,
+                    release_pattern,
                     task,
                 )
                 .await
@@ -1573,6 +1671,179 @@ impl App {
         Ok(())
     }
 
+    /// Interactively pick a release from `releases` using the inline TUI,
+    /// returning the selected release and confirmed tag pattern.
+    async fn pick_release_interactive(
+        &self,
+        repo: &str,
+        releases: &[github::Release],
+        latest_tag: Option<&str>,
+        current: Option<&str>,
+        include_prereleases: bool,
+        task: &Task,
+    ) -> Result<Option<(github::Release, String)>> {
+        let mut candidates = releases
+            .iter()
+            .filter(|r| !r.draft)
+            .filter(|r| include_prereleases || !r.prerelease)
+            .collect::<Vec<_>>();
+
+        // If filtering out prereleases leaves nothing, show prereleases anyway.
+        if candidates.is_empty() {
+            candidates = releases.iter().filter(|r| !r.draft).collect();
+        }
+
+        if candidates.is_empty() {
+            bail!("{repo} has no releases to pick from");
+        }
+
+        let items = candidates
+            .iter()
+            .map(|r| {
+                let note = if current == Some(r.tag_name.as_str()) {
+                    Some("current")
+                } else if latest_tag == Some(r.tag_name.as_str()) {
+                    Some("latest")
+                } else if r.prerelease {
+                    Some("pre")
+                } else {
+                    None
+                };
+
+                ui::ReleaseItem {
+                    tag: r.tag_name.clone(),
+                    assets: r.assets.len(),
+                    note,
+                }
+            })
+            .collect::<Vec<_>>();
+
+        let title = format!("Select release for {repo}");
+        let initial = current.or(latest_tag).map(str::to_owned);
+        let ui = self.ui.clone();
+
+        task.phase("Waiting");
+        let picked = run_blocking(move || Ok(ui.pick_release(&title, &items, initial.as_deref())?))
+            .await?;
+
+        let Some(picked) = picked else {
+            return Ok(None);
+        };
+
+        let found = releases
+            .iter()
+            .find(|r| r.tag_name == picked.tag)
+            .with_context(|| format!("{repo} has no release tagged {}", picked.tag))?
+            .clone();
+
+        Ok(Some((found, picked.pattern)))
+    }
+
+    /// Configure or interactively pick the update release tag pattern for an
+    /// installed package.
+    pub async fn set_release(
+        &self,
+        package: &str,
+        pattern: Option<String>,
+        prereleases: bool,
+        reset: bool,
+    ) -> Result<()> {
+        let installs = self.db.installs_of(package).await?;
+
+        let Some(install) = installs.iter().find(|i| i.active).or(installs.first()) else {
+            bail!("{package} is not installed");
+        };
+
+        let Some(repo) = install.repo.as_deref() else {
+            bail!("{package} was not installed from GitHub");
+        };
+
+        let policy = self.db.policy(package).await?;
+
+        if reset {
+            if policy.release.is_none() {
+                tracing::info!("{package} has no saved release pattern");
+                return Ok(());
+            }
+
+            self.db.set_release_pattern(package.to_owned(), None).await?;
+            self.ui
+                .done_with(format!("Forgot release pattern for {package}"), Vec::new());
+            return Ok(());
+        }
+
+        let task = self.ui.task("Resolving", package);
+        let releases = self.github.releases(repo).await?;
+
+        let (chosen_pattern, matched_tag) = if let Some(pattern) = pattern {
+            let trimmed = pattern.trim().to_owned();
+            if trimmed.is_empty() {
+                bail!("release pattern cannot be empty");
+            }
+
+            let matched = github::matching_releases(&releases, &trimmed, prereleases)?;
+
+            if matched.is_empty() {
+                tracing::warn!("{package}: {trimmed:?} matches no releases of {repo}");
+            }
+
+            let newest = github::pick_release(&releases, repo, &trimmed, prereleases)
+                .ok()
+                .map(|r| r.tag_name.clone());
+
+            (trimmed, newest)
+        } else {
+            if !self.ui.is_interactive() {
+                bail!(
+                    "picking a release interactively requires a terminal; pass a pattern directly with `stuva release {package} <pattern>`"
+                );
+            }
+
+            let latest_tag = self
+                .github
+                .latest(repo)
+                .await
+                .ok()
+                .map(|r| r.tag_name);
+
+            let Some((release, pattern)) = self
+                .pick_release_interactive(
+                    repo,
+                    &releases,
+                    latest_tag.as_deref(),
+                    install.tag.as_deref(),
+                    prereleases,
+                    &task,
+                )
+                .await?
+            else {
+                return Ok(());
+            };
+
+            (pattern, Some(release.tag_name))
+        };
+
+        self.db
+            .set_release_pattern(package.to_owned(), Some(chosen_pattern.clone()))
+            .await?;
+
+        let mut details = Vec::new();
+        if let Some(tag) = &matched_tag {
+            details.push(ui::Line {
+                tone: ui::Tone::Detail,
+                origin: None,
+                text: format!("newest matching release: {tag}"),
+            });
+        }
+
+        task.done_with(
+            format!("Saved release pattern {chosen_pattern:?} for {package}"),
+            details,
+        );
+
+        Ok(())
+    }
+
     /// Determine which file of a release to get.
     #[expect(clippy::too_many_arguments)]
     async fn resolve_release(
@@ -1584,6 +1855,7 @@ impl App {
         mut recipe: Option<Choice>,
         explicit_asset: bool,
         saved_asset: Option<String>,
+        release_pattern: Option<String>,
         task: &Task,
     ) -> Result<Resolved> {
         if options.pick {
@@ -1605,6 +1877,7 @@ impl App {
                 tag: Some(release.tag_name.clone()),
                 asset: Some(asset.name),
                 asset_pattern: Some(pattern),
+                release_pattern,
                 platform,
                 release: Some(release),
                 recipe,
@@ -1678,6 +1951,7 @@ impl App {
             tag: Some(release.tag_name.clone()),
             asset: Some(asset.name),
             asset_pattern,
+            release_pattern,
             platform,
             release: Some(release),
             recipe,
@@ -2116,6 +2390,7 @@ impl App {
             desktop,
             recipe: resolved.recipe.clone(),
             asset: resolved.asset_pattern.clone().or(before.asset.clone()),
+            release: resolved.release_pattern.clone().or(before.release.clone()),
             stow,
             current: options.current.unwrap_or(before.current),
         };
@@ -4593,7 +4868,13 @@ impl App {
             ..Options::default()
         };
 
-        for release in github::newer(&releases, tag, &install.version, prereleases) {
+        for release in github::newer_matching(
+            &releases,
+            tag,
+            &install.version,
+            prereleases,
+            policy.release.as_deref(),
+        ) {
             let what = format!("{} of {repo}", release.tag_name);
             let (fits, chosen) = self.fits(release, &target, policy.recipe.as_ref()).await?;
 
@@ -4698,6 +4979,7 @@ impl App {
                                 policy.recipe,
                                 false,
                                 policy.asset,
+                                policy.release,
                                 &task,
                             )
                             .await?;

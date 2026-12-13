@@ -13,7 +13,7 @@ mod picker;
 mod render;
 mod term;
 
-pub use self::picker::{AssetItem, PickedAsset};
+pub use self::picker::{AssetItem, PickedAsset, PickedRelease, ReleaseItem};
 
 use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, IsTerminal, Write};
@@ -294,6 +294,35 @@ impl Ui {
         }
 
         let result = picker::run(title, tag, items, initial_selected);
+
+        _ = self.shared.tx.send(Event::Resume);
+        result
+    }
+
+    /// Show an inline TUI picker to select a release and confirm an update
+    /// tag pattern. Returns `Ok(None)` if not interactive or cancelled.
+    pub(crate) fn pick_release(
+        &self,
+        title: &str,
+        items: &[ReleaseItem],
+        initial_selected: Option<&str>,
+    ) -> io::Result<Option<PickedRelease>> {
+        if !self.shared.interactive {
+            return Ok(None);
+        }
+
+        let Some(input) = &self.shared.input else {
+            return Ok(None);
+        };
+
+        let _guard = lock(input);
+        let (tx, rx) = mpsc::channel();
+
+        if self.shared.tx.send(Event::Pause(tx)).is_ok() {
+            _ = rx.recv();
+        }
+
+        let result = picker::run_release(title, items, initial_selected);
 
         _ = self.shared.tx.send(Event::Resume);
         result

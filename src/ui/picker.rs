@@ -33,13 +33,67 @@ pub struct AssetItem {
     pub note: Option<&'static str>,
 }
 
-/// The result of completing the picker.
+/// A release shown in the picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseItem {
+    pub tag: String,
+    pub assets: usize,
+    /// Optional short tag shown next to the item, such as `latest`, `pre`, or `current`.
+    pub note: Option<&'static str>,
+}
+
+/// The result of completing the asset picker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickedAsset {
     /// Exact name of the asset picked from the current release.
     pub asset: String,
     /// Glob pattern (or filter) to remember for future updates.
     pub pattern: String,
+}
+
+/// The result of completing the release picker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickedRelease {
+    /// Exact tag of the release picked from the repository.
+    pub tag: String,
+    /// Glob pattern (or filter) to remember for future updates.
+    pub pattern: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ListItem {
+    name: String,
+    detail: String,
+    note: Option<&'static str>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PickerKind {
+    Asset { tag: String },
+    Release,
+}
+
+impl PickerKind {
+    fn suggest(&self, selected: &str) -> String {
+        match self {
+            Self::Asset { tag } => github::suggest_pattern(selected, tag),
+            Self::Release => github::suggest_release_pattern(selected),
+        }
+    }
+
+    fn noun_plural(&self) -> &'static str {
+        match self {
+            Self::Asset { .. } => "assets",
+            Self::Release => "releases",
+        }
+    }
+
+    fn noun_singular(&self) -> &'static str {
+        match self {
+            Self::Asset { .. } => "asset",
+            Self::Release => "release",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,13 +112,13 @@ enum Step {
 enum Outcome {
     Continue,
     Cancelled,
-    Confirmed(PickedAsset),
+    Confirmed { selected: String, pattern: String },
 }
 
 struct PickerState {
     title: String,
-    tag: String,
-    items: Vec<AssetItem>,
+    kind: PickerKind,
+    items: Vec<ListItem>,
     filter: String,
     /// Indices into `items`, ordered by match quality.
     filtered: Vec<usize>,
@@ -75,10 +129,15 @@ struct PickerState {
 }
 
 impl PickerState {
-    fn new(title: String, tag: String, items: Vec<AssetItem>, initial_selected: Option<&str>) -> Self {
+    fn new(
+        title: String,
+        kind: PickerKind,
+        items: Vec<ListItem>,
+        initial_selected: Option<&str>,
+    ) -> Self {
         let mut state = Self {
             title,
-            tag,
+            kind,
             items,
             filter: String::new(),
             filtered: Vec::new(),
@@ -244,7 +303,7 @@ impl PickerState {
                     && let Some(item) = self.items.get(idx)
                 {
                     let selected = item.name.clone();
-                    let suggested = github::suggest_pattern(&selected, &self.tag);
+                    let suggested = self.kind.suggest(&selected);
                     let cursor = suggested.len();
 
                     self.step = Step::Pattern {
@@ -323,12 +382,12 @@ impl PickerState {
             }
             KeyCode::Enter => {
                 let pattern = input.trim().to_owned();
-                let asset = selected.clone();
+                let selected = selected.clone();
 
                 if !pattern.is_empty()
                     && (!github::is_glob(&pattern) || github::compile_pattern(&pattern).is_ok())
                 {
-                    return Outcome::Confirmed(PickedAsset { asset, pattern });
+                    return Outcome::Confirmed { selected, pattern };
                 }
             }
             _ => {}
@@ -410,13 +469,68 @@ pub fn run(
     items: &[AssetItem],
     initial_selected: Option<&str>,
 ) -> io::Result<Option<PickedAsset>> {
+    let list = items
+        .iter()
+        .map(|item| ListItem {
+            name: item.name.clone(),
+            detail: if item.size > 0 {
+                bytes(item.size)
+            } else {
+                String::new()
+            },
+            note: item.note,
+        })
+        .collect::<Vec<_>>();
+
+    let picked = run_picker(
+        title,
+        PickerKind::Asset {
+            tag: tag.to_owned(),
+        },
+        list,
+        initial_selected,
+    )?;
+
+    Ok(picked.map(|(asset, pattern)| PickedAsset { asset, pattern }))
+}
+
+/// Run the compact inline release picker on stderr.
+pub fn run_release(
+    title: &str,
+    items: &[ReleaseItem],
+    initial_selected: Option<&str>,
+) -> io::Result<Option<PickedRelease>> {
+    let list = items
+        .iter()
+        .map(|item| ListItem {
+            name: item.tag.clone(),
+            detail: match item.assets {
+                0 => String::from("no assets"),
+                1 => String::from("1 asset"),
+                n => format!("{n} assets"),
+            },
+            note: item.note,
+        })
+        .collect::<Vec<_>>();
+
+    let picked = run_picker(title, PickerKind::Release, list, initial_selected)?;
+
+    Ok(picked.map(|(tag, pattern)| PickedRelease { tag, pattern }))
+}
+
+fn run_picker(
+    title: &str,
+    kind: PickerKind,
+    items: Vec<ListItem>,
+    initial_selected: Option<&str>,
+) -> io::Result<Option<(String, String)>> {
     if items.is_empty() {
         return Ok(None);
     }
 
     let backend = CrosstermBackend::new(io::stderr());
     let term_height = backend.size()?.height;
-    // Size the inline viewport to fit the assets without taking over the screen.
+    // Size the inline viewport to fit the items without taking over the screen.
     let needed = u16::try_from(items.len().saturating_add(4)).unwrap_or(MAX_ROWS);
     let max_allowed = (term_height / 2).max(MIN_ROWS).min(term_height);
     let rows = needed.clamp(MIN_ROWS, MAX_ROWS).min(max_allowed).max(1);
@@ -431,12 +545,7 @@ pub fn run(
     let color = std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
     let _raw = RawModeGuard::enter()?;
 
-    let mut state = PickerState::new(
-        title.to_owned(),
-        tag.to_owned(),
-        items.to_vec(),
-        initial_selected,
-    );
+    let mut state = PickerState::new(title.to_owned(), kind, items, initial_selected);
 
     let outcome = loop {
         let list_height = usize::from(rows.saturating_sub(3));
@@ -450,7 +559,7 @@ pub fn run(
             match state.handle_key(key, list_height) {
                 Outcome::Continue => {}
                 Outcome::Cancelled => break None,
-                Outcome::Confirmed(picked) => break Some(picked),
+                Outcome::Confirmed { selected, pattern } => break Some((selected, pattern)),
             }
         }
     };
@@ -583,27 +692,42 @@ fn render(frame: &mut Frame<'_>, state: &PickerState, color: bool) {
                     )));
                 }
                 Ok(matched) => {
+                    let noun = state.kind.noun_singular();
+                    let plural = state.kind.noun_plural();
+                    let scope = match &state.kind {
+                        PickerKind::Asset { tag } => format!(" in {}", sanitize(tag)),
+                        PickerKind::Release => String::new(),
+                    };
+
                     let (status_style, status_text) = match matched.as_slice() {
-                        [] => (warn, format!("! matches 0 assets in {}", sanitize(&state.tag))),
-                        [one] if *one == selected.as_str() => (
-                            good,
-                            format!("✓ matches 1 asset in {}", sanitize(&state.tag)),
-                        ),
+                        [] => (warn, format!("! matches 0 {plural}{scope}")),
+                        [one] if *one == selected.as_str() => {
+                            (good, format!("✓ matches 1 {noun}{scope}"))
+                        }
                         [_] => (
                             warn,
-                            format!(
-                                "! matches 1 asset in {} (not the selected file)",
-                                sanitize(&state.tag)
-                            ),
+                            format!("! matches 1 {noun}{scope} (not the selected {noun})"),
                         ),
-                        many => (
-                            warn,
-                            format!(
-                                "! matches {} assets in {} (narrow to match 1)",
-                                many.len(),
-                                sanitize(&state.tag)
+                        many => match &state.kind {
+                            PickerKind::Asset { .. } => (
+                                warn,
+                                format!(
+                                    "! matches {} {plural}{scope} (narrow to match 1)",
+                                    many.len()
+                                ),
                             ),
-                        ),
+                            PickerKind::Release => {
+                                let newest = many.first().copied().unwrap_or_default();
+                                (
+                                    warn,
+                                    format!(
+                                        "! matches {} {plural} (newest: {}; narrow to match 1)",
+                                        many.len(),
+                                        sanitize(newest)
+                                    ),
+                                )
+                            }
+                        },
                     };
 
                     lines.push(Line::from(Span::styled(
@@ -657,7 +781,10 @@ fn render_list(frame: &mut Frame<'_>, area: Rect, state: &PickerState, color: bo
 
     if state.filtered.is_empty() {
         frame.render_widget(
-            Paragraph::new(Span::styled("  no matching assets", dim)),
+            Paragraph::new(Span::styled(
+                format!("  no matching {}", state.kind.noun_plural()),
+                dim,
+            )),
             area,
         );
         return;
@@ -684,9 +811,9 @@ fn render_list(frame: &mut Frame<'_>, area: Rect, state: &PickerState, color: bo
             suffix.push_str(note);
             suffix.push(']');
         }
-        if item.size > 0 {
+        if !item.detail.is_empty() {
             suffix.push_str("  ");
-            suffix.push_str(&bytes(item.size));
+            suffix.push_str(&item.detail);
         }
 
         let name_room = width.saturating_sub(2 + suffix.len());
@@ -755,7 +882,7 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-    use super::{AssetItem, Outcome, PickedAsset, PickerState, render};
+    use super::{ListItem, Outcome, PickerKind, PickerState, render};
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
@@ -765,21 +892,41 @@ mod tests {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)
     }
 
-    fn sample_items() -> Vec<AssetItem> {
+    fn sample_items() -> Vec<ListItem> {
         vec![
-            AssetItem {
+            ListItem {
                 name: String::from("umu-launcher-1.4.4-zipapp.tar"),
-                size: 1_500_000,
+                detail: String::from("1.4 MiB"),
                 note: None,
             },
-            AssetItem {
+            ListItem {
                 name: String::from("umu-launcher-1.4.4-zipapp.tar.sha512sum"),
-                size: 160,
+                detail: String::from("160 B"),
                 note: None,
             },
-            AssetItem {
+            ListItem {
                 name: String::from("umu-launcher-1.4.4-source.tar.gz"),
-                size: 2_000_000,
+                detail: String::from("1.9 MiB"),
+                note: None,
+            },
+        ]
+    }
+
+    fn sample_releases() -> Vec<ListItem> {
+        vec![
+            ListItem {
+                name: String::from("cli-v1.4.4"),
+                detail: String::from("4 assets"),
+                note: Some("latest"),
+            },
+            ListItem {
+                name: String::from("cli-v1.4.3"),
+                detail: String::from("4 assets"),
+                note: None,
+            },
+            ListItem {
+                name: String::from("gui-v2.0.0"),
+                detail: String::from("6 assets"),
                 note: None,
             },
         ]
@@ -807,7 +954,9 @@ mod tests {
     fn filters_and_suggests_pattern() {
         let mut state = PickerState::new(
             String::from("Select asset for 1.4.4"),
-            String::from("1.4.4"),
+            PickerKind::Asset {
+                tag: String::from("1.4.4"),
+            },
             sample_items(),
             None,
         );
@@ -837,10 +986,10 @@ mod tests {
         assert_eq!(state.handle_key(key(KeyCode::Enter), 5), Outcome::Continue);
         assert_eq!(
             state.handle_key(key(KeyCode::Enter), 5),
-            Outcome::Confirmed(PickedAsset {
-                asset: String::from("umu-launcher-1.4.4-zipapp.tar"),
+            Outcome::Confirmed {
+                selected: String::from("umu-launcher-1.4.4-zipapp.tar"),
                 pattern: String::from("umu-launcher-*-zipapp.tar"),
-            })
+            }
         );
     }
 
@@ -848,7 +997,9 @@ mod tests {
     fn edits_and_resets_pattern() {
         let mut state = PickerState::new(
             String::from("Select asset"),
-            String::from("1.4.4"),
+            PickerKind::Asset {
+                tag: String::from("1.4.4"),
+            },
             sample_items(),
             None,
         );
@@ -875,10 +1026,50 @@ mod tests {
     }
 
     #[test]
+    fn release_picker_live_tests_pattern() {
+        let mut state = PickerState::new(
+            String::from("Select release for owner/repo"),
+            PickerKind::Release,
+            sample_releases(),
+            None,
+        );
+
+        // Filter to "cli" and pick cli-v1.4.4.
+        for c in "cli".chars() {
+            state.handle_key(key(KeyCode::Char(c)), 5);
+        }
+        assert_eq!(state.filtered.len(), 2);
+
+        state.handle_key(key(KeyCode::Enter), 5);
+        let rows = draw(&state, 80, 8);
+        assert!(rows[1].contains("pattern: cli-v*"), "{rows:?}");
+        assert!(rows[2].contains("matches 2 releases"), "{rows:?}");
+        assert!(rows[2].contains("newest: cli-v1.4.4"), "{rows:?}");
+
+        // Narrow pattern to match only 1 release.
+        state.handle_key(ctrl('u'), 5);
+        for c in "cli-v1.4.4".chars() {
+            state.handle_key(key(KeyCode::Char(c)), 5);
+        }
+        let rows = draw(&state, 80, 8);
+        assert!(rows[2].contains("✓ matches 1 release"), "{rows:?}");
+
+        assert_eq!(
+            state.handle_key(key(KeyCode::Enter), 5),
+            Outcome::Confirmed {
+                selected: String::from("cli-v1.4.4"),
+                pattern: String::from("cli-v1.4.4"),
+            }
+        );
+    }
+
+    #[test]
     fn narrow_terminal_does_not_panic() {
         let state = PickerState::new(
             String::from("Select asset for 1.4.4"),
-            String::from("1.4.4"),
+            PickerKind::Asset {
+                tag: String::from("1.4.4"),
+            },
             sample_items(),
             None,
         );

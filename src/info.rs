@@ -104,6 +104,10 @@ pub async fn describe(app: &App, env: &Env, installs: &[Install]) -> Result<Stri
             field(&mut out, "  ", "asset", &format!("{asset}, as chosen"))?;
         }
 
+        if let Some(release) = &policy.release {
+            field(&mut out, "  ", "release", &format!("{release}, as chosen"))?;
+        }
+
         if policy.stow {
             let only = "yes, so only explicit entrypoints are exposed";
             field(&mut out, "  ", "stowed", only)?;

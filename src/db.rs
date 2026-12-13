@@ -127,6 +127,8 @@ pub struct Policy {
     pub recipe: Option<Choice>,
     /// The asset pattern or filter to use for future releases.
     pub asset: Option<String>,
+    /// The release tag pattern or filter to use for future releases.
+    pub release: Option<String>,
     /// Whether to only unpack it, and expose nothing but what the user has
     /// named.
     pub stow: bool,
@@ -1028,6 +1030,7 @@ impl Db {
             desktop: config.get(config::DESKTOP)?,
             recipe: config.get(config::RECIPE)?,
             asset: config.get(config::ASSET_PATTERN)?,
+            release: config.get(config::RELEASE_PATTERN)?,
             stow: config.is(config::STOW)?,
             current: config.get(config::CURRENT)?.unwrap_or_default(),
         })
@@ -1041,6 +1044,18 @@ impl Db {
     ) -> Result<()> {
         self.write(move |w| {
             w.configure_package(&name, [config::ASSET_PATTERN.set(pattern.as_ref())])
+        })
+        .await
+    }
+
+    /// Remember or clear the release tag pattern for a package.
+    pub(crate) async fn set_release_pattern(
+        &self,
+        name: String,
+        pattern: Option<String>,
+    ) -> Result<()> {
+        self.write(move |w| {
+            w.configure_package(&name, [config::RELEASE_PATTERN.set(pattern.as_ref())])
         })
         .await
     }
@@ -1113,6 +1128,7 @@ impl Db {
                 desktop,
                 recipe,
                 asset,
+                release,
                 stow,
                 current,
             } = &i.policy;
@@ -1124,6 +1140,7 @@ impl Db {
                     config::DESKTOP.set(desktop.as_ref()),
                     config::RECIPE.set(recipe.as_ref()),
                     config::ASSET_PATTERN.set(asset.as_ref()),
+                    config::RELEASE_PATTERN.set(release.as_ref()),
                     config::STOW.flag(*stow),
                     config::CURRENT.set(Some(current).filter(|how| **how != How::default())),
                     config::ADVICE.set(Some(&i.advice).filter(|advice| !advice.is_empty())),
@@ -1500,6 +1517,7 @@ mod tests {
             desktop: Some(false),
             recipe: Some(Choice::Named(String::from("c"))),
             asset: Some(String::from("a-*-zipapp.tar")),
+            release: Some(String::from("v*")),
             stow: true,
             current: How::Symlink,
         };
@@ -2526,6 +2544,7 @@ mod tests {
                 desktop: Some(false),
                 recipe: Some(Choice::None),
                 asset: Some(String::from("a-*.tar")),
+                release: Some(String::from("cli-v*")),
                 stow: true,
                 current: How::Copy,
             },
@@ -2548,6 +2567,7 @@ mod tests {
                 "desktop false",
                 r#"platform "windows""#,
                 r#"recipe "none""#,
+                r#"release_pattern "cli-v*""#,
                 "removed true",
                 r#"repo "o/a""#,
                 "stow true",

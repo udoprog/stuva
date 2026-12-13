@@ -44,6 +44,8 @@ pub const DESKTOP: ConfigKey<bool> = key("desktop");
 pub const RECIPE: ConfigKey<Choice> = key("recipe");
 /// The asset pattern or filter to use when picking a file from future releases.
 pub const ASSET_PATTERN: ConfigKey<String> = key("asset_pattern");
+/// The release tag pattern or filter to use when looking for future releases.
+pub const RELEASE_PATTERN: ConfigKey<String> = key("release_pattern");
 /// What the recipe that was used last for a package had to say.
 pub const ADVICE: ConfigKey<String> = key("advice");
 /// Whether a package is only unpacked.

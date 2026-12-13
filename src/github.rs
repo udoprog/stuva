@@ -592,6 +592,138 @@ fn score(name: &str, host: &Host) -> Option<Score> {
     })
 }
 
+/// Suggest a glob pattern for matching future release tags like `tag`.
+pub fn suggest_release_pattern(tag: &str) -> String {
+    let parsed = Tag::parse(tag);
+
+    if parsed.versioned && !parsed.version.is_empty() && tag.contains(&parsed.version) {
+        tag.split(&parsed.version)
+            .map(Pattern::escape)
+            .collect::<Vec<_>>()
+            .join("*")
+    } else {
+        Pattern::escape(tag)
+    }
+}
+
+/// Find every non-draft release in `releases` whose tag matches `filter`
+/// (glob pattern, exact tag, or substring).
+pub fn matching_releases<'a>(
+    releases: &'a [Release],
+    filter: &str,
+    prereleases: bool,
+) -> Result<Vec<&'a Release>> {
+    let exact = !is_glob(filter);
+
+    if exact
+        && let Some(found) = releases
+            .iter()
+            .find(|r| !r.draft && r.tag_name == filter)
+    {
+        return Ok(vec![found]);
+    }
+
+    let compiled = is_glob(filter).then(|| compile_pattern(filter)).transpose()?;
+
+    Ok(releases
+        .iter()
+        .filter(|release| !release.draft)
+        .filter(|release| {
+            prereleases
+                || !(release.prerelease
+                    || version::is_prerelease(&Tag::parse(&release.tag_name).version))
+        })
+        .filter(|release| match &compiled {
+            Some(pattern) => pattern.matches_with(&release.tag_name, GLOB_OPTIONS),
+            None => release.tag_name.contains(filter),
+        })
+        .collect())
+}
+
+/// Pick the newest release in `releases` matching `filter`.
+pub fn pick_release<'a>(
+    releases: &'a [Release],
+    repo: &str,
+    filter: &str,
+    prereleases: bool,
+) -> Result<&'a Release> {
+    let mut matched = matching_releases(releases, filter, prereleases)?;
+
+    if matched.is_empty() {
+        let with_pre = if !prereleases {
+            matching_releases(releases, filter, true).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        let hint = if !with_pre.is_empty() {
+            "\nonly prereleases match, pass --pre or use an exact tag"
+        } else {
+            ""
+        };
+
+        bail!(
+            "none of the releases in {repo} match {filter:?}{}{hint}",
+            list(
+                releases
+                    .iter()
+                    .filter(|r| !r.draft)
+                    .take(10)
+                    .map(|r| r.tag_name.as_str())
+            )
+        );
+    }
+
+    matched.sort_by(|a, b| {
+        let va = Tag::parse(&a.tag_name);
+        let vb = Tag::parse(&b.tag_name);
+        match (va.versioned, vb.versioned) {
+            (true, true) => version::compare(&vb.version, &va.version).unwrap_or(Ordering::Equal),
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+            (false, false) => Ordering::Equal,
+        }
+    });
+
+    matched
+        .into_iter()
+        .next()
+        .with_context(|| format!("none of the releases in {repo} match {filter:?}"))
+}
+
+/// Find releases which are newer than the version that is installed, optionally
+/// constrained by a saved release tag `pattern`.
+pub fn newer_matching<'a>(
+    releases: &'a [Release],
+    tag: &str,
+    installed: &str,
+    prereleases: bool,
+    pattern: Option<&str>,
+) -> Vec<&'a Release> {
+    let Some(pattern) = pattern else {
+        return newer(releases, tag, installed, prereleases);
+    };
+
+    let Ok(matched) = matching_releases(releases, pattern, prereleases) else {
+        return Vec::new();
+    };
+
+    let mut found = matched
+        .into_iter()
+        .filter_map(|release| {
+            let parsed = Tag::parse(&release.tag_name);
+            if !parsed.versioned {
+                return None;
+            }
+            (version::compare(&parsed.version, installed)? == Ordering::Greater)
+                .then_some((parsed.version, release))
+        })
+        .collect::<Vec<_>>();
+
+    found.sort_by(|(a, _), (b, _)| version::compare(b, a).unwrap_or(Ordering::Equal));
+    found.into_iter().map(|(_, release)| release).collect()
+}
+
 /// Find releases which are newer than the version that is installed, with the
 /// newest one first.
 ///
@@ -1262,6 +1394,45 @@ pub(crate) mod tests {
         assert_eq!(
             policy_pattern("zipapp", &rel.assets[0], &rel).as_deref(),
             Some("zipapp")
+        );
+    }
+
+    #[test]
+    fn release_patterns_and_matching() {
+        use super::{newer_matching, pick_release, suggest_release_pattern};
+
+        assert_eq!(suggest_release_pattern("cli-v1.4.4"), "cli-v*");
+        assert_eq!(suggest_release_pattern("v1.4.4"), "v*");
+        assert_eq!(suggest_release_pattern("1.4.4"), "*");
+        assert_eq!(suggest_release_pattern("nightly"), "nightly");
+
+        let mut releases = ["cli-v1.2.0", "cli-v1.1.0", "gui-v2.0.0", "cli-v2.0.0-rc.1"]
+            .map(|tag| release(tag, &[]));
+        releases[3].prerelease = true;
+
+        assert_eq!(
+            pick_release(&releases, "o/r", "cli-v*", false)
+                .unwrap()
+                .tag_name,
+            "cli-v1.2.0"
+        );
+        assert_eq!(
+            pick_release(&releases, "o/r", "cli-v*", true)
+                .unwrap()
+                .tag_name,
+            "cli-v2.0.0-rc.1"
+        );
+        assert_eq!(
+            pick_release(&releases, "o/r", "gui-v*", false)
+                .unwrap()
+                .tag_name,
+            "gui-v2.0.0"
+        );
+
+        let updates = newer_matching(&releases, "cli-v1.1.0", "1.1.0", false, Some("cli-v*"));
+        assert_eq!(
+            updates.iter().map(|r| r.tag_name.as_str()).collect::<Vec<_>>(),
+            ["cli-v1.2.0"]
         );
     }
 }

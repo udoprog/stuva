@@ -131,6 +131,29 @@ enum Command {
         #[command(flatten)]
         dry: DryRunArgs,
     },
+    /// Pick which release to use, and configure the tag pattern for future
+    /// updates.
+    ///
+    /// For an installed package this saves the release pattern used by `stuva
+    /// update`. For a GitHub repository it opens an interactive release picker
+    /// and installs the chosen release.
+    Release {
+        /// An installed package name, or a GitHub repository like
+        /// <owner>/<repo>.
+        target: String,
+        /// Set the release tag pattern directly instead of picking
+        /// interactively (for an installed package).
+        #[arg(value_name = "PATTERN", conflicts_with = "reset")]
+        pattern: Option<String>,
+        /// Include prereleases.
+        #[arg(long)]
+        pre: bool,
+        /// Forget the remembered release pattern for an installed package.
+        #[arg(long)]
+        reset: bool,
+        #[command(flatten)]
+        dry: DryRunArgs,
+    },
     /// Show what files in a package are used as, or tell what they are.
     ///
     /// What you tell goes before what stuva comes up with, and is remembered for
@@ -319,6 +342,7 @@ impl Command {
             ),
             Self::Classify { dry, .. }
             | Self::Asset { dry, .. }
+            | Self::Release { dry, .. }
             | Self::Use { dry, .. }
             | Self::Entry {
                 command:
@@ -664,6 +688,18 @@ struct IdentityArgs {
     /// pattern for future updates.
     #[arg(long, conflicts_with = "asset")]
     pick: bool,
+    /// Release tag or glob pattern (such as `cli-v*`) to pick a release from a
+    /// repository. This is remembered for future updates.
+    #[arg(long, value_name = "PATTERN")]
+    release: Option<String>,
+    /// Interactively pick which release to install from a repository, and
+    /// confirm a tag pattern for future updates.
+    #[arg(long, conflicts_with = "release")]
+    pick_release: bool,
+    /// Include prereleases when picking a release with `--release` or
+    /// `--pick-release`.
+    #[arg(long)]
+    pre: bool,
     /// Install what is for another platform than this one, such as `windows`
     /// or `aarch64-linux`.
     ///
@@ -699,6 +735,9 @@ impl IdentityArgs {
             version,
             asset: self.asset.clone(),
             pick: self.pick,
+            release: self.release.clone(),
+            pick_release: self.pick_release,
+            prereleases: self.pre,
             platform: self.platform,
             desktop: self.menu.desktop(),
             recipe: self.recipe.clone(),
@@ -798,8 +837,8 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 bail!("--entry can only be used with a single source");
             }
 
-            if options.pick && sources.len() > 1 {
-                bail!("--pick can only be used with a single source");
+            if (options.pick || options.pick_release) && sources.len() > 1 {
+                bail!("--pick and --pick-release can only be used with a single source");
             }
 
             let sources = sources
@@ -869,6 +908,50 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
 
             let _lock = app.lock().await?;
             app.set_asset(&target, pattern, reset).await?;
+            Ok(true)
+        }
+        Command::Release {
+            target,
+            pattern,
+            pre,
+            reset,
+            dry: _,
+        } => {
+            let is_source = target.contains('/') || target.contains("://");
+
+            if is_source {
+                if reset || pattern.is_some() {
+                    bail!(
+                        "--reset and a direct pattern only apply to an installed package; use `stuva install {target} --release <pattern>` instead"
+                    );
+                }
+
+                let source = Source::parse(&target, fs, env)?;
+                if !matches!(source, Source::Github { .. }) {
+                    bail!("expected an installed package or a GitHub repository like owner/repo");
+                }
+
+                let options = Options {
+                    ask: true,
+                    pick_release: true,
+                    prereleases: pre,
+                    ..Options::default()
+                };
+
+                let _lock = app.lock().await?;
+                let results = app.install(vec![(target, source)], options).await?;
+                let any = results.iter().any(Result::is_ok);
+                let ok = finish(ui, results);
+
+                if any {
+                    check_path(&app, system);
+                }
+
+                return Ok(ok);
+            }
+
+            let _lock = app.lock().await?;
+            app.set_release(&target, pattern, pre, reset).await?;
             Ok(true)
         }
         Command::Classify {
