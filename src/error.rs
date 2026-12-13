@@ -1,0 +1,484 @@
+//! What goes wrong.
+//!
+//! A [`Message`] says what did, and only that. What can be done about it is up to
+//! [`Message::hints`], which is shown separately from it.
+
+use std::path::PathBuf;
+
+use relative_path::RelativePathBuf;
+
+use crate::expose::argument;
+use crate::platform::Host;
+
+/// Something that went wrong, and what it was caused by.
+#[derive(because::Error)]
+pub struct Error {
+    message: Message,
+    source: Option<Box<Source>>,
+}
+
+impl Error {
+    /// What can be done about it.
+    pub(crate) fn hints(&self) -> Vec<String> {
+        self.message.hints()
+    }
+}
+
+/// What can be done about an error, and everything that led to it.
+pub(crate) fn hints(error: &anyhow::Error) -> Vec<String> {
+    error
+        .chain()
+        .filter_map(|cause| cause.downcast_ref::<Error>())
+        .flat_map(Error::hints)
+        .collect()
+}
+
+/// Fail with a [`Message`].
+macro_rules! fail {
+    ($message:expr $(,)?) => {
+        return Err($crate::error::Error::from($message).into())
+    };
+}
+
+pub(crate) use fail;
+
+#[derive(Debug, because::Source)]
+enum Source {
+    Error(Error),
+}
+
+/// Everything an [`Error`] can say.
+#[derive(because::Message)]
+pub(crate) enum Message {
+    #[message("there already is a {name} from {other}, but this one is from {this}")]
+    OtherSource {
+        name: String,
+        other: String,
+        this: String,
+    },
+    #[message("{name} {version} is already installed from a different archive")]
+    OtherArchive { name: String, version: String },
+    #[message("{name} {version} is already installed from another package in the same bundle")]
+    OtherInBundle { name: String, version: String },
+    #[message("both {a} and {b} would be run by {name}")]
+    SameName {
+        a: RelativePathBuf,
+        b: RelativePathBuf,
+        name: String,
+    },
+    #[message("{repo} has no release marked as latest, but there are:{tags}")]
+    NoLatest { repo: String, tags: String },
+    #[message("{name} has several versions: {versions}")]
+    SeveralVersions { name: String, versions: String },
+    #[message("these entrypoints would disappear with {name} {version}:{list}")]
+    WouldDisappear {
+        name: String,
+        version: String,
+        list: String,
+        options: String,
+    },
+    #[message("could not read token interactively")]
+    NoToken,
+    #[message("picking an asset interactively requires a terminal")]
+    PickingAsset { package: String },
+    #[message("picking a release interactively requires a terminal")]
+    PickingRelease { package: String },
+    #[message("{path} is neither kept nor ignored in {name}")]
+    NotDecided { path: String, name: String },
+    #[message("{name} is in conflict with:\n  {conflicts}", conflicts = .conflicts.join("\n  "))]
+    InConflict {
+        name: String,
+        conflicts: Vec<String>,
+        replaceable: bool,
+    },
+    #[message("no version of {name} is in use, only installed: {versions}")]
+    NotInUse { name: String, versions: String },
+    #[message("{path} has no name to go by")]
+    NoNameToRun {
+        path: RelativePathBuf,
+        installing: bool,
+    },
+    #[message("{name} already is an entrypoint of {package}{runs}")]
+    AlreadyEntrypoint {
+        name: String,
+        package: String,
+        runs: String,
+    },
+    #[message("{path} {reason}{programs}")]
+    NotRunnable {
+        path: RelativePathBuf,
+        reason: String,
+        programs: String,
+        installing: bool,
+    },
+    #[message("{target} already is an entrypoint of {package}")]
+    EntrypointTaken { target: String, package: String },
+    #[message("{target} can't be run, since {reason}")]
+    NothingToRun {
+        target: String,
+        reason: String,
+        has_kind: bool,
+    },
+    #[message("{name} {version} has changed since it was installed:{changes}")]
+    HasChanged {
+        name: String,
+        version: String,
+        changes: String,
+        undecided: Option<String>,
+        other: Option<String>,
+    },
+    #[message("{name} can't be the name of a program")]
+    BadProgramName { name: String, option: &'static str },
+    #[message("{repo} is the repository of several packages: {names}")]
+    SeveralPackages { repo: String, names: String },
+    #[message("stuva does not know how to install this archive\n\n{description}")]
+    UnknownArchive {
+        description: String,
+        hints: Vec<String>,
+    },
+    #[message("{text} can't be the name of an asset")]
+    BadAssetName { text: String },
+    #[message("there is no asset {text}")]
+    NoAsset { text: String },
+    #[message("the file has no name to go by")]
+    NamelessAsset,
+    #[message("{asset} already is something else")]
+    OtherAsset { asset: String },
+    #[message("{other} already is there")]
+    AssetNameTaken { other: String },
+    #[message("{asset} is the icon of {names}")]
+    AssetInUse { asset: String, names: String },
+    #[message("{path} has not been classified in {name}")]
+    NotClassified { path: String, name: String },
+    #[message("{entry} would be lost with that, since {reason}")]
+    WouldLose {
+        entry: String,
+        reason: String,
+        package: String,
+    },
+    #[message("name what to {verb} in {name}{undecided}")]
+    WhichFiles {
+        verb: String,
+        name: String,
+        undecided: String,
+    },
+    #[message("there is no terminal to ask about {name} in")]
+    NoOneToAsk { name: String },
+    #[message("there is no terminal to edit {name} in")]
+    NoOneToEdit { name: String },
+    #[message("{address} belongs to {other}, so {package} can't use it")]
+    AssetOfOther {
+        address: String,
+        other: String,
+        package: String,
+    },
+    #[message("there is nothing at {path} in {name} {version}")]
+    NothingAt {
+        path: String,
+        name: String,
+        version: String,
+    },
+    #[message("there is no terminal to edit {name} in")]
+    NoOneToEditRecipe { name: String },
+    #[message("{name} is built in and has not been changed")]
+    RecipeNotChanged { name: String },
+    #[message("{option} for what is run through Wine, while {name} {how} {path}")]
+    MaybeWineScript {
+        option: &'static str,
+        name: String,
+        how: String,
+        path: RelativePathBuf,
+    },
+    #[message("--reset and a direct pattern only apply to an installed package")]
+    PatternForSource {
+        target: String,
+        command: &'static str,
+    },
+    #[message("tell what to change about {name}")]
+    NothingToEdit { name: String },
+    #[message("prune only takes names")]
+    PruneVersion { name: String, version: String },
+    #[message("there is no `stuva asset {command}`")]
+    NoAssetCommand { command: String },
+    #[message("{text} is a path and not a URI")]
+    PathNotUri { text: String },
+    #[message("GitHub does not allow any more requests for now")]
+    RateLimited { signed_in: bool },
+    #[message("GitHub rejected the saved token")]
+    TokenRejected,
+    #[message("several files in {tag} match {filter:?}{files}")]
+    SeveralMatch {
+        tag: String,
+        filter: String,
+        files: String,
+    },
+    #[message("several files in {tag} have {filter:?} in their name{files}")]
+    SeveralNamed {
+        tag: String,
+        filter: String,
+        files: String,
+    },
+    #[message("none of the files in {tag} are a .tar, .tar.gz, .zip, .tar.xz, .tar.zst, .deb, .rpm, .msi, .msix or .msixbundle for {host}{filter}{files}{note}", note = .left_out.as_ref().map_or("", |_| "\nan archive is not updated to a package"))]
+    NoFile {
+        tag: String,
+        host: Host,
+        filter: String,
+        files: String,
+        left_out: Option<String>,
+        for_windows: bool,
+    },
+    #[message("several files in {tag} could be the one for {host}{files}")]
+    SeveralFiles {
+        tag: String,
+        host: Host,
+        files: String,
+    },
+    #[message("there is no entrypoint called {name}")]
+    NoEntrypoint { name: String, of: Option<String> },
+    #[message("{name} has been removed from {package}")]
+    EntrypointRemoved { name: String, package: String },
+    #[message("{name} is not an entrypoint of {package}")]
+    NotAnEntrypoint { name: String, package: String },
+    #[message("nothing is stored about {paths} in {name} {version}")]
+    NothingStored {
+        paths: String,
+        name: String,
+        version: String,
+    },
+    #[message("there is no recipe called {name}")]
+    NoRecipe { name: String },
+    #[message("this stuva was installed by stuva")]
+    InstalledByItself,
+    #[message("{text} has an unsupported scheme")]
+    BadScheme { text: String },
+    #[message("there is no Wine or Proton called {name}")]
+    NoWine { name: String },
+    #[message("{name} does not tell which one it is: {names}")]
+    SeveralWines { name: String, names: String },
+    #[message("{path} has already been added as {old}")]
+    WineAdded { path: PathBuf, old: String },
+    #[message("{name} is what {path} is called")]
+    WineNameTaken { name: String, path: PathBuf },
+    #[message("{name} means whichever is found")]
+    ReservedWineName { name: String },
+    #[message("{path} is a directory")]
+    WineDirectory { path: PathBuf },
+    #[message("{path} is in the directory of stuva, where things are removed along with packages")]
+    PrefixInside { path: PathBuf },
+}
+
+impl Message {
+    /// What can be done about it, as whole sentences without a full stop. These
+    /// are shown as hints, so they do not say that they are.
+    fn hints(&self) -> Vec<String> {
+        let hint = |text: &str| vec![text.to_owned()];
+
+        match self {
+            Self::OtherSource { .. } => {
+                hint("use --as to install it under another name, or --force if they are the same")
+            }
+            Self::OtherArchive { .. } => hint("use --force to replace it"),
+            Self::OtherInBundle { .. } => hint("use --force to replace it"),
+            Self::SameName { .. } => hint("use --entry <name>=<path> to tell them apart"),
+            Self::NoLatest { repo, .. } => vec![format!(
+                "use --release <pattern> or `stuva release {repo}` to pick one"
+            )],
+            Self::SeveralVersions { name, .. } => {
+                vec![format!(
+                    "use {}@<version> to tell which one",
+                    argument(name)
+                )]
+            }
+            Self::WouldDisappear { options, .. } => vec![format!(
+                "use{options} to go on without them, and add them again if they are somewhere else"
+            )],
+            Self::NoToken => hint("use `stuva login --with-token` to pipe one"),
+            Self::PickingAsset { package } => vec![format!(
+                "use `stuva pick {} <pattern>` to give a pattern directly",
+                argument(package)
+            )],
+            Self::PickingRelease { package } => vec![format!(
+                "use `stuva release {} <pattern>` to give a pattern directly",
+                argument(package)
+            )],
+            Self::NotDecided { name, .. } => {
+                vec![format!("see `stuva info {}` for what is", argument(name))]
+            }
+            Self::InConflict { replaceable, .. } => match replaceable {
+                true => hint("use --force to replace what exists"),
+                false => Vec::new(),
+            },
+            Self::NotInUse { name, .. } => vec![format!(
+                "use one of them first with `stuva use {}@<version>`",
+                argument(name)
+            )],
+            Self::NoNameToRun { path, installing } => vec![match installing {
+                true => format!("use --entry <name>={path} to tell what to run it by"),
+                false => String::from("use --as to tell what to run it by"),
+            }],
+            Self::AlreadyEntrypoint { name, package, .. } => vec![format!(
+                "use `stuva entry edit {} {}` to change it",
+                argument(package),
+                argument(name)
+            )],
+            Self::NotRunnable { installing, .. } => hint(match installing {
+                true => "use `stuva entry add --kind` once it is installed to run it anyway",
+                false => "use --kind to tell how to run it anyway",
+            }),
+            Self::EntrypointTaken { .. } => {
+                hint("use --as with another name or change that one first")
+            }
+            Self::NothingToRun { has_kind, .. } => hint(match has_kind {
+                true => "use --path to tell what to run instead",
+                false => "use --path to tell what to run instead, or --kind how to run it anyway",
+            }),
+            Self::HasChanged {
+                name,
+                undecided,
+                other,
+                ..
+            } => {
+                let name = argument(name);
+                let mut out = Vec::new();
+
+                if let Some(paths) = undecided {
+                    out.push(format!("use `stuva files keep {name}{paths}` to keep what was added or changed in the version that is in use, or `stuva files ignore {name}{paths}` if it does not matter"));
+                    out.push(format!(
+                        "use `stuva files edit {name}` to choose for each of them"
+                    ));
+                }
+
+                if let Some(other) = other {
+                    out.push(format!(
+                        "use `stuva use {name}@{other}` first to move what is kept there"
+                    ));
+                }
+
+                out.push(String::from("use --force to remove it anyway"));
+                out
+            }
+            Self::BadProgramName { option, .. } => vec![format!("use {option} with another one")],
+            Self::SeveralPackages { .. } => hint("use the name of one of them instead"),
+            Self::UnknownArchive { hints, .. } => hints.clone(),
+            Self::BadAssetName { .. } => hint("use that or its URI"),
+            Self::NoAsset { .. } => hint("see `stuva asset list` for what there is"),
+            Self::NamelessAsset => hint("use --as to tell what to call it"),
+            Self::OtherAsset { asset } => vec![format!(
+                "use --as with another name or replace it with `stuva asset edit {asset} --path <PATH>`"
+            )],
+            Self::AssetNameTaken { .. } => hint("use --as with another name"),
+            Self::AssetInUse { .. } => hint("use --force to remove it anyway"),
+            Self::NotClassified { name, .. } => {
+                vec![format!("see `stuva info {}` for what has", argument(name))]
+            }
+            Self::WouldLose { entry, package, .. } => vec![format!(
+                "remove it first with `stuva entry remove {} {}`",
+                argument(package),
+                argument(entry)
+            )],
+            Self::WhichFiles { name, .. } => vec![format!(
+                "use --extra for everything that is extra, or `stuva files edit {}` to choose in an editor",
+                argument(name)
+            )],
+            Self::NoOneToAsk { name } => vec![format!(
+                "use `stuva files keep|ignore {} <path>` instead",
+                argument(name)
+            )],
+            Self::NoOneToEdit { name } => vec![format!(
+                "use `stuva files keep|ignore|forget {} <path>` instead",
+                argument(name)
+            )],
+            Self::AssetOfOther { .. } => {
+                hint("add it with `stuva asset add` for every package to be able to")
+            }
+            Self::NothingAt { name, .. } => vec![format!(
+                "see `stuva inspect {}` for what there is",
+                argument(name)
+            )],
+            Self::NoOneToEditRecipe { .. } => hint("use --from with a file instead"),
+            Self::RecipeNotChanged { name } => vec![format!(
+                "use `stuva recipe disable {}` to not use it",
+                argument(name)
+            )],
+            Self::MaybeWineScript { .. } => {
+                hint("use --kind wine-script as well if it runs something through Wine")
+            }
+            Self::PatternForSource { target, command } => vec![format!(
+                "use `stuva install {} --{command} <pattern>` instead",
+                argument(target)
+            )],
+            Self::NothingToEdit { .. } => hint("see `stuva entry edit --help` for what there is"),
+            Self::PruneVersion { name, version } => vec![format!(
+                "use `stuva remove {}` to remove a specific version",
+                argument(&format!("{name}@{version}"))
+            )],
+            Self::NoAssetCommand { .. } => vec![
+                String::from("see `stuva asset --help` for what there is"),
+                String::from("use `stuva pick` to pick a file from a release"),
+            ],
+            Self::PathNotUri { .. } => hint("use `stuva paths` to see what there is"),
+            Self::RateLimited { signed_in } => hint(match signed_in {
+                true => "try again later",
+                false => "try again later, run `stuva login`, or set GITHUB_TOKEN",
+            }),
+            Self::TokenRejected => {
+                hint("run `stuva login` to replace it or `stuva logout` to remove it")
+            }
+            Self::SeveralMatch { .. } => hint("use --asset or --pick to tell which one"),
+            Self::SeveralNamed { .. } => hint("use --asset or --pick to tell which one"),
+            Self::NoFile {
+                left_out,
+                for_windows,
+                ..
+            } => {
+                let package = left_out.as_ref();
+                let package = package.map(|name| {
+                    format!(
+                        "use --asset {} to install the package instead",
+                        argument(name)
+                    )
+                });
+
+                let windows = for_windows.then(|| String::from("use --platform windows to install what is for Windows, and run it through Wine"));
+
+                package.into_iter().chain(windows).collect()
+            }
+            Self::SeveralFiles { .. } => hint("use --asset to tell which one"),
+            Self::NoEntrypoint { of, .. } => vec![match of {
+                Some(package) => format!(
+                    "see `stuva entry list {}` for what there is",
+                    argument(package)
+                ),
+                None => String::from("see `stuva entry list` for what there is"),
+            }],
+            Self::EntrypointRemoved { name, package } => vec![format!(
+                "use `stuva entry edit {} {} --reset` to get it back",
+                argument(package),
+                argument(name)
+            )],
+            Self::NotAnEntrypoint { package, .. } => vec![format!(
+                "see `stuva entry list {}` for what there is",
+                argument(package)
+            )],
+            Self::NothingStored { name, .. } => vec![format!(
+                "see `stuva files list {}` for what was added later",
+                argument(name)
+            )],
+            Self::NoRecipe { .. } => hint("see `stuva recipe ls` for what there is"),
+            Self::InstalledByItself => hint("use `stuva update stuva` instead"),
+            Self::BadScheme { .. } => hint("use https:// instead"),
+            Self::NoWine { .. } => hint("see `stuva wine list` for those there are"),
+            Self::SeveralWines { .. } => hint("use one of these names instead"),
+            Self::WineAdded { old, .. } => vec![format!(
+                "use `stuva wine remove {}` first to call it something else",
+                argument(old)
+            )],
+            Self::WineNameTaken { .. } => hint("use --as with another name"),
+            Self::ReservedWineName { .. } => hint("use --as with another name"),
+            Self::WineDirectory { .. } => hint("use the `wine` or `proton` in it instead"),
+            Self::PrefixInside { .. } => hint(
+                "use one that is somewhere else, or --no-prefix for the one that belongs to the package",
+            ),
+        }
+    }
+}

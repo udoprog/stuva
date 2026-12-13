@@ -11,14 +11,14 @@ use crate::db::Install;
 use crate::dirs::Dirs;
 use crate::entry::Exposure;
 use crate::format::Format;
-use crate::hint::Hints;
+use crate::hint::{self, Hints};
 use crate::identify::{Found, Identity};
 use crate::kept;
 use crate::platform::Host;
 use crate::recipe::Heuristics;
 use crate::strategy::{self, Context, LinkKind, Outcome};
 use crate::tree::{Node, NodeKind, Tree};
-use crate::ui::{bytes, sanitize};
+use crate::ui::{Theme, bytes, sanitize};
 
 /// How many lines of the structure to show.
 const MAX_LINES: usize = 60;
@@ -64,16 +64,33 @@ impl Inspection {
         self.is_complete() && (self.stow || matches!(self.outcome, Outcome::Planned(..)))
     }
 
-    /// Describe the archive to the user. Text from the archive is made safe to
-    /// print.
-    pub fn describe(&self, dirs: &Dirs) -> String {
+    /// Describe the archive to the user, and what can be done about what is wrong
+    /// with it. Text from the archive is made safe to print.
+    pub fn describe(&self, dirs: &Dirs) -> (String, Vec<String>) {
         let mut out = String::new();
+        let mut hints = Vec::new();
         // Writing to a string does not fail.
-        _ = self.write(&mut out, dirs);
+        _ = self.write(&mut out, &mut hints, dirs);
+        (out, hints)
+    }
+
+    /// The same for when it is the result of a command.
+    pub fn result(&self, dirs: &Dirs, theme: Theme) -> String {
+        let (mut out, hints) = self.describe(dirs);
+
+        if !hints.is_empty() {
+            out.push('\n');
+        }
+
+        for hint in hints {
+            out.push_str(&hint::painted(hint, theme));
+            out.push('\n');
+        }
+
         out
     }
 
-    fn write(&self, out: &mut String, dirs: &Dirs) -> core::fmt::Result {
+    fn write(&self, out: &mut String, hints: &mut Vec<String>, dirs: &Dirs) -> core::fmt::Result {
         writeln!(out, "{}", sanitize(&self.file))?;
 
         let found = |out: &mut String, what: &str, found: &Option<Found>| match found {
@@ -128,7 +145,8 @@ impl Inspection {
                     writeln!(out, "\nremarks:")?;
 
                     for remark in remarks {
-                        writeln!(out, "  {}", sanitize(&remark))?;
+                        writeln!(out, "  {}", sanitize(&remark.text))?;
+                        hints.extend(remark.hint);
                     }
                 }
             }
@@ -163,15 +181,13 @@ impl Inspection {
         if self.identity.name.is_none() || self.identity.version.is_none() {
             let name = self.identity.name.as_ref();
             let name = name.map_or("<name>", |name| name.value.as_str());
-            writeln!(
-                out,
-                "\nuse --as {name}@<version> to tell what could not be determined"
-            )?;
+            hints.push(format!(
+                "use --as {name}@<version> to tell what could not be determined"
+            ));
         } else if self.is_complete() && !self.is_installable() {
-            writeln!(
-                out,
-                "\nuse --stow to only unpack it, and --entry or `stuva entry add` to name what to run in it"
-            )?;
+            hints.push(String::from(
+                "use --stow to only unpack it, and --entry or `stuva entry add` to name what to run in it",
+            ));
         }
 
         Ok(())
@@ -186,6 +202,7 @@ pub fn installed(
     classes: &Classes,
     classified: &Classified,
     dirs: &Dirs,
+    theme: Theme,
 ) -> String {
     let mut out = String::new();
 
@@ -208,7 +225,7 @@ pub fn installed(
         let mut hints = Hints::default();
         hints.classify(name, "<PATH>");
         hints.reset_classes(name, classified);
-        hints.write(&mut out)
+        hints.write(&mut out, theme)
     };
 
     // Writing to a string does not fail.
@@ -223,6 +240,7 @@ pub fn classes_at(
     classes: &Classes,
     classified: &Classified,
     path: &str,
+    theme: Theme,
 ) -> String {
     let mut out = String::new();
 
@@ -262,7 +280,7 @@ pub fn classes_at(
             hints.reset_class(name, path);
         }
 
-        hints.write(&mut out)
+        hints.write(&mut out, theme)
     };
 
     // Writing to a string does not fail.

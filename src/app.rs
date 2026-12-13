@@ -46,9 +46,11 @@ use crate::entry::{
     self, Choices, Entrypoint, Entrypoints, Exposure, File, Missing, Modified, Names, Origin,
     Wanted,
 };
+use crate::error::{Error, Message, fail};
 use crate::expose::{self, Occupant, Ready};
 use crate::fs::{Filesystem, Kind, Lock, StagedFs, optional};
 use crate::github::{self, Github, Pick};
+use crate::hint::{self, hint};
 use crate::icon::find::is_image;
 use crate::identify::{self, Evidence, Found, Identity, Tag};
 use crate::kept::{
@@ -601,9 +603,8 @@ impl App {
         } = inspected;
 
         if !inspection.is_installable() {
-            let description = inspection.describe(&self.dirs);
-
-            bail!("stuva does not know how to install this archive\n\n{description}");
+            let (description, hints) = inspection.describe(&self.dirs);
+            fail!(Message::UnknownArchive { description, hints });
         }
 
         let Inspection {
@@ -633,6 +634,7 @@ impl App {
         // None of it is of any concern to what is only stowed.
         if stow {
             plan.notes.clear();
+            plan.hints.clear();
         }
 
         // Unlike what is missing from what was unpacked.
@@ -651,11 +653,11 @@ impl App {
                 None => String::from("elsewhere"),
             };
 
-            bail!(
-                "there already is a {name} from {}, but this one is from {}; use --as to install it under another name, or --force if they are the same",
-                from(&other.repo),
-                from(&resolved.repo),
-            );
+            fail!(Message::OtherSource {
+                other: from(&other.repo),
+                this: from(&resolved.repo),
+                name
+            });
         }
 
         let same = installed
@@ -663,9 +665,7 @@ impl App {
             .find(|i| i.version == version && !options.force);
 
         if same.is_some_and(|same| same.sha256 != cached.row.sha256) {
-            bail!(
-                "{name} {version} is already installed from a different archive, use --force to replace it"
-            );
+            fail!(Message::OtherArchive { name, version });
         }
 
         // Another one out of the same bundle has the same name and version.
@@ -685,9 +685,7 @@ impl App {
             tree = scanned;
 
             if !is_same {
-                bail!(
-                    "{name} {version} is already installed from another package in the same bundle, use --force to replace it"
-                );
+                fail!(Message::OtherInBundle { name, version });
             }
         }
 
@@ -983,6 +981,10 @@ impl App {
             tracing::info!("{name}: {note}");
         }
 
+        for hint in &plan.hints {
+            hint!("{hint}");
+        }
+
         forgotten(&name, &missing);
         unused(&name, &version, &automatic);
 
@@ -1014,9 +1016,7 @@ impl App {
         );
 
         if commands.is_empty() && options.previous.is_none() {
-            tracing::info!(
-                "{name}: use `stuva entry add {name} <path>` to name something to run in it"
-            );
+            hint!("use `stuva entry add {name} <path>` to name something to run in it");
         }
 
         Ok(())
@@ -1073,12 +1073,11 @@ impl App {
 
             match added.iter().find(|(other, _)| other.name == entry.name) {
                 Some((other, _)) if other.path == entry.path => {}
-                Some((other, _)) => bail!(
-                    "both {} and {} would be run by {}, use --entry <name>=<path> to tell them apart",
-                    other.path,
-                    entry.path,
-                    entry.name
-                ),
+                Some((other, _)) => fail!(Message::SameName {
+                    a: other.path.clone(),
+                    b: entry.path.clone(),
+                    name: entry.name.clone()
+                }),
                 None => added.push((*entry, ask)),
             }
         }
@@ -1205,9 +1204,10 @@ impl App {
                                     .take(10)
                                     .map(|r| format!("\n  {}", r.tag_name))
                                     .collect::<String>();
-                                bail!(
-                                    "{repo} has no release marked as latest; use --release <pattern> or `stuva release {repo}` to pick one:{tags}"
-                                );
+                                fail!(Message::NoLatest {
+                                    repo: repo.to_string(),
+                                    tags
+                                });
                             } else {
                                 return Err(err);
                             }
@@ -1461,9 +1461,7 @@ impl App {
             let entered = run_blocking(move || Ok(ui.prompt_secret("GitHub token: ")?)).await?;
 
             let Some(entered) = entered else {
-                bail!(
-                    "could not read token interactively; pipe one with `stuva login --with-token`"
-                );
+                fail!(Message::NoToken);
             };
 
             entered
@@ -1508,16 +1506,22 @@ impl App {
         let rate = self.github.rate_limit(None).await?;
         drop(task);
 
+        let mut hint = String::new();
+
         let auth = match self.github.token_source() {
             Some(github::TokenSource::Env(var)) => format!("authenticated via {var}"),
             Some(github::TokenSource::File) => {
                 format!("authenticated via {}", self.dirs.github_token().display())
             }
-            None => String::from("not authenticated (run `stuva login` to raise the rate limit)"),
+            None => {
+                let text = "use `stuva login` to raise the rate limit";
+                hint = format!("{}\n", hint::painted(text, self.ui.out_theme()));
+                String::from("not authenticated")
+            }
         };
 
         Ok(format!(
-            "GitHub: {auth}\nRate limit: {}/{} requests/hour remaining\n",
+            "GitHub: {auth}\nRate limit: {}/{} requests/hour remaining\n{hint}",
             rate.remaining, rate.limit
         ))
     }
@@ -1617,9 +1621,9 @@ impl App {
             (trimmed, single)
         } else {
             if !self.ui.is_interactive() {
-                bail!(
-                    "picking an asset interactively requires a terminal; pass a pattern directly with `stuva pick {package} <pattern>`"
-                );
+                fail!(Message::PickingAsset {
+                    package: package.to_owned()
+                });
             }
 
             let Some((asset, pattern)) = self
@@ -1653,9 +1657,7 @@ impl App {
         if let Some(asset_name) = picked_asset
             && install.asset.as_deref() != Some(asset_name.as_str())
         {
-            tracing::info!(
-                "{package}: run `stuva install {repo} --force` to install {asset_name} now"
-            );
+            hint!("run `stuva install {repo} --force` to install {asset_name} now");
         }
 
         Ok(())
@@ -1786,9 +1788,9 @@ impl App {
             (trimmed, newest)
         } else {
             if !self.ui.is_interactive() {
-                bail!(
-                    "picking a release interactively requires a terminal; pass a pattern directly with `stuva release {package} <pattern>`"
-                );
+                fail!(Message::PickingRelease {
+                    package: package.to_owned()
+                });
             }
 
             let latest_tag = self
@@ -2241,7 +2243,7 @@ impl App {
                 }
 
                 if desktop.is_none() {
-                    plan.notes.push(format!(
+                    plan.hints.push(format!(
                         "use --desktop to add {names} to the menu of applications"
                     ));
                 }
@@ -2663,7 +2665,7 @@ impl App {
         let described = shown.iter().map(Group::describe).collect::<Vec<_>>();
 
         let more = match groups.len().checked_sub(SHOWN) {
-            Some(more @ 1..) => format!(" and {more} more, see `stuva files list {name}`"),
+            Some(more @ 1..) => format!(" and {more} more"),
             _ => String::new(),
         };
 
@@ -2674,9 +2676,10 @@ impl App {
 
         let arguments = kept::arguments(shown);
 
-        tracing::info!(
-            "{name}: use `stuva files keep {name}{arguments}` to bring them along, or `stuva files ignore {name}{arguments}` if they do not matter; `stuva files edit {name}` lets you choose for each of them"
+        hint!(
+            "use `stuva files keep {name}{arguments}` to bring them along, or `stuva files ignore {name}{arguments}` if they do not matter"
         );
+        hint!("use `stuva files edit {name}` to choose for each of them");
     }
 
     /// Decide about what is added or changed in a package. What is kept is
@@ -2707,9 +2710,10 @@ impl App {
                 Some(Decision::Keep) => rules.keep.push(path.clone()),
                 Some(Decision::Ignore) => rules.ignore.push(path.clone()),
                 None if before != after => {}
-                None => bail!(
-                    "{path} is neither kept nor ignored in {name}, see `stuva info {name}` for what is"
-                ),
+                None => fail!(Message::NotDecided {
+                    path: path.clone(),
+                    name: name.to_owned()
+                }),
             }
 
             decided.push((path, *decision));
@@ -2964,6 +2968,7 @@ impl App {
         };
 
         let mut conflicts = Vec::new();
+        let mut replaceable = false;
 
         for (ready, occupant) in ready.iter().zip(occupants) {
             let text = path_text(&ready.path)?;
@@ -2980,13 +2985,18 @@ impl App {
                 Occupant::Directory => conflicts.push(format!("{text} is a directory")),
                 Occupant::Other if force => {}
                 Occupant::Other => {
-                    conflicts.push(format!("{text} exists, use --force to replace it"));
+                    conflicts.push(format!("{text} exists"));
+                    replaceable = true;
                 }
             }
         }
 
         if !conflicts.is_empty() {
-            bail!("{name} is in conflict with:\n  {}", conflicts.join("\n  "));
+            fail!(Message::InConflict {
+                name: name.to_owned(),
+                conflicts,
+                replaceable
+            });
         }
 
         Ok(())
@@ -3461,10 +3471,10 @@ impl App {
 
         let name = installs.first().map_or(spec, |i| i.name.as_str());
 
-        bail!(
-            "no version of {name} is in use, use one of them first with `stuva use {name}@<version>`: {}",
-            versions_text(&installs)
-        )
+        fail!(Message::NotInUse {
+            name: name.to_owned(),
+            versions: versions_text(&installs)
+        })
     }
 
     /// Change what is exposed by the install in use, because of a change to its
@@ -3536,12 +3546,11 @@ impl App {
             None => path
                 .file_name()
                 .and_then(|name| identify::clean(strategy::without_exe(name)))
-                .with_context(|| {
-                    if installing {
-                        format!("use --entry <name>={path} to tell what to run it by")
-                    } else {
-                        format!("use --as to tell what to run {path} by")
-                    }
+                .ok_or_else(|| {
+                    Error::from(Message::NoNameToRun {
+                        path: path.clone(),
+                        installing,
+                    })
                 })?,
         };
 
@@ -3559,21 +3568,31 @@ impl App {
                 .map(|path| format!(" which runs {path}"))
                 .unwrap_or_default();
 
-            bail!(
-                "{name} already is an entrypoint of {package}{runs}, use `stuva entry edit {package} {name}` to change it"
-            );
+            fail!(Message::AlreadyEntrypoint {
+                name,
+                package: package.to_owned(),
+                runs
+            });
         }
 
         let kind = match (wanted.choices.kind, file.kind(&self.host, policy.platform)) {
             (Some(kind), _) | (None, Ok(kind)) => kind,
             (None, Err(reason)) if installing => {
                 let programs = self.programs(place).await?;
-                bail!(
-                    "{path} {reason}, use `stuva entry add --kind` once it is installed to run it anyway{programs}"
-                );
+                fail!(Message::NotRunnable {
+                    path,
+                    reason,
+                    programs,
+                    installing
+                });
             }
             (None, Err(reason)) => {
-                bail!("{path} {reason}, use --kind to tell how to run it anyway")
+                fail!(Message::NotRunnable {
+                    path,
+                    reason,
+                    programs: String::new(),
+                    installing
+                })
             }
         };
 
@@ -3598,7 +3617,7 @@ impl App {
         entry.choices.desktop = self.ask(question, task).await?;
 
         if entry.choices.desktop.is_none() {
-            tracing::info!("use --desktop to add {name} to the menu of applications");
+            hint!("use --desktop to add {name} to the menu of applications");
         }
 
         Ok(())
@@ -3875,21 +3894,21 @@ impl App {
             if before.get(&target, &planned).is_some()
                 || is_automatic(&before, &policy, &planned, &target)
             {
-                bail!(
-                    "{target} already is an entrypoint of {package}, use --as with another name or change that one first"
-                );
+                fail!(Message::EntrypointTaken {
+                    target,
+                    package: package.to_owned()
+                });
             }
         }
 
         let exposure = self.exposure(&install, after).await?;
 
         if let Some(missing) = exposure.missing.iter().find(|m| m.name == target) {
-            let hint = match choices.kind {
-                Some(..) => "use --path to tell what to run instead",
-                None => "use --path to tell what to run instead, or --kind how to run it anyway",
-            };
-
-            bail!("{target} can't be run, since {}; {hint}", missing.reason);
+            fail!(Message::NothingToRun {
+                reason: missing.reason.to_string(),
+                has_kind: choices.kind.is_some(),
+                target
+            });
         }
 
         let link = exposure.program(&target);
@@ -3998,8 +4017,9 @@ impl App {
             (false, _) => {
                 if let Some(unused) = unused {
                     tracing::info!(
-                        "{name} is not in the menu of applications, which is where {unused} used; add it with --desktop"
+                        "{name} is not in the menu of applications, which is where {unused} used"
                     );
+                    hint!("use --desktop to add {name} to it");
                 }
 
                 String::new()
@@ -4241,10 +4261,10 @@ impl App {
 
         let install = match installs.as_slice() {
             [install] => install,
-            [Install { name, .. }, ..] => bail!(
-                "use {name}@<version> to tell which version to use out of {}",
-                versions_text(&installs)
-            ),
+            [Install { name, .. }, ..] => fail!(Message::SeveralVersions {
+                name: name.clone(),
+                versions: versions_text(&installs),
+            }),
             [] => bail!("{spec} is not installed"),
         };
 
@@ -4464,13 +4484,10 @@ impl App {
 
         let [kept, _, undecided] = grouped(&precious, &files);
 
-        if !undecided.is_empty() {
-            let arguments = kept::arguments(undecided.get(..SHOWN).unwrap_or(&undecided));
+        let undecided = (!undecided.is_empty())
+            .then(|| kept::arguments(undecided.get(..SHOWN).unwrap_or(&undecided)));
 
-            list.push_str(&format!(
-                "\nuse `stuva files keep {name}{arguments}` to keep what was added or changed in the version that is in use, or `stuva files ignore {name}{arguments}` if it does not matter; `stuva files edit {name}` lets you choose for each of them"
-            ));
-        }
+        let mut moved = None;
 
         if !kept.is_empty() {
             let current = active.map(|i| i.version.as_str());
@@ -4484,17 +4501,21 @@ impl App {
                 (Some(current), _) => format!(
                     "\nwhat is kept is not the same as in {current}, so this is the only copy of it"
                 ),
-                (None, Some(other)) => format!(
-                    "\nthis is the only copy of what is kept, use `stuva use {name}@{}` first to move it there",
-                    other.version
-                ),
+                (None, Some(other)) => {
+                    moved = Some(other.version.clone());
+                    String::from("\nthis is the only copy of what is kept")
+                }
                 (None, None) => String::from("\nthis is the only copy of what is kept"),
             });
         }
 
-        bail!(
-            "{name} {version} has changed since it was installed, use --force to remove it anyway:{list}"
-        );
+        fail!(Message::HasChanged {
+            name: name.clone(),
+            version: version.clone(),
+            changes: list,
+            undecided,
+            other: moved
+        });
     }
 
     /// The prefixes of a package, and whether those of Wine, Proton and its own
@@ -4565,7 +4586,8 @@ impl App {
         }
 
         for e in errors {
-            tracing::warn!("could not clean up old installs, see `stuva prune`: {e:#}");
+            tracing::warn!("could not clean up old installs: {e:#}");
+            hint!("use `stuva prune` to try again");
         }
     }
 
@@ -4608,94 +4630,96 @@ impl App {
             })
             .collect();
 
-        let mut results = self.parallel(installs, |app, (has_assets, install, stale)| async move {
-            let task = app
-                .ui
-                .task("Checking", format!("{} {}", install.name, install.version));
+        let mut results = self
+            .parallel(installs, |app, (has_assets, install, stale)| async move {
+                let task = app
+                    .ui
+                    .task("Checking", format!("{} {}", install.name, install.version));
 
-            let rules = app.db.rules(&install.name).await?;
-            let (files, differences) = app.compare(&install, rules, &task).await?;
-            let [kept, ignored, _] = grouped(&differences, &files);
+                let rules = app.db.rules(&install.name).await?;
+                let (files, differences) = app.compare(&install, rules, &task).await?;
+                let [kept, ignored, _] = grouped(&differences, &files);
 
-            let changes = differences
-                .into_iter()
-                .filter(|d| !d.is_kept() && d.decision != Some(Decision::Ignore))
-                .map(|d| (d.path, d.change))
-                .collect();
+                let changes = differences
+                    .into_iter()
+                    .filter(|d| !d.is_kept() && d.decision != Some(Decision::Ignore))
+                    .map(|d| (d.path, d.change))
+                    .collect();
 
-            let dir = app.exposes(&install).await?;
+                let dir = app.exposes(&install).await?;
 
-            // Otherwise it is as if everything else in it was missing as well.
-            let current = match app.current(&install).await? {
-                Some((path, _, false)) => {
-                    let Install { name, version, .. } = &install;
+                // Otherwise it is as if everything else in it was missing as well.
+                let current = match app.current(&install).await? {
+                    Some((path, _, false)) => {
+                        let Install { name, version, .. } = &install;
 
-                    tracing::info!(
-                        "{name}: use `stuva use {name}@{version}` to restore what it is run from"
+                        hint!("use `stuva use {name}@{version}` to restore what it is run from");
+                        Some(path)
+                    }
+                    _ => None,
+                };
+
+                let exposed = app.db.exposed(install.id).await?;
+                let (fs, dirs) = (app.fs.clone(), app.dirs.clone());
+
+                // Those of the package, and others that it uses.
+                let assets = if has_assets {
+                    let entrypoints = app.db.entrypoints(&install.name).await?;
+                    let used = entrypoints
+                        .icons()
+                        .map(|asset| asset.id)
+                        .collect::<Vec<_>>();
+                    let mut assets = app.db.assets().await?;
+
+                    assets.retain(|asset| {
+                        asset.is_in(Some(&install.name)) || used.contains(&asset.id)
+                    });
+                    assets
+                } else {
+                    Vec::new()
+                };
+
+                let links = run_blocking(move || {
+                    let mut changed = Vec::new();
+
+                    if let Some(current) = current {
+                        changed.push((fate(&*fs, &current), path_text(&current)?));
+                    }
+
+                    changed.extend(
+                        exposed
+                            .into_iter()
+                            .filter(|placed| !expose::intact(&*fs, &dirs, &dir, placed))
+                            .map(|placed| (fate(&*fs, Path::new(&placed.path)), placed.path)),
                     );
-                    Some(path)
-                }
-                _ => None,
-            };
 
-            let exposed = app.db.exposed(install.id).await?;
-            let (fs, dirs) = (app.fs.clone(), app.dirs.clone());
+                    // Several of them can have the same file.
+                    let assets = assets
+                        .iter()
+                        .filter(|asset| !stored::intact(&*fs, &dirs, asset))
+                        .map(|asset| {
+                            let path = dirs.asset(asset);
+                            Ok((fate(&*fs, &path), path_text(&path)?))
+                        })
+                        .collect::<Result<BTreeSet<_>>>()?;
 
-            // Those of the package, and others that it uses.
-            let assets = if has_assets {
-                let entrypoints = app.db.entrypoints(&install.name).await?;
-                let used = entrypoints.icons().map(|asset| asset.id).collect::<Vec<_>>();
-                let mut assets = app.db.assets().await?;
+                    changed.extend(assets);
 
-                assets.retain(|asset| {
-                    asset.is_in(Some(&install.name)) || used.contains(&asset.id)
-                });
-                assets
-            } else {
-                Vec::new()
-            };
+                    let stale = stale.into_iter().map(|path| ("stale", path));
+                    changed.extend(stale);
+                    Ok(changed)
+                })
+                .await?;
 
-            let links = run_blocking(move || {
-                let mut changed = Vec::new();
-
-                if let Some(current) = current {
-                    changed.push((fate(&*fs, &current), path_text(&current)?));
-                }
-
-                changed.extend(
-                    exposed
-                        .into_iter()
-                        .filter(|placed| !expose::intact(&*fs, &dirs, &dir, placed))
-                        .map(|placed| (fate(&*fs, Path::new(&placed.path)), placed.path)),
-                );
-
-                // Several of them can have the same file.
-                let assets = assets
-                    .iter()
-                    .filter(|asset| !stored::intact(&*fs, &dirs, asset))
-                    .map(|asset| {
-                        let path = dirs.asset(asset);
-                        Ok((fate(&*fs, &path), path_text(&path)?))
-                    })
-                    .collect::<Result<BTreeSet<_>>>()?;
-
-                changed.extend(assets);
-
-                let stale = stale.into_iter().map(|path| ("stale", path));
-                changed.extend(stale);
-                Ok(changed)
+                Ok(Verified {
+                    install,
+                    changes,
+                    kept,
+                    ignored,
+                    links,
+                })
             })
             .await?;
-
-            Ok(Verified {
-                install,
-                changes,
-                kept,
-                ignored,
-                links,
-            })
-        })
-        .await?;
 
         results.extend(errors.into_iter().map(Err));
         Ok(results)
@@ -5095,9 +5119,12 @@ fn format_programs(found: &[String]) -> String {
 }
 
 /// Make sure that something can be run by a name.
-fn check_name(name: &str, option: &str) -> Result<()> {
+fn check_name(name: &str, option: &'static str) -> Result<()> {
     if identify::clean(name).as_deref() != Some(name) {
-        bail!("{name} can't be the name of a program, use {option} with another one");
+        fail!(Message::BadProgramName {
+            name: name.to_owned(),
+            option
+        });
     }
 
     Ok(())
@@ -5129,9 +5156,12 @@ fn agreed(name: &str, version: &str, missing: &[Missing], allowed: &[String]) ->
             .map(|missing| format!(" --allow-missing {}", missing.name))
             .collect::<String>();
 
-        bail!(
-            "these entrypoints would disappear with {name} {version}:{list}\nuse{options} to go on without them, and add them again if they are somewhere else"
-        );
+        fail!(Message::WouldDisappear {
+            name: name.to_owned(),
+            version: version.to_owned(),
+            list,
+            options,
+        });
     }
 
     let mut changes = Changes::default();
@@ -5374,10 +5404,10 @@ fn installed_name<'a>(installs: &'a [Install], name: &str) -> Result<&'a str> {
     match names.as_slice() {
         [] => bail!("{name} is not installed"),
         [name] => Ok(name),
-        _ => bail!(
-            "{name} is the repository of several packages, use the name of one of them instead: {}",
-            names.join(", ")
-        ),
+        _ => fail!(Message::SeveralPackages {
+            repo: name.to_owned(),
+            names: names.join(", ")
+        }),
     }
 }
 

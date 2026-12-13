@@ -189,7 +189,7 @@ you have not chosen anything for them:
    proton-experimental-12e926  proton  found  /mnt/games/SteamLibrary/steamapps/common/Proton - Experimental/proton
    proton-ge-latest            proton  found  /home/you/.steam/root/compatibilitytools.d/Proton-GE Latest/proton
    proton-hotfix               proton  found  /mnt/games/SteamLibrary/steamapps/common/Proton Hotfix/proton
-· run something with another one by using `stuva entry edit <package> <name> --wine proton-experimental-2b7eec`
+Hint: run something with another one by using `stuva entry edit <package> <name> --wine proton-experimental-2b7eec`
 ```
 
 After the `*` is what it is called, whether it is a Wine or a Proton, how stuva
@@ -208,7 +208,7 @@ it:
 ```text
 > stuva wine add ~/wine-11/bin/wine
 ✓ Added /home/you/wine-11/bin/wine as wine-11
-· run something with it by using `stuva entry edit <package> <name> --wine wine-11`
+Hint: run something with it by using `stuva entry edit <package> <name> --wine wine-11`
 ```
 
 It is named after the directory that it is in, or what you tell with `--as`. From

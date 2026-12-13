@@ -213,7 +213,11 @@ async fn installing() {
     env.put(env.path("bin/other"), "mine");
 
     let output = env.does(&["install", "owner/tool"]).await;
-    assert!(output.stderr.contains("use --force to replace it"));
+    assert!(
+        output
+            .stderr
+            .contains("Hint: use --force to replace what exists")
+    );
     assert!(env.does(&["install", "owner/tool", "--force"]).await.ok);
     assert!(env.does(&["install", "owner/tool"]).await.ok);
     assert!(env.does(&["install", "owner/tool", "--stow"]).await.ok);

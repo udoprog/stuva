@@ -14,6 +14,7 @@ use std::path::{Component, Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::dirs::Dirs;
+use crate::error::{Message, fail};
 use crate::fs::{self, Filesystem, optional};
 use crate::hex;
 use crate::identify;
@@ -420,15 +421,15 @@ impl Wines {
         let names = called.map(|w| w.name.as_str()).collect::<Vec<_>>();
 
         if names.is_empty() {
-            bail!(
-                "there is no Wine or Proton called {name}, see `stuva wine list` for those there are"
-            );
+            fail!(Message::NoWine {
+                name: name.to_owned()
+            });
         }
 
-        bail!(
-            "{name} does not tell which one it is, use one of these names instead: {}",
-            names.join(", ")
-        );
+        fail!(Message::SeveralWines {
+            name: name.to_owned(),
+            names: names.join(", ")
+        });
     }
 
     /// Decide what to call something at `path` which is being added. Also
@@ -447,11 +448,10 @@ impl Wines {
 
         match same.map(|same| (same, same.origin)) {
             Some((same, Origin::Added)) if name.as_ref().is_some_and(|n| *n != same.name) => {
-                bail!(
-                    "{} has already been added as {old}, use `stuva wine remove {old}` first to call it something else",
-                    path.display(),
-                    old = same.name
-                );
+                fail!(Message::WineAdded {
+                    path: path.to_owned(),
+                    old: same.name.clone()
+                });
             }
             Some((same, Origin::Added)) => return Ok((same.clone(), false)),
             Some((same, Origin::Found)) if name.is_none() => return Ok((same.clone(), false)),
@@ -463,10 +463,10 @@ impl Wines {
                 let mut others = self.list.iter().filter(|w| w.resolved != wine.resolved);
 
                 if let Some(other) = others.find(|w| w.name == name) {
-                    bail!(
-                        "{name} is what {} is called, use --as with another name",
-                        other.path.display()
-                    );
+                    fail!(Message::WineNameTaken {
+                        name,
+                        path: other.path.clone()
+                    });
                 }
 
                 name
@@ -492,10 +492,7 @@ pub fn check(fs: &dyn Filesystem, env: &Env, path: &Path) -> Result<PathBuf> {
     let metadata = fs.metadata(&resolved).with_context(context)?;
 
     match metadata.kind {
-        fs::Kind::Dir => bail!(
-            "{} is a directory, use the `wine` or `proton` in it instead",
-            path.display()
-        ),
+        fs::Kind::Dir => fail!(Message::WineDirectory { path }),
         fs::Kind::File if metadata.executable => Ok(path),
         _ => bail!("{} is not something that can be run", path.display()),
     }
@@ -516,10 +513,7 @@ pub fn check_prefix(fs: &dyn Filesystem, env: &Env, dirs: &Dirs, path: &Path) ->
     let resolved = resolve(fs, &path);
 
     if resolved.starts_with(resolve(fs, &dirs.own)) {
-        bail!(
-            "{} is in the directory of stuva, where things are removed along with packages; use one that is somewhere else, or --no-prefix for the one that belongs to the package",
-            path.display()
-        );
+        fail!(Message::PrefixInside { path });
     }
 
     // This is what it means now, while what leads up to it can change.
@@ -595,7 +589,7 @@ fn parse_name(text: &str) -> Result<String> {
 
     match name {
         Some(name) if is_reserved(&name) => {
-            bail!("{name} means whichever is found, use --as with another name")
+            fail!(Message::ReservedWineName { name })
         }
         Some(name) => Ok(name),
         None => bail!(

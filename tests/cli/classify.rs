@@ -231,7 +231,7 @@ async fn programs() {
         "{text}"
     );
     let text = env.classify(&["lib/worker", "--as", "entry"]).await;
-    let hint = "use `stuva entry edit ed worker --reset` to get it back";
+    let hint = "Hint: use `stuva entry edit ed worker --reset` to get it back";
     assert!(text.contains(hint), "{text}");
     env.ok(&["entry", "edit", "ed", "worker", "--reset"]).await;
     assert_eq!(env.commands(), ["ed", "worker"]);

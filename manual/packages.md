@@ -365,7 +365,7 @@ fd 10.5.2: ok
 ripgrep 14.1.0: changed
   modified README.md
 ripgrep 16.0.0: ok
-· use `stuva files edit ripgrep` to choose what to keep or ignore out of what has changed
+Hint: use `stuva files edit ripgrep` to choose what to keep or ignore out of what has changed
 ```
 
 Files can be `modified`, `missing` or `added`. What is exposed can be `missing`
@@ -384,7 +384,7 @@ version that you have is enough to get it back:
 
 ```text
 > stuva verify fd
-· fd: use `stuva use fd@10.5.2` to restore what it is run from
+Hint: use `stuva use fd@10.5.2` to restore what it is run from
 fd 10.5.2: changed
   missing  /home/you/.local/share/stuva/packages/fd/current
 

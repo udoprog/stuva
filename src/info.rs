@@ -14,6 +14,7 @@ use crate::blocking::run_blocking;
 use crate::current::How;
 use crate::db::{FileRow, Install, Placed, Policy};
 use crate::entry::{Choices, Entrypoints, Exposure, Kind, Origin};
+use crate::error::{Message, fail};
 use crate::expose::{any_size, argument, shown_in_menu};
 use crate::hex;
 use crate::hint::{self, Hints};
@@ -22,7 +23,7 @@ use crate::recipe::{Recipe, Recipes, State};
 use crate::report::how;
 use crate::strategy::{Area, Link, LinkKind};
 use crate::system::Env;
-use crate::ui::sanitize;
+use crate::ui::{Theme, sanitize};
 use crate::wine::{PREFIX_VARIABLE, VARIABLE};
 
 /// Describe the given installs, grouped by the package they are of. Text which
@@ -252,7 +253,7 @@ pub async fn describe(app: &App, env: &Env, installs: &[Install]) -> Result<Stri
             format!("stuva use {package}@{version}")
         });
 
-        hints.write(&mut out)?;
+        hints.write(&mut out, app.ui.out_theme())?;
     }
 
     Ok(out)
@@ -505,31 +506,30 @@ async fn find_entry(app: &App, spec: Option<&str>, name: &str) -> Result<Listed>
 
     let Some(spec) = spec else {
         let of = match app.find(name).await {
-            Ok(installs) => installs.first().map(|i| format!(" {}", argument(&i.name))),
+            Ok(installs) => installs.first().map(|i| i.name.clone()),
             Err(..) => None,
         };
 
-        bail!(
-            "there is no entrypoint called {name}, see `stuva entry list{}` for what there is",
-            of.unwrap_or_default()
-        );
+        fail!(Message::NoEntrypoint {
+            name: name.to_owned(),
+            of
+        });
     };
 
     let installs = app.package(spec).await?;
     let package = installs.first().map_or(spec, |i| i.name.as_str());
 
     if app.db.entrypoints(package).await?.removed.contains(name) {
-        bail!(
-            "{name} has been removed from {package}, use `stuva entry edit {} {} --reset` to get it back",
-            argument(package),
-            argument(name)
-        );
+        fail!(Message::EntrypointRemoved {
+            name: name.to_owned(),
+            package: package.to_owned()
+        });
     }
 
-    bail!(
-        "{name} is not an entrypoint of {package}, see `stuva entry list {}` for what there is",
-        argument(package)
-    );
+    fail!(Message::NotAnEntrypoint {
+        name: name.to_owned(),
+        package: package.to_owned()
+    });
 }
 
 /// Describe something that a package is run by, which is looked for in all of
@@ -752,7 +752,7 @@ pub async fn describe_entry(
         hints.add("remove", format!("stuva entry remove {package} {entry}"));
     }
 
-    hints.write(&mut out)?;
+    hints.write(&mut out, app.ui.out_theme())?;
     Ok(out)
 }
 
@@ -807,7 +807,7 @@ pub async fn describe_asset(app: &App, text: &str) -> Result<String> {
     hints.add("name", format!("stuva asset edit {asset} --as <NAME>"));
     hints.add("image", format!("stuva asset edit {asset} --path <PATH>"));
     hints.add("remove", format!("stuva asset rm {asset}"));
-    hints.write(&mut out)?;
+    hints.write(&mut out, app.ui.out_theme())?;
     Ok(out)
 }
 
@@ -827,7 +827,7 @@ pub fn recipe_problems(recipes: &Recipes) -> String {
 }
 
 /// Show what is in a recipe, and everything that there is to know about it.
-pub fn describe_recipe(recipe: &Recipe) -> Result<String> {
+pub fn describe_recipe(recipe: &Recipe, theme: Theme) -> Result<String> {
     let mut out = String::new();
     writeln!(out, "{}", sanitize(&recipe.name))?;
 
@@ -886,7 +886,7 @@ pub fn describe_recipe(recipe: &Recipe) -> Result<String> {
         hints.add("from", format!("stuva recipe rm {name}"));
     }
 
-    hints.write(&mut out)?;
+    hints.write(&mut out, theme)?;
     Ok(out)
 }
 
@@ -933,10 +933,11 @@ pub async fn files(app: &App, spec: &str, paths: &[String]) -> Result<String> {
         .collect::<Vec<_>>();
 
     if !unknown.is_empty() {
-        bail!(
-            "nothing is stored about {} in {name} {version}, if it was added later see `stuva files list {name}`",
-            unknown.join(", ")
-        );
+        fail!(Message::NothingStored {
+            paths: unknown.join(", "),
+            name: name.clone(),
+            version: version.clone()
+        });
     }
 
     // What is generated is not in the install, so no path is about it.

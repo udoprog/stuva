@@ -36,7 +36,8 @@ of it:
 ```text
 > stuva install ./game-1.3.tar.gz
 warning: game: these were added or changed in 1.2, and are not in 1.3: game.ini, logs/ (1 file), mods/ (2 files)
-· game: use `stuva files keep game game.ini logs mods` to bring them along, or `stuva files ignore game game.ini logs mods` if they do not matter; `stuva files edit game` lets you choose for each of them
+Hint: use `stuva files keep game game.ini logs mods` to bring them along, or `stuva files ignore game game.ini logs mods` if they do not matter
+Hint: use `stuva files edit game` to choose for each of them
 ✓ Installed game 1.3 (game)
   version: 1.2 -> 1.3
 ```
@@ -187,7 +188,7 @@ game  1.2  ignored  added     logs/today.log
 game  1.3  kept     modified  game.ini
 game  1.3  kept     added     mods/hats.dat
 game  1.3  kept     added     mods/map.dat
-· use `stuva files edit <package>` or `stuva files keep|ignore|forget <package> <path>` to change what is decided
+Hint: use `stuva files edit <package>` or `stuva files keep|ignore|forget <package> <path>` to change what is decided
 ```
 
 Those which you have not decided on are `undecided`. `stuva info` has a summary
@@ -225,11 +226,12 @@ your settings with it:
 ```text
 > stuva remove game
 · game 1.2 was left as it is, since 1.3 can't be removed
-error: game 1.3 has changed since it was installed, use --force to remove it anyway:
+error: game 1.3 has changed since it was installed:
   game.ini (modified, kept)
   mods/hats.dat (added, kept)
   mods/map.dat (added, kept)
 this is the only copy of what is kept
+Hint: use --force to remove it anyway
 ```
 
 If `stuva remove` is refused for one install of a package, none of those that

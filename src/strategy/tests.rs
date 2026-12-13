@@ -413,7 +413,12 @@ fn rejects() {
         let remarks = remarks(&cx);
 
         match remark {
-            Some(remark) => assert!(remarks.iter().any(|r| r.contains(remark)), "{remarks:?}"),
+            Some(remark) => assert!(
+                remarks
+                    .iter()
+                    .any(|r| format!("{} {:?}", r.text, r.hint).contains(remark)),
+                "{remarks:?}"
+            ),
             None => assert!(remarks.is_empty(), "{remarks:?}"),
         }
     }

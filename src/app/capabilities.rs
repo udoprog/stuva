@@ -20,6 +20,7 @@ use crate::entry::{Choices, File};
 use crate::expose::argument;
 use crate::format::Format;
 use crate::fs::Lock;
+use crate::hint::hint;
 use crate::platform::Os;
 use crate::strategy::{Area, Link, LinkKind};
 use crate::system::Env;
@@ -345,12 +346,13 @@ impl App {
             let chosen = match answer {
                 Some(true) => recommended,
                 Some(false) => {
-                    tracing::info!("use `{give}` if you change your mind");
+                    hint!("use `{give}` if you change your mind");
                     Capabilities::NONE
                 }
                 None => {
-                    tracing::info!(
-                        "{name} might need {recommended} to work, use `{give}` to give it that or `{}` to not be told again",
+                    tracing::info!("{name} might need {recommended} to work");
+                    hint!(
+                        "use `{give}` to give it that, or `{}` to not be told again",
                         choose("--no-capabilities")
                     );
                     continue;
@@ -483,9 +485,8 @@ impl App {
         };
 
         let Some(sudo) = sudo.filter(|_| agreed) else {
-            tracing::warn!(
-                "the capabilities of {names} are not as chosen, use this to change that: {command}"
-            );
+            tracing::warn!("the capabilities of {names} are not as chosen");
+            hint!("use this to change that: {command}");
             return Ok(true);
         };
 
@@ -527,9 +528,8 @@ impl App {
         let is_done = given.iter().all(|(_, _, is_done)| *is_done);
 
         if !is_done {
-            tracing::warn!(
-                "the capabilities of {names} are not as chosen, use this to try again: {command}"
-            );
+            tracing::warn!("the capabilities of {names} are not as chosen");
+            hint!("use this to try again: {command}");
         }
 
         Ok(is_done)

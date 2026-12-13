@@ -137,6 +137,7 @@ mod db;
 mod dirs;
 mod edit;
 mod entry;
+mod error;
 mod exe;
 mod expose;
 mod format;

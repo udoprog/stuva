@@ -26,6 +26,7 @@ use crate::entry::Names;
 use crate::exe::{self, Bundled};
 use crate::format::{HEAD, is_graphical};
 use crate::fs::{Filesystem, Kind, optional};
+use crate::hint::hint;
 use crate::icon::find::{self, Candidate, Type, Wanted};
 use crate::icon::{self, Image};
 use crate::strategy::{Area, Link, LinkKind, themed_name};
@@ -173,9 +174,8 @@ impl<'a> Icons<'a> {
             .and_then(|data| asset.file.in_theme(&data, &self.comment()));
 
         if sizes.is_none() {
-            tracing::warn!(
-                "{asset} is gone or has changed, so another icon is used for {command}; put it back with `stuva asset edit {asset} --path <PATH>`"
-            );
+            tracing::warn!("{asset} is gone or has changed, so another icon is used for {command}");
+            hint!("put it back with `stuva asset edit {asset} --path <PATH>`");
         }
 
         let found = sizes.map(|sizes| {

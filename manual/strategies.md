@@ -246,7 +246,8 @@ highest one is used:
 ```text
 > stuva -q classify sketch art/dark.svg --as icon --priority 500000
 ✓ Classified art/dark.svg in sketch 1.0 as icon with priority 500000
-· nothing that is exposed is different because of it, see `stuva classify sketch art/dark.svg` for what is used
+· nothing that is exposed is different because of it
+Hint: see `stuva classify sketch art/dark.svg` for what is used
 ```
 
 Here it still goes before the icon that stuva found, which has 432048, but would not

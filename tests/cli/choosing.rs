@@ -197,7 +197,7 @@ async fn nothing_else_is_used_if_it_is_gone() {
     // It can still be used by its path once there is no name for it.
     let output = env.ok(&["wine", "remove", "wine-11"]).await;
     let expected = format!(
-        "vodka in vodka still is run with {wine}, use `stuva entry edit vodka vodka --wine <wine|proton|NAME|PATH>` to change that\n"
+        "vodka in vodka still is run with {wine}\nHint: use `stuva entry edit vodka vodka --wine <wine|proton|NAME|PATH>` to change that\n"
     );
     assert!(output.stderr.ends_with(&expected), "{output:#?}");
     assert!(!output.stderr.contains("vodka-launcher"), "{output:#?}");
@@ -366,7 +366,10 @@ async fn refuses_what_is_not_there() {
 
     for (wine, expected) in [
         ("other", "there is no Wine or Proton called other"),
-        ("proton-experimental", "use one of these names instead"),
+        (
+            "proton-experimental",
+            "Hint: use one of these names instead",
+        ),
         ("./other", "there is nothing at /root/other"),
         ("opt/wine-11", "use the `wine` or `proton` in it"),
         ("opt/wine-11/bin/wine", "is not something that can be run"),

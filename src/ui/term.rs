@@ -9,6 +9,7 @@ use ratatui::backend::{Backend, ClearType, CrosstermBackend};
 use ratatui::layout::Position;
 use ratatui::{Terminal, TerminalOptions, Viewport};
 
+use super::theme::Theme;
 use super::{Line, State, render};
 
 /// How many tasks are shown at the same time.
@@ -20,11 +21,11 @@ const BATCH: usize = 64;
 
 pub struct Term {
     terminal: Terminal<CrosstermBackend<Stderr>>,
-    color: bool,
+    theme: Theme,
 }
 
 impl Term {
-    pub fn open() -> io::Result<Self> {
+    pub fn open(theme: Theme) -> io::Result<Self> {
         let backend = CrosstermBackend::new(io::stderr());
         // Leave room for something other than tasks on small terminals.
         let rows = ROWS.min(backend.size()?.height / 2).max(1);
@@ -36,8 +37,7 @@ impl Term {
             },
         )?;
 
-        let color = std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
-        Ok(Self { terminal, color })
+        Ok(Self { terminal, theme })
     }
 
     /// Insert lines above the tasks, and show how far along those are.
@@ -49,9 +49,9 @@ impl Term {
     ) -> io::Result<()> {
         self.insert(lines)?;
 
-        let color = self.color;
+        let theme = self.theme;
         self.terminal
-            .draw(|frame| render::tasks(frame, tasks, elapsed, color))?;
+            .draw(|frame| render::tasks(frame, tasks, elapsed, theme))?;
         Ok(())
     }
 
@@ -68,7 +68,7 @@ impl Term {
             let rows = lines
                 .iter()
                 .take(count)
-                .flat_map(|line| render::wrap(line, width, self.color))
+                .flat_map(|line| render::wrap(line, width, self.theme))
                 .collect::<Vec<_>>();
 
             let height = u16::try_from(rows.len()).unwrap_or(u16::MAX);

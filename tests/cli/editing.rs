@@ -133,7 +133,11 @@ async fn what_can_not_be_done() {
             "kit already is an entrypoint of kit",
         ),
         ("kit", &["--as", "tool", "--force"], "belongs to tool"),
-        ("kit", &["--as", "mine"], "exists, use --force"),
+        (
+            "kit",
+            &["--as", "mine"],
+            "exists\nHint: use --force to replace what exists",
+        ),
         (
             "kit",
             &["--path", "x"],
@@ -147,12 +151,12 @@ async fn what_can_not_be_done() {
         (
             "run",
             &["--path", "README.md"],
-            "README.md is not a program; use --path",
+            "README.md is not a program\nHint: use --path",
         ),
         (
             "kit",
             &["--path", "README.md"],
-            "README.md is not a program; use --path",
+            "README.md is not a program\nHint: use --path",
         ),
     ] {
         let args = [&["entry", "edit", "kit", name], args].concat();
@@ -345,7 +349,7 @@ async fn menu_for_any_program() {
     env.ok(&["install", "owner/tool"]).await;
 
     let text = edit(&env, "tool tool", &["--title", "x"]).await;
-    assert!(text.contains("add it with --desktop"), "{text}");
+    assert!(text.contains("Hint: use --desktop to add"), "{text}");
     assert!(env.menu().is_empty());
 
     // Whatever it is called can't turn into anything else.
@@ -393,7 +397,7 @@ async fn descriptions() {
 
     let option = ["--description", "Does things"];
     let text = edit(&env, "tool tool", &option).await;
-    let expected = "which is where its description is used; add it with --desktop";
+    let expected = "which is where its description is used\nHint: use --desktop to add";
     assert!(text.contains(expected), "{text}");
     assert!(
         text.contains("description of tool: default -> Does things"),

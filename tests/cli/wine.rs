@@ -119,7 +119,7 @@ async fn names_stay_the_same() {
     let name = |line: &str| line.split(' ').next().unwrap().to_owned();
     let other = name(&env.wines().await[2]);
 
-    let expected = "use one of these names instead: proton-experimental-";
+    let expected = "does not tell which one it is: proton-experimental-";
     env.fails(&["wine", "remove", "proton-experimental"], expected)
         .await;
 

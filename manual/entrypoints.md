@@ -16,7 +16,7 @@ would expose, have it stowed and nothing else:
 ✓ Downloaded workbench-1.0-x86_64-linux.tar.gz (74.2 KiB in 1ms)
 ✓ Stowed workbench 1.0
   stow: no -> yes
-· workbench: use `stuva entry add workbench <path>` to name something to run in it
+Hint: use `stuva entry add workbench <path>` to name something to run in it
 ```
 
 It is unpacked and kept track of like any other package. The name and version
@@ -227,7 +227,7 @@ This also works for what stuva came up with on its own:
 
 > stuva entry list nvim
 nvim  vi  link  modified  bin/nvim
-· use `stuva entry info <name>` to see how to change one of them
+Hint: use `stuva entry info <name>` to see how to change one of them
 ```
 
 It is then listed as modified. Only what you changed is remembered, and the rest
@@ -339,7 +339,7 @@ be used by its name:
 ```text
 > stuva asset add ~/Pictures/logo.png
 ✓ Added stuva://asset/icon/logo
-· use it with `stuva entry edit <package> <name> --icon logo`
+Hint: use it with `stuva entry edit <package> <name> --icon logo`
 
 > stuva -q entry edit nvim nvim --icon logo
 ✓ Changed nvim in nvim 0.13.0, which links to bin/nvim and is in the menu
@@ -445,7 +445,7 @@ you name one. `stuva info` has it as well:
 workbench  viewer            wine    explicit  windows/viewer.exe
 workbench  workbench         link    explicit  engine/workbench
 workbench  workbench-export  script  explicit  scripts/export.sh
-· use `stuva entry info <name>` to see how to change one of them
+Hint: use `stuva entry info <name>` to see how to change one of them
 
 > stuva entry remove workbench viewer
 ✓ Removed viewer from workbench
@@ -474,7 +474,7 @@ are told about every entrypoint that it goes for:
 ✗ Failed to update workbench
 error: could not update workbench: these entrypoints would disappear with workbench 1.1:
   workbench-export: there is no file at scripts/export.sh
-use --allow-missing workbench-export to go on without them, and add them again if they are somewhere else
+Hint: use --allow-missing workbench-export to go on without them, and add them again if they are somewhere else
 ```
 
 Other packages are still updated. Once you have decided that you can do without
@@ -509,7 +509,7 @@ have modified are treated like your own, since your changes would be lost:
 > stuva use photo@1.1
 error: these entrypoints would disappear with photo 1.1:
   photo-batch: there is no automatic photo-batch in this version
-use --allow-missing photo-batch to go on without them, and add them again if they are somewhere else
+Hint: use --allow-missing photo-batch to go on without them, and add them again if they are somewhere else
 ```
 
 If it is what you changed the path to that is gone, `--allow-missing` goes back

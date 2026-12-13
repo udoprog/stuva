@@ -154,7 +154,7 @@ async fn everything_that_can_be_done() {
 
     env.fails(
         &["asset", "rm", "mark"],
-        "is the icon of a in a; use --force",
+        "is the icon of a in a\nHint: use --force",
     )
     .await;
     env.ok(&["asset", "rm", "mark", "--force"]).await;
@@ -292,7 +292,8 @@ async fn in_the_way() {
     let before = env.fs.list(env.path("share"));
 
     let args = ["entry", "edit", "a", "a", "--icon", "one.png"];
-    env.fails(&args, "exists, use --force").await;
+    env.fails(&args, "exists\nHint: use --force to replace what exists")
+        .await;
     assert_eq!(env.fs.list(env.path("share")), before);
     assert!(env.listed().await.is_empty());
     assert_eq!(env.read(&path), b"mine");

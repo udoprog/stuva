@@ -196,6 +196,8 @@ pub struct Plan {
     pub links: Vec<Link>,
     /// Things worth knowing about what was left out.
     pub notes: Vec<String>,
+    /// What can be done about it.
+    pub hints: Vec<String>,
 }
 
 impl Plan {
@@ -282,7 +284,7 @@ pub(crate) enum Runnable {
 impl Context<'_> {
     /// Explain why a package is not for the platform to install it for, if that
     /// is so.
-    fn mismatch(&self) -> Option<String> {
+    fn mismatch(&self) -> Option<Remark> {
         let package = self.package?;
 
         let runs = |host: &Host| {
@@ -294,16 +296,13 @@ impl Context<'_> {
             return None;
         }
 
-        let hint = if runs(&self.host.with(Platform::WINDOWS)) {
-            ", use --platform windows to run it through Wine"
-        } else {
-            ""
-        };
+        let hint = runs(&self.host.with(Platform::WINDOWS))
+            .then(|| String::from("use --platform windows to run it through Wine"));
 
-        Some(format!(
-            "this is a package for {package}, not {}{hint}",
-            self.host
-        ))
+        Some(Remark {
+            text: format!("this is a package for {package}, not {}", self.host),
+            hint,
+        })
     }
 
     /// Determine if what `path` leads to can be run.
@@ -382,17 +381,17 @@ impl Context<'_> {
     }
 
     /// Describe what the programs which can't be run here are for.
-    fn foreign(&self) -> Option<String> {
+    fn foreign(&self) -> Option<Remark> {
         const SHOWN: usize = 4;
 
         let scripts = self.own_scripts();
 
         self.tree.iter().find_map(|(path, node)| match &node.kind {
             NodeKind::File(format @ Format::Program(os, arch)) if !format.runs_on(self.host) => {
+                let mut text = format!("{path} is for {arch}-{os}, not {}", self.host);
+
                 let hint = match (os, scripts.as_slice()) {
-                    (Os::Windows, []) => {
-                        String::from(", use --platform windows to run it through Wine")
-                    }
+                    (Os::Windows, []) => Some("use --platform windows to run it through Wine"),
                     (Os::Windows, scripts) => {
                         let list = scripts
                             .iter()
@@ -406,18 +405,20 @@ impl Context<'_> {
                             n => format!(" and {n} more"),
                         };
 
-                        format!(
-                            ", but there are scripts for {} that might do so: {list}{more}; use --stow and --entry <path> to run one of them",
+                        text.push_str(&format!(
+                            ", but there are scripts for {} that might do so: {list}{more}",
                             self.host.os
-                        )
+                        ));
+
+                        Some("use --stow and --entry <path> to run one of them")
                     }
-                    _ => String::new(),
+                    _ => None,
                 };
 
-                Some(format!(
-                    "{path} is for {arch}-{os}, not {}{hint}",
-                    self.host
-                ))
+                Some(Remark {
+                    text,
+                    hint: hint.map(str::to_owned),
+                })
             }
             _ => None,
         })
@@ -444,9 +445,23 @@ pub fn without_exe(name: &str) -> &str {
     }
 }
 
+/// Something worth knowing about an archive that can't be installed.
+#[derive(Debug)]
+pub struct Remark {
+    pub text: String,
+    /// What can be done about it.
+    pub hint: Option<String>,
+}
+
+impl From<String> for Remark {
+    fn from(text: String) -> Self {
+        Self { text, hint: None }
+    }
+}
+
 /// Remarks about an archive that none of the strategies recognize, which might
 /// help explain why.
-pub fn remarks(cx: &Context<'_>) -> Vec<String> {
+pub fn remarks(cx: &Context<'_>) -> Vec<Remark> {
     let mut out = Vec::new();
 
     if let Some(reason) = cx.mismatch().or_else(|| cx.foreign()) {
@@ -466,9 +481,9 @@ pub fn remarks(cx: &Context<'_>) -> Vec<String> {
             .children(root)
             .find(|(path, _)| cx.heuristics.is_source(path.as_str()))
     {
-        out.push(format!(
+        out.push(Remark::from(format!(
             "this looks like source code, since it has a {path} and no native programs"
-        ));
+        )));
     }
 
     if let Some((path, _)) = cx
@@ -476,9 +491,9 @@ pub fn remarks(cx: &Context<'_>) -> Vec<String> {
         .iter()
         .find(|(path, node)| path.extension() == Some("app") && node.kind == NodeKind::Dir)
     {
-        out.push(format!(
+        out.push(Remark::from(format!(
             "{path} is an application bundle for macOS, which stuva can't install yet"
-        ));
+        )));
     }
 
     out

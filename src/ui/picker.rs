@@ -8,13 +8,12 @@ use ratatui::backend::{Backend, ClearType, CrosstermBackend};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 use ratatui::layout::{Constraint, Layout, Position, Rect};
-use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use ratatui::{Frame, Terminal, TerminalOptions, Viewport};
 use unicode_width::UnicodeWidthChar;
 
-use super::{bytes, sanitize};
+use super::{Role, Theme, bytes, sanitize};
 use crate::github;
 
 /// Maximum height of the inline viewport, keeping it compact and leaving the
@@ -468,6 +467,7 @@ pub fn run(
     tag: &str,
     items: &[AssetItem],
     initial_selected: Option<&str>,
+    theme: Theme,
 ) -> io::Result<Option<PickedAsset>> {
     let list = items
         .iter()
@@ -489,6 +489,7 @@ pub fn run(
         },
         list,
         initial_selected,
+        theme,
     )?;
 
     Ok(picked.map(|(asset, pattern)| PickedAsset { asset, pattern }))
@@ -499,6 +500,7 @@ pub fn run_release(
     title: &str,
     items: &[ReleaseItem],
     initial_selected: Option<&str>,
+    theme: Theme,
 ) -> io::Result<Option<PickedRelease>> {
     let list = items
         .iter()
@@ -513,7 +515,7 @@ pub fn run_release(
         })
         .collect::<Vec<_>>();
 
-    let picked = run_picker(title, PickerKind::Release, list, initial_selected)?;
+    let picked = run_picker(title, PickerKind::Release, list, initial_selected, theme)?;
 
     Ok(picked.map(|(tag, pattern)| PickedRelease { tag, pattern }))
 }
@@ -523,6 +525,7 @@ fn run_picker(
     kind: PickerKind,
     items: Vec<ListItem>,
     initial_selected: Option<&str>,
+    theme: Theme,
 ) -> io::Result<Option<(String, String)>> {
     if items.is_empty() {
         return Ok(None);
@@ -542,7 +545,6 @@ fn run_picker(
         },
     )?;
 
-    let color = std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
     let _raw = RawModeGuard::enter()?;
 
     let mut state = PickerState::new(title.to_owned(), kind, items, initial_selected);
@@ -551,7 +553,7 @@ fn run_picker(
         let list_height = usize::from(rows.saturating_sub(3));
         state.clamp_scroll(list_height);
 
-        terminal.draw(|frame| render(frame, &state, color))?;
+        terminal.draw(|frame| render(frame, &state, theme))?;
 
         if event::poll(Duration::from_millis(100))?
             && let Event::Key(key) = event::read()?
@@ -592,15 +594,14 @@ fn clear_inline(terminal: &mut Terminal<CrosstermBackend<Stderr>>) -> io::Result
     terminal.show_cursor()
 }
 
-fn render(frame: &mut Frame<'_>, state: &PickerState, color: bool) {
+fn render(frame: &mut Frame<'_>, state: &PickerState, theme: Theme) {
     let area = frame.area();
-    let style = |s: Style| if color { s } else { Style::new() };
-    let bold = Style::new().add_modifier(Modifier::BOLD);
-    let dim = style(Style::new().fg(Color::DarkGray));
-    let accent = style(Style::new().fg(Color::Cyan));
-    let good = style(Style::new().fg(Color::Green));
-    let warn = style(Style::new().fg(Color::Yellow));
-    let bad = style(Style::new().fg(Color::Red));
+    let bold = theme.style(Role::Strong);
+    let dim = theme.style(Role::Dim);
+    let accent = theme.mark(Role::Accent);
+    let good = theme.style(Role::Good);
+    let warn = theme.style(Role::Warn);
+    let bad = theme.style(Role::Bad);
 
     let [header_area, input_area, body_area, footer_area] = Layout::vertical([
         Constraint::Length(1),
@@ -623,12 +624,12 @@ fn render(frame: &mut Frame<'_>, state: &PickerState, color: bool) {
             let filter_display = sanitize(&state.filter);
             let prompt = if filter_display.is_empty() {
                 Line::from(vec![
-                    Span::styled("> ", accent.add_modifier(Modifier::BOLD)),
+                    Span::styled("> ", accent),
                     Span::styled("type to filter…", dim),
                 ])
             } else {
                 Line::from(vec![
-                    Span::styled("> ", accent.add_modifier(Modifier::BOLD)),
+                    Span::styled("> ", accent),
                     Span::raw(filter_display.clone()),
                 ])
             };
@@ -643,7 +644,7 @@ fn render(frame: &mut Frame<'_>, state: &PickerState, color: bool) {
                 input_area.y,
             ));
 
-            render_list(frame, body_area, state, color);
+            render_list(frame, body_area, state, theme);
 
             let footer = Span::styled(
                 shorten(
@@ -666,7 +667,7 @@ fn render(frame: &mut Frame<'_>, state: &PickerState, color: bool) {
 
             let sanitized_input = sanitize(input);
             let prompt = Line::from(vec![
-                Span::styled("pattern: ", accent.add_modifier(Modifier::BOLD)),
+                Span::styled("pattern: ", accent),
                 Span::raw(sanitized_input),
             ]);
             frame.render_widget(Paragraph::new(prompt), input_area);
@@ -773,11 +774,9 @@ fn render(frame: &mut Frame<'_>, state: &PickerState, color: bool) {
     }
 }
 
-fn render_list(frame: &mut Frame<'_>, area: Rect, state: &PickerState, color: bool) {
-    let style = |s: Style| if color { s } else { Style::new() };
-    let dim = style(Style::new().fg(Color::DarkGray));
-    let accent = style(Style::new().fg(Color::Cyan));
-    let active_style = style(Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD));
+fn render_list(frame: &mut Frame<'_>, area: Rect, state: &PickerState, theme: Theme) {
+    let dim = theme.style(Role::Dim);
+    let accent = theme.mark(Role::Accent);
 
     if state.filtered.is_empty() {
         frame.render_widget(
@@ -821,8 +820,8 @@ fn render_list(frame: &mut Frame<'_>, area: Rect, state: &PickerState, color: bo
 
         let line = if is_selected {
             Line::from(vec![
-                Span::styled(marker, accent.add_modifier(Modifier::BOLD)),
-                Span::styled(name, active_style),
+                Span::styled(marker, accent),
+                Span::styled(name, accent),
                 Span::styled(suffix, dim),
             ])
         } else {
@@ -882,6 +881,7 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
+    use super::super::Theme;
     use super::{ListItem, Outcome, PickerKind, PickerState, render};
 
     fn key(code: KeyCode) -> KeyEvent {
@@ -934,7 +934,9 @@ mod tests {
 
     fn draw(state: &PickerState, width: u16, height: u16) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal.draw(|frame| render(frame, state, true)).unwrap();
+        terminal
+            .draw(|frame| render(frame, state, Theme::COLOR))
+            .unwrap();
 
         let buffer = terminal.backend().buffer();
 

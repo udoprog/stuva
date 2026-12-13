@@ -12,6 +12,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Layer};
 
 use crate::cli::Opts;
+use crate::hint;
 use crate::system::System;
 use crate::ui::{Line, Tone, Ui};
 
@@ -68,7 +69,10 @@ where
         let normalized = event.normalized_metadata();
         let metadata = normalized.as_ref().unwrap_or_else(|| event.metadata());
 
+        let target = metadata.target();
+
         let tone = match *metadata.level() {
+            _ if target == hint::TARGET => Tone::Hint,
             Level::ERROR => Tone::Error,
             Level::WARN => Tone::Warn,
             Level::INFO => Tone::Info,
@@ -76,7 +80,6 @@ where
             Level::TRACE => Tone::Trace,
         };
 
-        let target = metadata.target();
         let ours = target == "stuva" || target.starts_with("stuva::");
 
         let mut message = Message::default();

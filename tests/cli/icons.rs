@@ -165,7 +165,7 @@ async fn default_for_what_has_none() {
     assert!(output.stdout.contains(&expected), "{output:#?}");
     env.fails(
         &["entry", "edit", "apps", "tool", "--title", "x"],
-        "exists, use --force",
+        "exists\nHint: use --force to replace what exists",
     )
     .await;
     env.ok(&["install", "owner/apps", "--force"]).await;
@@ -367,7 +367,7 @@ async fn chosen_for_what_is_in_the_archive() {
     assert!(
         output
             .stderr
-            .contains("which is where its icon is used; add it with --desktop"),
+            .contains("which is where its icon is used\nHint: use --desktop to add"),
         "{output:#?}"
     );
     assert_eq!(env.assets(), std::slice::from_ref(&path));
@@ -417,7 +417,7 @@ async fn gone_or_damaged() {
 
         for name in ["art", "app"] {
             let expected = format!(
-                "stuva://asset/apps/icon/a is gone or has changed, so another icon is used for {name}; put it back with `stuva asset edit stuva://asset/apps/icon/a --path <PATH>`"
+                "stuva://asset/apps/icon/a is gone or has changed, so another icon is used for {name}\nHint: put it back with `stuva asset edit stuva://asset/apps/icon/a --path <PATH>`"
             );
             assert!(output.stderr.contains(&expected), "{output:#?}");
         }

@@ -399,7 +399,7 @@ async fn is_put_back_if_it_is_gone() {
         let line = |what: &str| format!("tool 1.0: changed\n  {what:<9}{}\n", current.display());
         let output = env.run(&["verify"]).await;
         assert_eq!(output.stdout, line("missing"));
-        let expected = "tool: use `stuva use tool@1.0` to restore what it is run from";
+        let expected = "Hint: use `stuva use tool@1.0` to restore what it is run from";
         assert!(output.stderr.contains(expected), "{output:#?}");
         assert!(env.described("tool").await.contains("which is not there"));
 

@@ -121,7 +121,7 @@ async fn nothing_is_installed_if_one_does_not_work() {
         assert!(!output.ok, "{output:#?}");
         assert!(output.stderr.contains(expected), "{entry}: {output:#?}");
         assert!(!output.stderr.contains("[y/N]"), "{entry}: {output:#?}");
-        assert_eq!(output.stderr.ends_with(programs), listed, "{output:#?}");
+        assert_eq!(output.stderr.contains(programs), listed, "{output:#?}");
         nothing_is_left(&env).await;
     }
 
@@ -238,7 +238,8 @@ async fn does_not_take_what_belongs_to_others() {
     let args = [&install[..], &["tool=tools/run", "--force"]].concat();
     env.fails(&args, "belongs to tool").await;
     let args = [&install[..], &["mine=tools/run"]].concat();
-    env.fails(&args, "exists, use --force").await;
+    env.fails(&args, "exists\nHint: use --force to replace what exists")
+        .await;
 
     assert_eq!(state(&env).await, before);
     assert!(!env.exists(env.package("kit")));

@@ -8,7 +8,8 @@ use crate::classify::chosen::Classified;
 use crate::classify::{Classes, Files, Subject};
 use crate::db::Install;
 use crate::entry::Exposure;
-use crate::expose::argument;
+use crate::error::{Message, fail};
+use crate::hint::hint;
 use crate::kept;
 use crate::report;
 use crate::source::Source;
@@ -30,8 +31,9 @@ impl App {
 
         if let Ok(source @ Source::File(..)) = source {
             if let Ok(Some(install)) = install {
-                tracing::info!(
-                    "{text} is also installed, but this is the file with that name; use {}@{} for what is installed",
+                tracing::info!("{text} is also installed, but this is the file with that name");
+                hint!(
+                    "use {}@{} for what is installed",
                     install.name,
                     install.version
                 );
@@ -71,6 +73,7 @@ impl App {
         } = self.inspect_resolved(resolved, options, &task).await?;
 
         let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
+        let theme = self.ui.out_theme();
         let heuristics = self.heuristics().await?.clone();
 
         let text = run_blocking(move || {
@@ -93,7 +96,7 @@ impl App {
             let files = Files::Archive(selection, &cached.path);
             let classes = Classes::new(&*fs, &files, &subject)?;
             inspection.classes = Some(classes);
-            Ok(inspection.describe(&dirs))
+            Ok(inspection.result(&dirs, theme))
         })
         .await?;
 
@@ -120,6 +123,7 @@ impl App {
 
     async fn inspect_installed(&self, install: &Install) -> Result<String> {
         let dirs = self.dirs.clone();
+        let theme = self.ui.out_theme();
 
         self.describe_installed(install, move |described| {
             let Described {
@@ -130,7 +134,7 @@ impl App {
                 classified,
             } = described;
 
-            report::installed(install, tree, exposure, &classes, classified, &dirs)
+            report::installed(install, tree, exposure, &classes, classified, &dirs, theme)
         })
         .await
     }
@@ -155,14 +159,15 @@ impl App {
             let entrypoints = self.db.entrypoints(&install.name).await?;
 
             if entrypoints.classified.get(&path).is_none() {
-                bail!(
-                    "there is nothing at {path} in {} {}, see `stuva inspect {}` for what there is",
-                    install.name,
-                    install.version,
-                    argument(&install.name)
-                );
+                fail!(Message::NothingAt {
+                    path,
+                    name: install.name,
+                    version: install.version
+                });
             }
         }
+
+        let theme = self.ui.out_theme();
 
         self.describe_installed(&install, move |mut described| {
             let classes = &mut described.classes;
@@ -174,6 +179,7 @@ impl App {
                 &described.classes,
                 described.classified,
                 &path,
+                theme,
             )
         })
         .await

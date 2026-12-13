@@ -114,7 +114,7 @@ async fn interactive_install_asks_to_stow_when_no_entrypoints_found() {
     assert!(!declined.ok, "{declined:#?}");
     assert!(
         declined.stderr.contains(&format!(
-            "warning: no entrypoints found in {asset}\n  Add them later with: stuva entry add kit <path>\nStow it anyway? [Y/n] "
+            "warning: no entrypoints found in {asset}\nHint: add them later with `stuva entry add kit <path>`\nStow it anyway? [Y/n] "
         )),
         "{declined:#?}"
     );
@@ -464,7 +464,8 @@ async fn go_before_automatic_ones() {
     env.fails(&args, "belongs to tool").await;
     env.put(env.path("bin/mine"), b"mine");
     let args = ["entry", "add", "kit", "kit", "--as", "mine"];
-    env.fails(&args, "exists, use --force").await;
+    env.fails(&args, "exists\nHint: use --force to replace what exists")
+        .await;
     assert_eq!(env.read(env.path("bin/mine")), b"mine");
     assert_eq!(env.entries().await, "tool  tool  link  automatic  tool\n");
     env.ok(&[&args[..], &["--force"]].concat()).await;
@@ -650,7 +651,8 @@ async fn without_a_version_in_use() {
     assert!(env.bin().is_empty());
 
     assert!(env.entries().await.contains("kit  run    -  explicit"));
-    let expected = "use one of them first with `stuva use kit@<version>`: 1.0";
+    let expected =
+        "only installed: 1.0\nHint: use one of them first with `stuva use kit@<version>`";
     env.fails(&["entry", "add", "kit", "tools/other"], expected)
         .await;
     env.ok(&["use", "kit@1.0"]).await;

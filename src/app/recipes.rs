@@ -2,13 +2,15 @@
 
 use std::path::Path;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 
 use super::App;
 use super::editor::{discard, edit};
 use super::icon::in_current_dir;
 use crate::blocking::run_blocking;
+use crate::error::{Message, fail};
 use crate::expose::argument;
+use crate::hint::hint;
 use crate::recipe::{self, Recipe, Recipes, State, TEMPLATE};
 use crate::system::Env;
 use crate::ui::Task;
@@ -47,7 +49,9 @@ impl App {
             }
             None => {
                 if !self.ui.can_ask() {
-                    bail!("there is no terminal to edit {name} in, use --from with a file instead");
+                    fail!(Message::NoOneToEditRecipe {
+                        name: name.to_owned()
+                    });
                 }
 
                 if let Some(reason) = before.as_ref().and_then(Recipe::problem) {
@@ -99,10 +103,9 @@ impl App {
         let recipe = recipes.get(name)?;
 
         if recipe.file.is_none() {
-            bail!(
-                "{name} is built in and has not been changed, use `stuva recipe disable {}` to not use it",
-                argument(name)
-            );
+            fail!(Message::RecipeNotChanged {
+                name: name.to_owned()
+            });
         }
 
         let task = self.ui.task("Removing", name);
@@ -165,14 +168,18 @@ impl App {
         match &recipe.state {
             State::Broken(reason) => {
                 tracing::warn!(
-                    "{name} is not used, since there is something wrong with it; {again}: {reason}"
+                    "{name} is not used, since there is something wrong with it: {reason}"
                 );
+                hint!("{again}");
             }
-            State::Conflict(reason) => tracing::warn!("{name}: {reason}; {again}"),
-            _ if recipe.disabled => tracing::info!(
-                "{name} is disabled, use `stuva recipe enable {}` to use it",
-                argument(name)
-            ),
+            State::Conflict(reason) => {
+                tracing::warn!("{name}: {reason}");
+                hint!("{again}");
+            }
+            _ if recipe.disabled => {
+                tracing::info!("{name} is disabled");
+                hint!("use `stuva recipe enable {}` to use it", argument(name));
+            }
             _ => {}
         }
 

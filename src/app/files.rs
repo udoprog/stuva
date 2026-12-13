@@ -8,6 +8,7 @@ use super::editor::{discard, edit};
 use super::{App, SHOWN};
 use crate::blocking::run_blocking;
 use crate::db::{FileRow, Install};
+use crate::error::{Message, fail};
 use crate::kept::asking;
 use crate::kept::listing::{self, Row};
 use crate::kept::{self, Decision, Difference, Matcher, Rules};
@@ -266,9 +267,11 @@ impl App {
             false => format!("\nthese are undecided:{shown}{more}"),
         };
 
-        bail!(
-            "name what to {verb} in {name}, use --extra for everything that is extra, or use `stuva files edit {name}` to choose in an editor{undecided}"
-        );
+        fail!(Message::WhichFiles {
+            verb: verb.to_owned(),
+            name: name.clone(),
+            undecided
+        });
     }
 
     async fn found_if(&self, spec: &str, only_extra: bool) -> Result<Found> {
@@ -306,15 +309,13 @@ impl App {
         let ui = self.ui.clone();
 
         let decided = run_blocking(move || {
-            let color = ui.uses_color();
-            Ok(ui.prompt(|ask| asking::ask(rows, color, ask))?)
+            let theme = ui.theme();
+            Ok(ui.prompt(|ask| asking::ask(rows, theme, ask))?)
         })
         .await?;
 
         let Some(decided) = decided else {
-            bail!(
-                "there is no terminal to ask about {name} in, use `stuva files keep|ignore {name} <path>` instead"
-            );
+            fail!(Message::NoOneToAsk { name });
         };
 
         if decided.is_empty() {
@@ -336,9 +337,7 @@ impl App {
         let name = found.name.clone();
 
         if !self.ui.can_ask() {
-            bail!(
-                "there is no terminal to edit {name} in, use `stuva files keep|ignore|forget {name} <path>` instead"
-            );
+            fail!(Message::NoOneToEdit { name });
         }
 
         // It gets the terminal to itself.

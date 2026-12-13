@@ -8,6 +8,7 @@ use super::{App, inside};
 use crate::assets::{Address, Asset, Kind, Picked, clean_name};
 use crate::blocking::run_blocking;
 use crate::db::Db;
+use crate::error::{Error, Message, fail};
 use crate::icon::Image;
 use crate::system::Env;
 
@@ -162,14 +163,20 @@ fn by_uri(assets: Vec<Asset>, package: &str, text: &str) -> Result<Asset> {
     if let Some(other) = address.package.as_deref()
         && other != package
     {
-        bail!(
-            "{address} belongs to {other}, so {package} can't use it; add it with `stuva asset add` for every package to be able to"
-        );
+        fail!(Message::AssetOfOther {
+            address: address.to_string(),
+            other: other.to_owned(),
+            package: package.to_owned()
+        });
     }
 
     let mut assets = assets.into_iter();
 
-    assets
+    Ok(assets
         .find(|asset| asset.address == address)
-        .with_context(|| format!("there is no {address}, see `stuva asset list` for what there is"))
+        .ok_or_else(|| {
+            Error::from(Message::NoAsset {
+                text: address.to_string(),
+            })
+        })?)
 }

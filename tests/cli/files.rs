@@ -193,7 +193,7 @@ async fn warned_about_when_left_behind(way: Way) {
     let output = env.ok(&["update"]).await;
     for expected in [
         "app: these were added or changed in 1.0, and are not in 2.0: app.ini, data/my file, logs/ (5 files)\n",
-        "app: use `stuva files keep app app.ini 'data/my file' logs` to bring them along, or `stuva files ignore app app.ini 'data/my file' logs` if they do not matter; `stuva files edit app` lets you choose for each of them\n",
+        "Hint: use `stuva files keep app app.ini 'data/my file' logs` to bring them along, or `stuva files ignore app app.ini 'data/my file' logs` if they do not matter\nHint: use `stuva files edit app` to choose for each of them\n",
     ] {
         assert!(output.stderr.contains(expected), "{output:#?}");
     }
@@ -250,7 +250,7 @@ async fn limits_what_is_warned_about(way: Way) {
     let output = env.ok(&["update"]).await;
     assert!(output.stderr.contains("d19/ (1 file)"), "{output:#?}");
     assert!(!output.stderr.contains("d20"), "{output:#?}");
-    let expected = " and 10 more, see `stuva files list app`";
+    let expected = " and 10 more\n";
     assert!(output.stderr.contains(expected), "{output:#?}");
 }
 
@@ -361,7 +361,7 @@ async fn removing_the_only_copy(way: Way) {
     let output = env
         .fails(
             &["remove", "app@2.0"],
-            "this is the only copy of what is kept, use `stuva use app@1.0` first to move it there",
+            "this is the only copy of what is kept\nHint: use `stuva use app@1.0` first to move what is kept there",
         )
         .await;
     assert!(output.stderr.contains("notes (added, kept)"));
@@ -416,7 +416,7 @@ async fn removing_every_version_or_none(way: Way) {
         (["remove", "app@3.0", "app@2.0"], "1.0"),
         (["remove", "app@1.0", "app@2.0"], "3.0"),
     ] {
-        let expected = format!("use `stuva use app@{other}` first to move it there");
+        let expected = format!("use `stuva use app@{other}` first to move what is kept there");
         let output = env.fails(&args, &expected).await;
         assert!(!output.stderr.contains("Removed"), "{output:#?}");
         assert_eq!(env.versions("app").await, all);
@@ -445,7 +445,7 @@ async fn undecided_in_one_version_holds_up_the_others(way: Way) {
         for expected in [
             "log (added)",
             "`stuva files ignore app log`",
-            "`stuva files edit app` lets you choose",
+            "Hint: use `stuva files edit app` to choose",
             "app 2.0 was left as it is, since 1.0 can't be removed",
             "Removed tool 1.0",
             "Removed tool 2.0",
@@ -934,7 +934,11 @@ async fn conflicts_do_not_move_what_is_kept(way: Way) {
 
     env.remove(env.path("bin/run"));
     env.put(env.path("bin/run"), "other");
-    env.fails(&["use", "app@2.0"], "exists, use --force").await;
+    env.fails(
+        &["use", "app@2.0"],
+        "exists\nHint: use --force to replace what exists",
+    )
+    .await;
 
     assert!(env.content("1.0/extra/run").is_some());
     assert_eq!(env.content("2.0/extra/run"), None);

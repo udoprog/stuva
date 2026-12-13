@@ -8,7 +8,9 @@ use crate::classify::Kind;
 use crate::classify::chosen::{Classification, Unused};
 use crate::db::Install;
 use crate::entry::{Entrypoints, Exposure};
+use crate::error::{Message, fail};
 use crate::expose::argument;
+use crate::hint::hint;
 use crate::icon::Image;
 use crate::kept;
 
@@ -45,10 +47,10 @@ impl App {
                 kind,
                 priority,
             }),
-            None if before.classified.get(&path).is_none() => bail!(
-                "{path} has not been classified in {name}, see `stuva info {}` for what has",
-                argument(name)
-            ),
+            None if before.classified.get(&path).is_none() => fail!(Message::NotClassified {
+                path,
+                name: name.clone()
+            }),
             None => after.classified.remove(&path),
         }
 
@@ -63,13 +65,11 @@ impl App {
         // It would hold up every update if these were left without anything to
         // run.
         if let Some(lost) = exposure.missing.iter().find(|m| !missing.contains(m)) {
-            bail!(
-                "{} would be lost with that, since {}; remove it first with `stuva entry remove {} {}`",
-                lost.name,
-                lost.reason,
-                argument(name),
-                argument(&lost.name)
-            );
+            fail!(Message::WouldLose {
+                entry: lost.name.clone(),
+                reason: lost.reason.to_string(),
+                package: name.clone()
+            });
         }
 
         let mut unused = exposure.automatic.unused.iter();
@@ -109,8 +109,9 @@ impl App {
         tell(name, &path, &after, &exposure);
 
         if is_same {
-            tracing::info!(
-                "nothing that is exposed is different because of it, see `stuva classify {} {}` for what is used",
+            tracing::info!("nothing that is exposed is different because of it");
+            hint!(
+                "see `stuva classify {} {}` for what is used",
                 argument(name),
                 argument(&path)
             );
@@ -159,10 +160,13 @@ fn tell(name: &str, path: &str, entrypoints: &Entrypoints, exposure: &Exposure) 
     for entry in &entrypoints.explicit {
         if none.contains(&entry.path) && kept::covers(&of, entry.path.as_str()) {
             tracing::info!(
-                "{entry} still runs {}, since that is what you have named it for; use `stuva entry remove {package} {}` to not have it",
-                entry.path,
-                argument(&entry.name),
-                entry = entry.name,
+                "{} still runs {}, since that is what you have named it for",
+                entry.name,
+                entry.path
+            );
+            hint!(
+                "use `stuva entry remove {package} {}` to not have it",
+                argument(&entry.name)
             );
         }
     }
@@ -175,8 +179,9 @@ fn tell(name: &str, path: &str, entrypoints: &Entrypoints, exposure: &Exposure) 
             && let Some(program) = link.program()
             && entrypoints.removed.contains(program)
         {
-            tracing::info!(
-                "{program} has been removed from {name}, use `stuva entry edit {package} {} --reset` to get it back",
+            tracing::info!("{program} has been removed from {name}");
+            hint!(
+                "use `stuva entry edit {package} {} --reset` to get it back",
                 argument(program)
             );
         }

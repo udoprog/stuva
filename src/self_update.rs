@@ -3,10 +3,11 @@
 
 use std::sync::Mutex;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 use reinstallme::reinstall::{Check, Event, Reporter, Update};
 
 use crate::dirs::Dirs;
+use crate::error::{Message, fail};
 use crate::ui::Ui;
 
 /// The repository that stuva is released from.
@@ -19,7 +20,7 @@ pub fn run(ui: &Ui, dirs: &Dirs, force: bool) -> Result<()> {
     if let Ok(packages) = dirs.packages.canonicalize()
         && exe.starts_with(packages)
     {
-        bail!("this stuva was installed by stuva, use `stuva update stuva` instead");
+        fail!(Message::InstalledByItself);
     }
 
     let task = ui.task("Looking up", "stuva");

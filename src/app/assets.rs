@@ -11,7 +11,9 @@ use crate::assets::{self, Address, Asset, Kind, clean_name};
 use crate::blocking::run_blocking;
 use crate::db::{Changes, Db};
 use crate::edit::Edits;
+use crate::error::{Error, Message, fail};
 use crate::expose::argument;
+use crate::hint::hint;
 use crate::icon::Image;
 use crate::identify;
 use crate::system::Env;
@@ -37,15 +39,19 @@ impl App {
                 .with_context(|| format!("expected {}, but got {text}", Address::EXPECTED))?;
             assets.retain(|asset| asset.address == address);
         } else {
-            let name = clean_name(text).with_context(|| {
-                format!("{text} can't be the name of an asset, use that or its URI")
+            let name = clean_name(text).ok_or_else(|| {
+                Error::from(Message::BadAssetName {
+                    text: text.to_owned(),
+                })
             })?;
             assets.retain(|asset| asset.address.name == name);
         }
 
         match assets.as_slice() {
             [asset] => Ok(asset.clone()),
-            [] => bail!("there is no asset {text}, see `stuva asset list` for what there is"),
+            [] => fail!(Message::NoAsset {
+                text: text.to_owned()
+            }),
             several => {
                 let uris = several.iter().map(Asset::to_string).collect::<Vec<_>>();
                 bail!("{text} could be any of {}", uris.join(", "));
@@ -113,8 +119,9 @@ impl App {
 
         let name = match name {
             Some(name) => check_name(&name)?,
-            None => identify::clean_name(&called)
-                .context("use --as to tell what to call it, since the file has no name to go by")?,
+            None => {
+                identify::clean_name(&called).ok_or_else(|| Error::from(Message::NamelessAsset))?
+            }
         };
 
         let asset = Asset {
@@ -135,9 +142,9 @@ impl App {
                 self.store_asset(other, &image).await?;
                 task.done(format!("{asset} already is there"));
             }
-            Some(_) => bail!(
-                "{asset} already is something else, use --as with another name or replace it with `stuva asset edit {asset} --path <PATH>`"
-            ),
+            Some(_) => fail!(Message::OtherAsset {
+                asset: asset.to_string()
+            }),
             None => {
                 self.store_asset(&asset, &image).await?;
 
@@ -150,7 +157,7 @@ impl App {
             }
         }
 
-        tracing::info!(
+        hint!(
             "use it with `stuva entry edit <package> <name> --icon {}`",
             argument(&asset.address.name)
         );
@@ -184,7 +191,9 @@ impl App {
                 .iter()
                 .find(|other| other.id != after.id && other.address == after.address)
             {
-                bail!("{other} already is there, use --as with another name");
+                fail!(Message::AssetNameTaken {
+                    other: other.to_string()
+                });
             }
         }
 
@@ -246,7 +255,10 @@ impl App {
                 .iter()
                 .map(|(_, package, name)| format!("{name} in {package}"));
             let names = names.collect::<Vec<_>>().join(", ");
-            bail!("{asset} is the icon of {names}; use --force to remove it anyway");
+            fail!(Message::AssetInUse {
+                asset: asset.to_string(),
+                names
+            });
         }
 
         self.db.delete_asset(asset.id).await?;

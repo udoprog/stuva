@@ -623,8 +623,11 @@ async fn leaves_others_alone() {
 
     env.put(env.path("bin/tool"), b"mine");
 
-    env.fails(&["install", "owner/tool"], "exists, use --force")
-        .await;
+    env.fails(
+        &["install", "owner/tool"],
+        "exists\nHint: use --force to replace what exists",
+    )
+    .await;
     assert_eq!(env.read(env.path("bin/tool")), b"mine");
     assert_eq!(env.ok(&["list"]).await.stdout, "");
     assert!(!env.exists(env.package("tool")));
@@ -1006,7 +1009,7 @@ async fn repository_names() {
     let output = env.ok(&["verify", "tool@2.0", "project"]).await;
     assert_eq!(output.stdout, "tool 2.0: ok\ntool 1.0: ok\n");
 
-    env.fails(&["use", "project"], "use tool@<version> to tell")
+    env.fails(&["use", "project"], "has several versions: ")
         .await;
     env.fails(
         &["use", "project@3.0"],
@@ -1828,7 +1831,8 @@ async fn menu_entries_do_not_replace_others() {
         "windows",
         "--desktop",
     ];
-    env.fails(&args, "exists, use --force").await;
+    env.fails(&args, "exists\nHint: use --force to replace what exists")
+        .await;
     assert_eq!(env.text(DESKTOP), "mine");
     assert!(env.bin().is_empty());
     assert_eq!(env.ok(&["list"]).await.stdout, "");

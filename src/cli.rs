@@ -20,7 +20,9 @@ use crate::current::How;
 use crate::db::Install;
 use crate::dirs::Dirs;
 use crate::entry::{Choices, Kind, Wanted};
+use crate::error::{Message, fail};
 use crate::expose::argument;
+use crate::hint::hint;
 use crate::identify;
 use crate::info;
 use crate::kept::Decision;
@@ -1109,9 +1111,10 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
 
             if is_source {
                 if reset || pattern.is_some() {
-                    bail!(
-                        "--reset and a direct pattern only apply to an installed package; use `stuva install {target} --asset <pattern>` instead"
-                    );
+                    fail!(Message::PatternForSource {
+                        target,
+                        command: "asset"
+                    });
                 }
 
                 let source = Source::parse(&target, fs, env)?;
@@ -1152,9 +1155,10 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
 
             if is_source {
                 if reset || pattern.is_some() {
-                    bail!(
-                        "--reset and a direct pattern only apply to an installed package; use `stuva install {target} --release <pattern>` instead"
-                    );
+                    fail!(Message::PatternForSource {
+                        target,
+                        command: "release"
+                    });
                 }
 
                 let source = Source::parse(&target, fs, env)?;
@@ -1293,9 +1297,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 };
 
                 if options.is_empty() {
-                    bail!(
-                        "tell what to change about {name}, see `stuva entry edit --help` for what there is"
-                    );
+                    fail!(Message::NothingToEdit { name });
                 }
 
                 app.edit_entrypoint(env, &package, &name, options).await?;
@@ -1325,9 +1327,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 ui.print(&table(rows.collect()));
 
                 if any {
-                    tracing::info!(
-                        "use `stuva entry info <name>` to see how to change one of them"
-                    );
+                    hint!("use `stuva entry info <name>` to see how to change one of them");
                 }
 
                 Ok(true)
@@ -1400,7 +1400,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                     ui.print(&table(rows.collect()));
 
                     if any {
-                        tracing::info!(
+                        hint!(
                             "use `stuva files edit <package>` or `stuva files keep|ignore|forget <package> <path>` to change what is decided"
                         );
                     }
@@ -1455,11 +1455,9 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                         .iter()
                         .rfind(|i| !removed.iter().any(|other| other.id == i.id))
                 {
-                    tracing::info!(
-                        "{name} {other} is still installed, use it with `stuva use {name}@{other}`",
-                        name = other.name,
-                        other = other.version,
-                    );
+                    let Install { name, version, .. } = other;
+                    tracing::info!("{name} {version} is still installed");
+                    hint!("use `stuva use {name}@{version}` to run it again");
                 }
             }
 
@@ -1470,9 +1468,10 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
         } => {
             for spec in &packages {
                 if let (name, Some(version)) = app::parse_spec(spec)? {
-                    bail!(
-                        "prune only takes names, use `stuva remove {name}@{version}` to remove a specific version"
-                    );
+                    fail!(Message::PruneVersion {
+                        name: name.to_owned(),
+                        version: version.to_owned()
+                    });
                 }
             }
 
@@ -1547,7 +1546,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
             };
 
             if let Some(name) = name {
-                tracing::info!(
+                hint!(
                     "use `stuva files edit {name}` to choose what to keep or ignore out of what has changed"
                 );
             }
@@ -1715,7 +1714,8 @@ async fn run_asset(command: AssetCommand, app: &App, env: &Env, ui: &Ui) -> Resu
             ui.print(&table(rows.collect()));
 
             if assets.is_empty() {
-                tracing::info!("there are no assets, use `stuva asset add <path>` to add one");
+                tracing::info!("there are no assets");
+                hint!("use `stuva asset add <path>` to add one");
             }
 
             Ok(true)
@@ -1725,10 +1725,9 @@ async fn run_asset(command: AssetCommand, app: &App, env: &Env, ui: &Ui) -> Resu
             app.remove_asset(&asset, force).await?;
             Ok(true)
         }
-        AssetCommand::Other(args) => bail!(
-            "there is no `stuva asset {}`, see `stuva asset --help` for what there is; picking a file from a release is done with `stuva pick` instead",
-            args.first().map_or("", String::as_str)
-        ),
+        AssetCommand::Other(args) => fail!(Message::NoAssetCommand {
+            command: args.first().cloned().unwrap_or_default()
+        }),
     }
 }
 
@@ -1751,7 +1750,7 @@ async fn run_recipe(command: RecipeCommand, app: &App, env: &Env, ui: &Ui) -> Re
             ui.print(&info::recipe_problems(&recipes));
         }
         RecipeCommand::Show { name } => {
-            let text = info::describe_recipe(app.recipes().await?.get(&name)?)?;
+            let text = info::describe_recipe(app.recipes().await?.get(&name)?, ui.out_theme())?;
             ui.close();
             ui.print(&text);
         }
@@ -1787,7 +1786,9 @@ fn resolve(dirs: &Dirs, text: &str) -> Result<PathBuf> {
     let uri = dirs.uri(Path::new(text))?;
 
     if uri.is_absolute() {
-        bail!("{text} is a path and not a URI, use `stuva paths` to see what there is");
+        fail!(Message::PathNotUri {
+            text: text.to_owned()
+        });
     }
 
     bail!("{text} is a path and not a URI, which would be {uri}");
@@ -1811,14 +1812,13 @@ fn tell_default(wines: &Wines) {
             let other = wines.list.iter().find(|w| !w.default && !w.missing);
 
             if let Some(other) = other {
-                tracing::info!(
+                hint!(
                     "run something with another one by using `stuva entry edit <package> <name> --wine {}`",
                     argument(&other.name)
                 );
             } else if used.is_none() {
-                tracing::info!(
-                    "there is no Wine in your PATH nor any Proton in Steam, use `stuva wine add` for one which is somewhere else"
-                );
+                tracing::info!("there is no Wine in your PATH nor any Proton in Steam");
+                hint!("use `stuva wine add` for one which is somewhere else");
             }
         }
     }

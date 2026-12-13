@@ -18,8 +18,33 @@ use crate::identify::{self, Evidence, Identity};
 use crate::platform::{Host, Platform};
 use crate::source;
 use crate::strategy::LinkKind;
-use crate::ui::sanitize;
+use crate::ui::{Line, Role, Theme, Tone, sanitize};
 use crate::wine::RUNNERS;
+
+/// What hints are logged as coming from, which is how they are told apart from
+/// everything else.
+pub const TARGET: &str = "stuva::hint";
+
+/// Tell the user what they can do next. This is the only way that should be done,
+/// so that all of them look the same.
+macro_rules! hint {
+    ($($arg:tt)*) => {
+        tracing::info!(target: $crate::hint::TARGET, $($arg)*)
+    };
+}
+
+pub(crate) use hint;
+
+/// A hint for when it is a part of the result of a command.
+pub fn painted(text: impl Into<String>, theme: Theme) -> String {
+    let line = Line {
+        tone: Tone::Hint,
+        origin: None,
+        text: text.into(),
+    };
+
+    line.painted(theme)
+}
 
 /// How many names to write a command for each of, rather than one which takes
 /// any of them.
@@ -129,17 +154,18 @@ impl Hints {
     }
 
     /// Write all of them below everything else.
-    pub fn write(&self, out: &mut String) -> fmt::Result {
+    pub fn write(&self, out: &mut String, theme: Theme) -> fmt::Result {
         if self.rows.is_empty() {
             return Ok(());
         }
 
-        writeln!(out, "\n  to change")?;
+        writeln!(out, "\n  {}", theme.paint_mark(Role::Hint, "to change"))?;
         let mut last = None;
 
         for (what, command) in &self.rows {
             let label = if last == Some(what) { "" } else { what };
-            writeln!(out, "    {label:<10}{}", sanitize(command))?;
+            let command = theme.paint(Role::Hint, &sanitize(command));
+            writeln!(out, "    {label:<10}{command}")?;
             last = Some(what);
         }
 

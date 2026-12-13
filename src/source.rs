@@ -7,6 +7,7 @@ use percent_encoding::percent_decode_str;
 use reqwest::Url;
 
 use crate::archive::Archive;
+use crate::error::{Message, fail};
 use crate::fs::{Filesystem, Kind};
 use crate::system::Env;
 
@@ -39,7 +40,9 @@ impl Source {
                     Ok(path) => Ok(Self::File(path)),
                     Err(()) => bail!("{text} is not the path of a file"),
                 },
-                _ => bail!("{text} has an unsupported scheme, use https:// instead"),
+                _ => fail!(Message::BadScheme {
+                    text: text.to_owned()
+                }),
             };
         }
 

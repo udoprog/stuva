@@ -11,6 +11,7 @@ use crate::blocking::run_blocking;
 use crate::current::{self, Base, CURRENT, How, Merge, Snapshot, Switch, Tree};
 use crate::db::{FileRow, Install, InstallId};
 use crate::fs::{Filesystem, Kind, optional};
+use crate::hint::hint;
 use crate::kept::{self, Conflict, Decision, Difference, Place, Rules};
 
 /// What is being switched is in, inside of [`STAGING`]. Below it is the name of
@@ -719,8 +720,9 @@ impl App {
 
         if let Err(e) = result.await {
             tracing::warn!(
-                "{name} might not work until it is fixed with `stuva use {name}@<version>`, since it could not be exposed again after being interrupted: {e:#}"
+                "{name} might not work, since it could not be exposed again after being interrupted: {e:#}"
             );
+            hint!("use `stuva use {name}@<version>` to fix it");
         }
     }
 

@@ -110,7 +110,7 @@ async fn what_nothing_is_stored_about() {
     env.put(env.package("tool/1.0/added"), "later");
 
     let args = ["files", "info", "tool", "data", "added", "dat"];
-    let expected = "nothing is stored about added, dat in tool 1.0, if it was added later see `stuva files list tool`";
+    let expected = "nothing is stored about added, dat in tool 1.0\nHint: see `stuva files list tool` for what was added later";
     let output = env.fails(&args, expected).await;
     assert_eq!(output.stdout, "");
 

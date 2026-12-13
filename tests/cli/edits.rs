@@ -275,6 +275,8 @@ async fn failing() {
     let env = installed().await;
     env.put(env.path("bin/mine"), b"mine");
     let args = ["entry", "edit", "tool", "tool", "--as", "mine"];
-    let output = env.fails(&args, "use --force to replace it").await;
+    let output = env
+        .fails(&args, "Hint: use --force to replace what exists")
+        .await;
     assert!(!output.stderr.contains("->"), "{output:#?}");
 }

@@ -6,11 +6,12 @@ use std::time::Duration;
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line as Text, Span};
 use ratatui::widgets::{LineGauge, Paragraph};
 use unicode_width::UnicodeWidthChar;
 
+use super::theme::{Role, Theme, paint};
 use super::{Line, State, Tone, bytes, lock};
 
 const SPINNER: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -32,6 +33,7 @@ impl Tone {
             Self::Error => "error:",
             Self::Warn => "warning:",
             Self::Info => "·",
+            Self::Hint => "Hint:",
             Self::Debug => "debug:",
             Self::Trace => "trace:",
             Self::Detail => " ",
@@ -54,21 +56,27 @@ impl Tone {
         }
     }
 
-    fn style(self) -> Style {
-        let color = match self {
-            Self::Done => Color::Green,
-            Self::Failed | Self::Error => Color::Red,
-            Self::Warn => Color::Yellow,
-            Self::Info => Color::Cyan,
-            Self::Debug | Self::Trace => Color::DarkGray,
-            Self::Created | Self::Insert => Color::Green,
-            Self::Removed | Self::Delete => Color::Red,
-            Self::Changed => Color::Yellow,
-            Self::Hunk => Color::Cyan,
-            Self::Detail | Self::Context => return Style::new(),
-        };
+    fn role(self) -> Role {
+        match self {
+            Self::Done | Self::Created | Self::Insert => Role::Good,
+            Self::Failed | Self::Error | Self::Removed | Self::Delete => Role::Bad,
+            Self::Warn | Self::Changed => Role::Warn,
+            Self::Hint => Role::Hint,
+            Self::Hunk => Role::Accent,
+            Self::Info | Self::Debug | Self::Trace => Role::Dim,
+            Self::Detail | Self::Context => Role::Text,
+        }
+    }
 
-        Style::new().fg(color).add_modifier(Modifier::BOLD)
+    /// What the text has, which is left alone unless all of it is something other
+    /// than what is told.
+    fn body(self) -> Role {
+        match self {
+            Self::Hint | Self::Debug | Self::Trace | Self::Hunk | Self::Insert | Self::Delete => {
+                self.role()
+            }
+            _ => Role::Text,
+        }
     }
 }
 
@@ -87,35 +95,44 @@ pub fn plain(line: &Line) -> String {
     }
 }
 
-/// Split a line over as many rows as it needs, with those past the first being
-/// indented.
-pub fn wrap(line: &Line, width: u16, color: bool) -> Vec<Text<'static>> {
-    let indent = line.tone.indent();
-    let width = usize::from(width).max(indent + 2);
-    let style = |style: Style| if color { style } else { Style::new() };
-    let dim = style(Style::new().fg(Color::DarkGray));
-
-    let body = match line.tone {
-        Tone::Debug | Tone::Trace => dim,
-        Tone::Hunk | Tone::Insert | Tone::Delete => {
-            style(line.tone.style().remove_modifier(Modifier::BOLD))
-        }
-        _ => Style::new(),
-    };
-
-    let mut parts = vec![(format!("{} ", line.tone.symbol()), style(line.tone.style()))];
+/// The parts of a line, and what they look like.
+fn parts(line: &Line, theme: Theme) -> Vec<(String, Style)> {
+    let mark = theme.mark(line.tone.role());
+    let mut parts = vec![(format!("{} ", line.tone.symbol()), mark)];
 
     if let Some(origin) = &line.origin {
-        parts.push((format!("{origin}: "), dim));
+        parts.push((format!("{origin}: "), theme.style(Role::Dim)));
     }
 
+    let body = theme.style(line.tone.body());
     parts.push((super::sanitize(&line.text), body));
+    parts
+}
+
+/// Write a line for a terminal, which is left to wrap it.
+pub fn painted(line: &Line, theme: Theme) -> String {
+    if theme == Theme::PLAIN || line.text.is_empty() {
+        return plain(line);
+    }
+
+    let parts = parts(line, theme);
+    parts
+        .iter()
+        .map(|(text, style)| paint(*style, text))
+        .collect()
+}
+
+/// Split a line over as many rows as it needs, with those past the first being
+/// indented.
+pub fn wrap(line: &Line, width: u16, theme: Theme) -> Vec<Text<'static>> {
+    let indent = line.tone.indent();
+    let width = usize::from(width).max(indent + 2);
 
     let mut rows = Vec::new();
     let mut row = Vec::new();
     let mut used = 0;
 
-    for (text, style) in parts {
+    for (text, style) in parts(line, theme) {
         let mut span = String::new();
 
         for c in text.chars() {
@@ -142,7 +159,7 @@ pub fn wrap(line: &Line, width: u16, color: bool) -> Vec<Text<'static>> {
 }
 
 /// Draw the tasks which are in progress.
-pub fn tasks(frame: &mut Frame<'_>, tasks: &[Arc<State>], elapsed: Duration, color: bool) {
+pub fn tasks(frame: &mut Frame<'_>, tasks: &[Arc<State>], elapsed: Duration, theme: Theme) {
     let area = frame.area();
     let rows = usize::from(area.height);
 
@@ -154,7 +171,7 @@ pub fn tasks(frame: &mut Frame<'_>, tasks: &[Arc<State>], elapsed: Duration, col
     };
 
     for (task, row) in tasks.iter().take(shown).zip(area.rows()) {
-        self::task(frame, task, row, elapsed, color);
+        self::task(frame, task, row, elapsed, theme);
     }
 
     let hidden = tasks.len() - shown;
@@ -166,11 +183,10 @@ pub fn tasks(frame: &mut Frame<'_>, tasks: &[Arc<State>], elapsed: Duration, col
     }
 }
 
-fn task(frame: &mut Frame<'_>, task: &State, area: Rect, elapsed: Duration, color: bool) {
-    let style = |style: Style| if color { style } else { Style::new() };
-    let dim = style(Style::new().fg(Color::DarkGray));
-    let accent = style(Style::new().fg(Color::Cyan));
-    let bold = style(Style::new()).add_modifier(Modifier::BOLD);
+fn task(frame: &mut Frame<'_>, task: &State, area: Rect, elapsed: Duration, theme: Theme) {
+    let dim = theme.style(Role::Dim);
+    let accent = theme.style(Role::Accent);
+    let bold = theme.style(Role::Strong);
 
     let frames = elapsed.as_millis() / super::TICK.as_millis();
     let turn = usize::try_from(frames).unwrap_or_default();
@@ -298,8 +314,9 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::style::Color;
 
+    use super::super::theme::Theme;
     use super::super::{Line, Phase, State, Tone};
-    use super::{plain, tasks, wrap};
+    use super::{painted, plain, tasks, wrap};
 
     fn state(verb: &'static str, subject: &str, done: u64, total: u64, bytes: bool) -> Arc<State> {
         Arc::new(State {
@@ -318,7 +335,7 @@ mod tests {
     fn draw(width: u16, height: u16, list: &[Arc<State>]) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
         terminal
-            .draw(|frame| tasks(frame, list, Duration::ZERO, true))
+            .draw(|frame| tasks(frame, list, Duration::ZERO, Theme::COLOR))
             .unwrap();
 
         let buffer = terminal.backend().buffer();
@@ -402,7 +419,7 @@ mod tests {
             "warning: hyper: something\u{fffd}[2J happened"
         );
 
-        let rows = wrap(&line, 20, true)
+        let rows = wrap(&line, 20, Theme::COLOR)
             .iter()
             .map(ToString::to_string)
             .collect::<Vec<_>>();
@@ -425,17 +442,48 @@ mod tests {
         assert_eq!(plain(&inserted), "    + Name=\u{fffd}[31mA long name");
         assert_eq!(plain(&line(Tone::Context, "")), "");
 
-        let rows = wrap(&inserted, 20, true);
+        let rows = wrap(&inserted, 20, Theme::COLOR);
         let text = rows.iter().map(ToString::to_string).collect::<Vec<_>>();
         assert_eq!(text, ["    + Name=\u{fffd}[31mA lo", "      ng name"]);
 
-        let colors = |color| {
-            let rows = wrap(&inserted, 80, color);
+        let colors = |theme| {
+            let rows = wrap(&inserted, 80, theme);
             let spans = rows.iter().flat_map(|row| row.spans.clone());
             spans.map(|span| span.style.fg).collect::<Vec<_>>()
         };
 
-        assert_eq!(colors(true), [Some(Color::Green); 2]);
-        assert_eq!(colors(false), [None; 2]);
+        assert_eq!(colors(Theme::COLOR), [Some(Color::Green); 2]);
+        assert_eq!(colors(Theme::PLAIN), [None; 2]);
+    }
+    #[test]
+    fn painted_lines() {
+        let line = |tone, text: &str| Line {
+            tone,
+            origin: None,
+            text: text.to_owned(),
+        };
+
+        let hint = line(Tone::Hint, "use `a\x1b[31m`");
+        assert_eq!(plain(&hint), "Hint: use `a\u{fffd}[31m`");
+        assert_eq!(painted(&hint, Theme::PLAIN), plain(&hint));
+
+        assert_eq!(
+            painted(&hint, Theme::COLOR),
+            "\x1b[1;36mHint: \x1b[0m\x1b[36muse `a\u{fffd}[31m`\x1b[0m"
+        );
+
+        let done = line(Tone::Done, "Installed it");
+        assert_eq!(
+            painted(&done, Theme::COLOR),
+            "\x1b[1;32m✓ \x1b[0mInstalled it"
+        );
+
+        let mut warning = line(Tone::Warn, "careful");
+        warning.origin = Some(String::from("hyper"));
+
+        assert_eq!(
+            painted(&warning, Theme::COLOR),
+            "\x1b[1;33mwarning: \x1b[0m\x1b[2mhyper: \x1b[0mcareful"
+        );
     }
 }

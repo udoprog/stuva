@@ -27,6 +27,7 @@ use rust_embed::RustEmbed;
 use self::heuristics::Parsed;
 pub use self::heuristics::{Covers, Heuristics};
 use self::patch::Merged;
+use crate::error::{Error, Message};
 use crate::expose;
 use crate::fs::{Filesystem, Kind, optional};
 use crate::identify;
@@ -224,8 +225,11 @@ impl Recipes {
     }
 
     pub fn get(&self, name: &str) -> Result<&Recipe> {
-        self.find(name).with_context(|| {
-            format!("there is no recipe called {name}, see `stuva recipe ls` for what there is")
+        self.find(name).ok_or_else(|| {
+            Error::from(Message::NoRecipe {
+                name: name.to_owned(),
+            })
+            .into()
         })
     }
 

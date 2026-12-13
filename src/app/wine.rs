@@ -8,7 +8,9 @@ use anyhow::{Result, bail};
 use super::{App, path_text};
 use crate::blocking::run_blocking;
 use crate::entry::Choices;
+use crate::error::{Message, fail};
 use crate::expose::argument;
+use crate::hint::hint;
 use crate::report;
 use crate::strategy::{Link, LinkKind};
 use crate::system::Env;
@@ -65,11 +67,12 @@ impl App {
             LinkKind::WineWrapper => bail!(
                 "{name} is a script which chooses what to run with on its own, so --wine makes no difference to it while --prefix does"
             ),
-            LinkKind::Wrapper if !wine => bail!(
-                "{option} for what is run through Wine, while {name} {} {}; use --kind wine-script as well if it runs something through Wine",
-                report::how(link.kind),
-                link.source
-            ),
+            LinkKind::Wrapper if !wine => fail!(Message::MaybeWineScript {
+                option,
+                name: name.to_string(),
+                how: report::how(link.kind).to_owned(),
+                path: link.source.clone()
+            }),
             _ => bail!(
                 "{option} for what is run through Wine, while {name} {} {}",
                 report::how(link.kind),
@@ -202,7 +205,7 @@ impl App {
             task.done(format!("{path} {how} {}", wine.name));
         }
 
-        tracing::info!(
+        hint!(
             "run something with it by using `stuva entry edit <package> <name> --wine {}`",
             argument(&wine.name)
         );
@@ -233,8 +236,9 @@ impl App {
         ));
 
         for (package, name) in users {
-            tracing::info!(
-                "{name} in {package} still is run with {path}, use `stuva entry edit {} {} --wine {RUNNERS}` to change that",
+            tracing::info!("{name} in {package} still is run with {path}");
+            hint!(
+                "use `stuva entry edit {} {} --wine {RUNNERS}` to change that",
                 argument(&package),
                 argument(&name)
             );

@@ -5,7 +5,7 @@ use std::io;
 
 use super::Decision;
 use super::listing::Row;
-use crate::ui::sanitize;
+use crate::ui::{Role, Theme, format_question, sanitize};
 
 /// How many of the files that are in a directory to name.
 const FILES: usize = 10;
@@ -15,7 +15,7 @@ const FILES: usize = 10;
 /// stopping there. Returns what was decided.
 pub fn ask(
     rows: Vec<Row>,
-    color: bool,
+    theme: Theme,
     ask: &mut dyn FnMut(&str) -> io::Result<Option<String>>,
 ) -> io::Result<Vec<(String, Option<Decision>)>> {
     let mut left = VecDeque::from(rows);
@@ -24,8 +24,8 @@ pub fn ask(
 
     while let Some(row) = left.pop_front() {
         let total = left.len() + at;
-        let question = question(&row, color);
-        let mut text = format!("{}{question}", describe(&row, at, total, color));
+        let question = question(&row, theme);
+        let mut text = format!("{}{question}", describe(&row, at, total, theme));
 
         loop {
             let Some(answer) = ask(&text)? else {
@@ -64,16 +64,13 @@ pub fn ask(
     Ok(out)
 }
 
-fn describe(row: &Row, at: usize, total: usize, color: bool) -> String {
-    let path = sanitize(&row.path);
-    let note = sanitize(&row.note);
-
-    let mut out = match color {
-        true => {
-            format!("\x1b[2m({at}/{total})\x1b[0m \x1b[1;33m{path}\x1b[0m \x1b[2m{note}\x1b[0m\n")
-        }
-        false => format!("({at}/{total}) {path}: {note}\n"),
-    };
+fn describe(row: &Row, at: usize, total: usize, theme: Theme) -> String {
+    let mut out = format!(
+        "{} {} {}\n",
+        theme.paint(Role::Dim, &format!("({at}/{total})")),
+        theme.paint_mark(Role::Accent, &format!("{}:", sanitize(&row.path))),
+        theme.paint(Role::Dim, &sanitize(&row.note))
+    );
 
     for file in row.files.iter().take(FILES) {
         out.push_str(&format!("  {}\n", sanitize(file)));
@@ -86,18 +83,13 @@ fn describe(row: &Row, at: usize, total: usize, color: bool) -> String {
     out
 }
 
-fn question(row: &Row, color: bool) -> String {
-    let path = sanitize(&row.path);
-
-    let keys = match row.files.is_empty() {
+fn question(row: &Row, theme: Theme) -> String {
+    let answers = match row.files.is_empty() {
         true => "k/i/s/q/?",
         false => "k/i/e/s/q/?",
     };
 
-    match color {
-        true => format!("\x1b[1mKeep or ignore {path}?\x1b[0m \x1b[2m[{keys}]\x1b[0m "),
-        false => format!("Keep or ignore {path}? [{keys}] "),
-    }
+    format_question(&format!("Keep or ignore {}?", row.path), answers, theme)
 }
 
 fn help(row: &Row) -> String {
@@ -123,7 +115,7 @@ fn help(row: &Row) -> String {
 #[cfg(test)]
 mod tests {
     use super::Decision::{Ignore, Keep};
-    use super::{Row, ask};
+    use super::{Row, Theme, ask};
 
     fn rows() -> Vec<Row> {
         [("logs/", &["logs/a", "logs/b"][..]), ("x", &[]), ("y", &[])]
@@ -142,7 +134,7 @@ mod tests {
         let mut answers = answers.split_whitespace();
         let mut seen = String::new();
 
-        let decided = ask(rows(), false, &mut |text| {
+        let decided = ask(rows(), Theme::PLAIN, &mut |text| {
             seen.push_str(text);
             seen.push('\n');
             Ok(answers.next().map(|answer| answer.replace('-', "")))

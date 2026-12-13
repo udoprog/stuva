@@ -14,6 +14,7 @@ use serde::Deserialize;
 
 use crate::archive::Archive;
 use crate::db::Sha256;
+use crate::error::{Message, fail};
 use crate::fs::Filesystem;
 use crate::identify::{self, Parsed, Tag};
 use crate::platform::{Host, Libc, Platform};
@@ -283,14 +284,9 @@ impl Github {
                 StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
             )
         {
-            bail!(
-                "GitHub does not allow any more requests for now, {}",
-                if auth.is_some() {
-                    "try again later"
-                } else {
-                    "try again later, run `stuva login`, or set GITHUB_TOKEN"
-                }
-            );
+            fail!(Message::RateLimited {
+                signed_in: auth.is_some()
+            });
         }
 
         match status {
@@ -300,9 +296,7 @@ impl Github {
                     bail!("GitHub rejected the token in {name}")
                 }
                 Some(TokenSource::File) => {
-                    bail!(
-                        "GitHub rejected the saved token; run `stuva login` to replace it or `stuva logout` to remove it"
-                    )
+                    fail!(Message::TokenRejected)
                 }
                 None => bail!("GitHub rejected the token (401 Unauthorized)"),
             },
@@ -508,12 +502,11 @@ pub fn pick<'a>(release: &'a Release, host: &Host, pick: Pick<'_>) -> Result<&'a
                     return Ok(asset);
                 }
 
-                bail!(
-                    "several files in {} match {:?}, use --asset or --pick to tell which one{}",
-                    release.tag_name,
-                    filter,
-                    list(matched.iter().map(|asset| asset.name.as_str()))
-                );
+                fail!(Message::SeveralMatch {
+                    tag: release.tag_name.clone(),
+                    filter: filter.to_owned(),
+                    files: list(matched.iter().map(|asset| asset.name.as_str()))
+                });
             }
         }
     }
@@ -534,12 +527,11 @@ pub fn pick<'a>(release: &'a Release, host: &Host, pick: Pick<'_>) -> Result<&'a
             {
                 match assets.as_slice() {
                     [asset] => return Ok(asset),
-                    many if many.len() > 1 => bail!(
-                        "several files in {} have {:?} in their name, use --asset or --pick to tell which one{}",
-                        release.tag_name,
-                        filter,
-                        list(many.iter().map(|asset| asset.name.as_str()))
-                    ),
+                    many if many.len() > 1 => fail!(Message::SeveralNamed {
+                        tag: release.tag_name.clone(),
+                        filter: filter.to_owned(),
+                        files: list(many.iter().map(|asset| asset.name.as_str()))
+                    }),
                     _ => {}
                 }
             }
@@ -605,39 +597,29 @@ fn pick_scored<'a>(
     candidates.sort_by_key(|(score, _)| score.distance);
 
     match candidates.as_slice() {
-        [] => bail!(
-            "none of the files in {} are a .tar, .tar.gz, .zip, .tar.xz, .tar.zst, .deb, .rpm, .msi, .msix or .msixbundle for {host}{}{}{}{}",
-            release.tag_name,
-            match pick.filter {
-                Some(filter) => format!(" with {filter:?} in its name"),
-                None => String::new(),
-            },
-            list(release.assets.iter().map(|asset| asset.name.as_str())),
-            match left_out {
-                Some((_, asset)) => format!(
-                    "\nan archive is not updated to a package, install it with --asset {} to use that instead",
-                    asset.name
-                ),
-                None => String::new(),
-            },
-            if only_for_windows(release, host, pick) {
-                "\nuse --platform windows to install what is for Windows, and run it through Wine"
-            } else {
-                ""
-            }
-        ),
+        [] => fail!(Message::NoFile {
+            tag: release.tag_name.clone(),
+            host: *host,
+            filter: pick
+                .filter
+                .map(|filter| format!(" with {filter:?} in its name"))
+                .unwrap_or_default(),
+            files: list(release.assets.iter().map(|asset| asset.name.as_str())),
+            left_out: left_out.map(|(_, asset)| asset.name.clone()),
+            for_windows: only_for_windows(release, host, pick),
+        }),
         [(_, asset)] => Ok(asset),
         [(first, asset), (second, _), ..] if first.distance < second.distance => Ok(asset),
-        [(first, _), ..] => bail!(
-            "several files in {} could be the one for {host}, use --asset to tell which one{}",
-            release.tag_name,
-            list(
+        [(first, _), ..] => fail!(Message::SeveralFiles {
+            tag: release.tag_name.clone(),
+            host: *host,
+            files: list(
                 candidates
                     .iter()
                     .take_while(|(score, _)| score.distance == first.distance)
                     .map(|(_, asset)| asset.name.as_str())
-            )
-        ),
+            ),
+        }),
     }
 }
 
@@ -938,6 +920,7 @@ pub fn newer<'a>(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::{Asset, Pick, Release, newer, pick};
+    use crate::error;
     use crate::identify::parse_platform;
     use crate::platform::{Arch, Host, Libc, Os};
 
@@ -996,7 +979,7 @@ pub(crate) mod tests {
     fn picked(host: &Host, tag: &str, assets: &[&str], p: Pick<'_>) -> Result<String, String> {
         pick(&release(tag, assets), host, p)
             .map(|asset| asset.name.clone())
-            .map_err(|e| e.to_string())
+            .map_err(|e| format!("{e}\n{}", error::hints(&e).join("\n")))
     }
 
     #[test]
