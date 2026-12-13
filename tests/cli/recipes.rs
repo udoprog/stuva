@@ -797,7 +797,7 @@ async fn scripts_go_before_running_it_directly() {
         &["install", &full, "--recipe", "none"][..],
         &["install", &update],
     ] {
-        let output = env.answer(args, "y\n").await;
+        let output = env.answer(args, "n\n").await;
         assert!(!output.ok, "{output:#?}");
         assert!(!output.stderr.contains("through Wine"), "{output:#?}");
         let expected = "there are scripts for linux which a recipe can expose: ";

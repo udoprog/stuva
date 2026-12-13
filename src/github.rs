@@ -487,10 +487,7 @@ pub fn pick<'a>(release: &'a Release, host: &Host, pick: Pick<'_>) -> Result<&'a
     let assets = release
         .assets
         .iter()
-        .filter(|asset| {
-            pick.filter
-                .is_none_or(|filter| asset.name.contains(filter))
-        })
+        .filter(|asset| pick.filter.is_none_or(|filter| asset.name.contains(filter)))
         .collect::<Vec<_>>();
 
     match pick_scored(&assets, release, host, pick) {
@@ -761,15 +758,13 @@ pub fn matching_releases<'a>(
 ) -> Result<Vec<&'a Release>> {
     let exact = !is_glob(filter);
 
-    if exact
-        && let Some(found) = releases
-            .iter()
-            .find(|r| !r.draft && r.tag_name == filter)
-    {
+    if exact && let Some(found) = releases.iter().find(|r| !r.draft && r.tag_name == filter) {
         return Ok(vec![found]);
     }
 
-    let compiled = is_glob(filter).then(|| compile_pattern(filter)).transpose()?;
+    let compiled = is_glob(filter)
+        .then(|| compile_pattern(filter))
+        .transpose()?;
 
     Ok(releases
         .iter()
@@ -1577,7 +1572,10 @@ pub(crate) mod tests {
 
         let updates = newer_matching(&releases, "cli-v1.1.0", "1.1.0", false, Some("cli-v*"));
         assert_eq!(
-            updates.iter().map(|r| r.tag_name.as_str()).collect::<Vec<_>>(),
+            updates
+                .iter()
+                .map(|r| r.tag_name.as_str())
+                .collect::<Vec<_>>(),
             ["cli-v1.2.0"]
         );
     }

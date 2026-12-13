@@ -396,6 +396,19 @@ impl Ui {
         })
     }
 
+    /// Ask a yes-by-default question, one at a time. `None` if there is no one
+    /// to ask. Pressing Enter or answering `y`/`yes` is a yes; anything else
+    /// (or EOF) is a no. This blocks.
+    pub(crate) fn confirm_yes(&self, question: &str) -> io::Result<Option<bool>> {
+        self.prompt(|ask| {
+            let Some(answer) = ask(&format!("{} [Y/n] ", sanitize(question)))? else {
+                return Ok(false);
+            };
+            let answer = answer.to_ascii_lowercase();
+            Ok(matches!(answer.as_str(), "" | "y" | "yes"))
+        })
+    }
+
     /// Ask which one out of several it is, which is asked again until it is
     /// answered with one of them. `None` if there is no one to ask, or no
     /// answer. This blocks.
@@ -706,10 +719,7 @@ fn run(rx: &Receiver<Event>, interactive: bool, output: &Output) {
     output.lines(&mut lines);
 }
 
-fn read_secret_tty(
-    prompt: &str,
-    err: &Mutex<Box<dyn Write + Send>>,
-) -> io::Result<Option<String>> {
+fn read_secret_tty(prompt: &str, err: &Mutex<Box<dyn Write + Send>>) -> io::Result<Option<String>> {
     use ratatui::crossterm::event::{self, Event as KeyEvt, KeyCode, KeyEventKind, KeyModifiers};
     use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
 

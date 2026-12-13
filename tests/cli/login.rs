@@ -46,7 +46,10 @@ async fn guided_login_verifies_saves_and_authenticates() {
 
     env.ok(&["install", "owner/tool"]).await;
     let seen = env.server.seen_auth();
-    assert_eq!(seen.last(), Some(&Some(String::from("github_pat_valid123"))));
+    assert_eq!(
+        seen.last(),
+        Some(&Some(String::from("github_pat_valid123")))
+    );
 
     // Logout removes the saved token.
     env.ok(&["logout"]).await;
@@ -77,11 +80,18 @@ async fn login_rejects_invalid_token_and_respects_env_precedence() {
         .answer(&["login", "--with-token"], "github_pat_good\n")
         .await;
     assert!(out.ok, "{out:?}");
-    assert!(!out.stderr.contains("Public Repositories"), "{}", out.stderr);
+    assert!(
+        !out.stderr.contains("Public Repositories"),
+        "{}",
+        out.stderr
+    );
 
     // Environment variable takes precedence over the saved token.
     env.vars
         .push(("GITHUB_TOKEN", String::from("github_pat_env")));
     let status = env.ok(&["login", "--status"]).await.stdout;
-    assert!(status.contains("authenticated via GITHUB_TOKEN"), "{status}");
+    assert!(
+        status.contains("authenticated via GITHUB_TOKEN"),
+        "{status}"
+    );
 }

@@ -646,7 +646,10 @@ fn render(frame: &mut Frame<'_>, state: &PickerState, color: bool) {
             render_list(frame, body_area, state, color);
 
             let footer = Span::styled(
-                shorten("↑/↓ move · enter select · esc cancel", usize::from(footer_area.width)),
+                shorten(
+                    "↑/↓ move · enter select · esc cancel",
+                    usize::from(footer_area.width),
+                ),
                 dim,
             );
             frame.render_widget(Paragraph::new(footer), footer_area);
@@ -658,10 +661,7 @@ fn render(frame: &mut Frame<'_>, state: &PickerState, color: bool) {
             ..
         } => {
             let header_text = format!("Update pattern for {}", sanitize(selected));
-            let header = Span::styled(
-                shorten(&header_text, usize::from(header_area.width)),
-                bold,
-            );
+            let header = Span::styled(shorten(&header_text, usize::from(header_area.width)), bold);
             frame.render_widget(Paragraph::new(header), header_area);
 
             let sanitized_input = sanitize(input);
@@ -934,9 +934,7 @@ mod tests {
 
     fn draw(state: &PickerState, width: u16, height: u16) -> Vec<String> {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
-        terminal
-            .draw(|frame| render(frame, state, true))
-            .unwrap();
+        terminal.draw(|frame| render(frame, state, true)).unwrap();
 
         let buffer = terminal.backend().buffer();
 
@@ -963,19 +961,28 @@ mod tests {
 
         // Type "zipapp" to filter.
         for c in "zipapp".chars() {
-            assert_eq!(state.handle_key(key(KeyCode::Char(c)), 5), Outcome::Continue);
+            assert_eq!(
+                state.handle_key(key(KeyCode::Char(c)), 5),
+                Outcome::Continue
+            );
         }
 
         assert_eq!(state.filtered.len(), 2);
         let rows = draw(&state, 70, 7);
         assert!(rows[0].contains("2/3"), "{rows:?}");
         assert!(rows[1].contains("> zipapp"), "{rows:?}");
-        assert!(rows[2].contains("▸ umu-launcher-1.4.4-zipapp.tar"), "{rows:?}");
+        assert!(
+            rows[2].contains("▸ umu-launcher-1.4.4-zipapp.tar"),
+            "{rows:?}"
+        );
 
         // Press Enter to move to pattern step with suggested pattern.
         assert_eq!(state.handle_key(key(KeyCode::Enter), 5), Outcome::Continue);
         let rows = draw(&state, 70, 7);
-        assert!(rows[1].contains("pattern: umu-launcher-*-zipapp.tar"), "{rows:?}");
+        assert!(
+            rows[1].contains("pattern: umu-launcher-*-zipapp.tar"),
+            "{rows:?}"
+        );
         assert!(rows[2].contains("✓ matches 1 asset in 1.4.4"), "{rows:?}");
 
         // Esc goes back to selection.
@@ -1018,7 +1025,10 @@ mod tests {
         // Tab resets to suggested pattern.
         state.handle_key(key(KeyCode::Tab), 5);
         let rows = draw(&state, 70, 7);
-        assert!(rows[1].contains("pattern: umu-launcher-*-zipapp.tar"), "{rows:?}");
+        assert!(
+            rows[1].contains("pattern: umu-launcher-*-zipapp.tar"),
+            "{rows:?}"
+        );
         assert!(rows[2].contains("✓ matches 1 asset"), "{rows:?}");
 
         // Ctrl-C cancels from pattern step.

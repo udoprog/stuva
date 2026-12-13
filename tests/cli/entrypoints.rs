@@ -104,6 +104,65 @@ async fn stowing_exposes_nothing() {
 }
 
 #[tokio::test]
+async fn interactive_install_asks_to_stow_when_no_entrypoints_found() {
+    let env = Env::new().await;
+    env.kit("1.0", &["tools/run", "tools/go.sh"]);
+    let asset = format!("kit-1.0-{}.tar.gz", target());
+
+    // Declining ("n") does not stow and still reports the error.
+    let declined = env.answer(&["install", "owner/kit"], "n\n").await;
+    assert!(!declined.ok, "{declined:#?}");
+    assert!(
+        declined.stderr.contains(&format!(
+            "No entrypoints were found in {asset}. Stow it anyway?"
+        )),
+        "{declined:#?}"
+    );
+    assert!(
+        declined
+            .stderr
+            .contains("Entrypoints can be added later with `stuva entry add kit <path>`. [Y/n]"),
+        "{declined:#?}"
+    );
+    assert!(!env.exists(env.package("kit/1.0/tools/run")));
+
+    // Explicit `--no-stow` does not prompt.
+    let no_stow = env
+        .answer(&["install", "owner/kit", "--no-stow"], "\n")
+        .await;
+    assert!(!no_stow.ok, "{no_stow:#?}");
+    assert!(!no_stow.stderr.contains("[Y/n]"), "{no_stow:#?}");
+
+    // Pressing Enter (default yes) stows the package and remembers the stow policy.
+    let accepted = env.answer(&["install", "owner/kit"], "\n").await;
+    assert!(accepted.ok, "{accepted:#?}");
+    assert!(accepted.stderr.contains("[Y/n]"), "{accepted:#?}");
+    assert!(
+        accepted.stderr.contains("✓ Stowed kit 1.0\n"),
+        "{accepted:#?}"
+    );
+    assert!(
+        accepted.stderr.contains("use `stuva entry add kit <path>`"),
+        "{accepted:#?}"
+    );
+    assert!(env.exists(env.package("kit/1.0/tools/run")));
+    assert!(env.bin().is_empty());
+
+    let info = env.ok(&["info", "kit"]).await;
+    assert!(info.stdout.contains("  stowed    yes"), "{info:#?}");
+
+    // Answering "y" explicitly also stows after removing the package.
+    env.ok(&["remove", "kit"]).await;
+    let explicit_yes = env.answer(&["install", "owner/kit"], "y\n").await;
+    assert!(explicit_yes.ok, "{explicit_yes:#?}");
+    assert!(
+        explicit_yes.stderr.contains("✓ Stowed kit 1.0\n"),
+        "{explicit_yes:#?}"
+    );
+    assert!(env.exists(env.package("kit/1.0/tools/run")));
+}
+
+#[tokio::test]
 async fn stowing_still_needs_to_be_safe() {
     let env = Env::new().await;
 

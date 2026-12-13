@@ -7,13 +7,19 @@ async fn plain_tar_via_asset_and_updates() {
     let env = Env::new().await;
     let repo = "Open-Wine-Components/umu-launcher";
 
-    let v1 = tar(&[Item::Script("umu/umu-run", b"#!/usr/bin/env python3\n# 1.4.4\n")]);
+    let v1 = tar(&[Item::Script(
+        "umu/umu-run",
+        b"#!/usr/bin/env python3\n# 1.4.4\n",
+    )]);
     env.server.release(
         repo,
         "1.4.4",
         vec![
             Asset::new("umu-launcher-1.4.4-zipapp.tar", v1),
-            Asset::new("umu-launcher-1.4.4-zipapp.tar.sha512sum", b"abc123\n".to_vec()),
+            Asset::new(
+                "umu-launcher-1.4.4-zipapp.tar.sha512sum",
+                b"abc123\n".to_vec(),
+            ),
         ],
     );
 
@@ -34,13 +40,19 @@ async fn plain_tar_via_asset_and_updates() {
         "{info}"
     );
 
-    let v2 = tar(&[Item::Script("umu/umu-run", b"#!/usr/bin/env python3\n# 1.4.5\n")]);
+    let v2 = tar(&[Item::Script(
+        "umu/umu-run",
+        b"#!/usr/bin/env python3\n# 1.4.5\n",
+    )]);
     env.server.release(
         repo,
         "1.4.5",
         vec![
             Asset::new("umu-launcher-1.4.5-zipapp.tar", v2),
-            Asset::new("umu-launcher-1.4.5-zipapp.tar.sha512sum", b"def456\n".to_vec()),
+            Asset::new(
+                "umu-launcher-1.4.5-zipapp.tar.sha512sum",
+                b"def456\n".to_vec(),
+            ),
         ],
     );
 
@@ -130,8 +142,11 @@ async fn asset_command_sets_and_resets_pattern() {
     assert!(!info.contains("tool-*-portable.tar"), "{info}");
 
     // Non-interactive `--pick` fails cleanly.
-    env.fails(&["install", repo, "--pick"], "requires an interactive terminal")
-        .await;
+    env.fails(
+        &["install", repo, "--pick"],
+        "requires an interactive terminal",
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -146,12 +161,18 @@ async fn release_pattern_filters_installs_and_updates() {
     env.server.release(
         repo,
         "cli-v1.0.0",
-        vec![Asset::new(&format!("mono-cli-1.0.0-{target}.tar.gz"), cli_1)],
+        vec![Asset::new(
+            &format!("mono-cli-1.0.0-{target}.tar.gz"),
+            cli_1,
+        )],
     );
     env.server.release(
         repo,
         "gui-v2.0.0",
-        vec![Asset::new(&format!("mono-gui-2.0.0-{target}.tar.gz"), gui_2)],
+        vec![Asset::new(
+            &format!("mono-gui-2.0.0-{target}.tar.gz"),
+            gui_2,
+        )],
     );
 
     // Install with a release pattern matching only the `cli-v*` track.
@@ -166,12 +187,18 @@ async fn release_pattern_filters_installs_and_updates() {
     env.server.release(
         repo,
         "gui-v3.0.0",
-        vec![Asset::new(&format!("mono-gui-3.0.0-{target}.tar.gz"), gui_3)],
+        vec![Asset::new(
+            &format!("mono-gui-3.0.0-{target}.tar.gz"),
+            gui_3,
+        )],
     );
     env.server.release(
         repo,
         "cli-v1.1.0",
-        vec![Asset::new(&format!("mono-cli-1.1.0-{target}.tar.gz"), cli_1_1)],
+        vec![Asset::new(
+            &format!("mono-cli-1.1.0-{target}.tar.gz"),
+            cli_1_1,
+        )],
     );
 
     let outdated = env.ok(&["outdated"]).await.stdout;

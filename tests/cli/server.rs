@@ -144,10 +144,7 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
             if name.eq_ignore_ascii_case("if-none-match") {
                 matches = Some(value.trim().to_owned());
             } else if name.eq_ignore_ascii_case("authorization") {
-                auth = value
-                    .trim()
-                    .strip_prefix("Bearer ")
-                    .map(str::to_owned);
+                auth = value.trim().strip_prefix("Bearer ").map(str::to_owned);
             }
         }
     }

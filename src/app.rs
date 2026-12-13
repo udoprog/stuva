@@ -1186,12 +1186,7 @@ impl App {
                     }
 
                     let releases = self.github.releases(&repo).await?;
-                    let latest_tag = self
-                        .github
-                        .latest(&repo)
-                        .await
-                        .ok()
-                        .map(|r| r.tag_name);
+                    let latest_tag = self.github.latest(&repo).await.ok().map(|r| r.tag_name);
                     let current = options.previous.as_ref().and_then(|i| i.tag.as_deref());
 
                     let Some((picked, pattern)) = self
@@ -1213,8 +1208,9 @@ impl App {
                     (self.github.tagged(&repo, tag).await?, None)
                 } else if let Some(pattern) = &options.release {
                     let releases = self.github.releases(&repo).await?;
-                    let picked = github::pick_release(&releases, &repo, pattern, options.prereleases)?
-                        .clone();
+                    let picked =
+                        github::pick_release(&releases, &repo, pattern, options.prereleases)?
+                            .clone();
                     let remembered = if github::is_glob(pattern) {
                         Some(pattern.clone())
                     } else if pattern == &picked.tag_name {
@@ -1228,20 +1224,13 @@ impl App {
                         Ok(release) => (release, None),
                         Err(err) => {
                             let releases = self.github.releases(&repo).await.unwrap_or_default();
-                            let available = releases
-                                .iter()
-                                .filter(|r| !r.draft)
-                                .collect::<Vec<_>>();
+                            let available =
+                                releases.iter().filter(|r| !r.draft).collect::<Vec<_>>();
 
                             if !available.is_empty() && options.ask && self.ui.is_interactive() {
                                 let Some((picked, pattern)) = self
                                     .pick_release_interactive(
-                                        &repo,
-                                        &releases,
-                                        None,
-                                        None,
-                                        true,
-                                        task,
+                                        &repo, &releases, None, None, true, task,
                                     )
                                     .await?
                                 else {
@@ -1285,14 +1274,8 @@ impl App {
                     && !options.pick_release
                     && options.release.is_none()
                 {
-                    self.fitting(
-                        &repo,
-                        release,
-                        effective_options,
-                        platform,
-                        recipe.as_ref(),
-                    )
-                    .await?
+                    self.fitting(&repo, release, effective_options, platform, recipe.as_ref())
+                        .await?
                 } else {
                     release
                 };
@@ -1457,6 +1440,14 @@ impl App {
         run_blocking(move || Ok(ui.confirm(&question)?)).await
     }
 
+    /// Ask a yes-by-default question (`[Y/n]`), which is `None` if there is no
+    /// one to ask.
+    async fn ask_yes(&self, question: String, task: &Task) -> Result<Option<bool>> {
+        task.phase("Waiting");
+        let ui = self.ui.clone();
+        run_blocking(move || Ok(ui.confirm_yes(&question)?)).await
+    }
+
     /// Ask whether to install something for Windows. `None` if there is no one
     /// to ask.
     async fn ask_for_windows(&self, what: &str, task: &Task) -> Result<Option<Platform>> {
@@ -1540,10 +1531,9 @@ impl App {
         let ui = self.ui.clone();
 
         task.phase("Waiting");
-        let picked = run_blocking(move || {
-            Ok(ui.pick_asset(&title, &tag, &items, initial.as_deref())?)
-        })
-        .await?;
+        let picked =
+            run_blocking(move || Ok(ui.pick_asset(&title, &tag, &items, initial.as_deref())?))
+                .await?;
 
         let Some(picked) = picked else {
             return Ok(None);
@@ -1657,8 +1647,7 @@ read-only fine-grained personal access token (5,000 requests/hour):
         let removed = run_blocking(move || github::remove_token(&*fs, &path_clone)).await?;
 
         if removed {
-            self.ui
-                .done_with("Removed saved GitHub token", Vec::new());
+            self.ui.done_with("Removed saved GitHub token", Vec::new());
         } else {
             tracing::info!("no saved GitHub token at {}", path.display());
         }
@@ -1838,8 +1827,8 @@ read-only fine-grained personal access token (5,000 requests/hour):
         let ui = self.ui.clone();
 
         task.phase("Waiting");
-        let picked = run_blocking(move || Ok(ui.pick_release(&title, &items, initial.as_deref())?))
-            .await?;
+        let picked =
+            run_blocking(move || Ok(ui.pick_release(&title, &items, initial.as_deref())?)).await?;
 
         let Some(picked) = picked else {
             return Ok(None);
@@ -1881,7 +1870,9 @@ read-only fine-grained personal access token (5,000 requests/hour):
                 return Ok(());
             }
 
-            self.db.set_release_pattern(package.to_owned(), None).await?;
+            self.db
+                .set_release_pattern(package.to_owned(), None)
+                .await?;
             self.ui
                 .done_with(format!("Forgot release pattern for {package}"), Vec::new());
             return Ok(());
@@ -1914,12 +1905,7 @@ read-only fine-grained personal access token (5,000 requests/hour):
                 );
             }
 
-            let latest_tag = self
-                .github
-                .latest(repo)
-                .await
-                .ok()
-                .map(|r| r.tag_name);
+            let latest_tag = self.github.latest(repo).await.ok().map(|r| r.tag_name);
 
             let Some((release, pattern)) = self
                 .pick_release_interactive(
@@ -2430,7 +2416,7 @@ read-only fine-grained personal access token (5,000 requests/hour):
             package: identity.package(),
         };
 
-        let stow = options.stow.unwrap_or(before.stow);
+        let mut stow = options.stow.unwrap_or(before.stow);
         let asks = options.ask && !stow && is_complete(&identity, &tree);
 
         let entrypoints = match &identity.name {
@@ -2463,6 +2449,21 @@ read-only fine-grained personal access token (5,000 requests/hour):
                 if resolved.platform.is_some() {
                     (target, outcome) = (&windows, other);
                 }
+            }
+        }
+
+        if asks && options.stow.is_none() && matches!(outcome, Outcome::Rejected(..)) {
+            let package = identity
+                .name
+                .as_ref()
+                .map_or(cached.row.name.as_str(), |name| name.value.as_str());
+            let question = format!(
+                "No entrypoints were found in {}. Stow it anyway? Entrypoints can be added later with `stuva entry add {package} <path>`.",
+                cached.row.name
+            );
+
+            if self.ask_yes(question, task).await? == Some(true) {
+                stow = true;
             }
         }
 
