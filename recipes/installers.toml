@@ -1,0 +1,11 @@
+description = "Programs that install, update or remove a project, or report crashes"
+
+[[files]]
+is = "installer"
+match = [
+    "*crash*",
+    "*install*",
+    "*setup*",
+    "*unins*",
+    "*updater*",
+]

@@ -1,0 +1,16 @@
+description = "Files that tell that an archive has source code rather than programs"
+
+[[files]]
+is = "source"
+match = [
+    "CMakeLists.txt",
+    "Cargo.toml",
+    "Makefile",
+    "build.zig",
+    "configure",
+    "go.mod",
+    "meson.build",
+    "package.json",
+    "pyproject.toml",
+    "setup.py",
+]

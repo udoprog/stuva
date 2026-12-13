@@ -17,7 +17,7 @@ use super::{Kind, PLANNED};
 use crate::entry::{Choices, Look, Program, Target};
 use crate::icon::find::{Pictures, is_image};
 use crate::kept::Matcher;
-use crate::strategy::{Area, Link, LinkKind, Plan, command, extras, is_chore};
+use crate::strategy::{Area, Link, LinkKind, Plan, command, extras};
 
 /// More than anything that stuva comes up with on its own, for what the user
 /// has not given a priority.
@@ -158,7 +158,14 @@ pub struct Unused {
 impl Resolved {
     /// Apply it to what has been planned for the same install.
     pub fn apply(&self, target: &Target<'_>, look: Look<'_>) -> Result<Applied> {
-        let mut out = Applied::default();
+        let mut out = Applied {
+            pictures: Pictures {
+                heuristics: target.heuristics.clone(),
+                ..Pictures::default()
+            },
+            ..Applied::default()
+        };
+
         let mut generated = Vec::new();
         let mut placed = BTreeSet::new();
 
@@ -212,7 +219,8 @@ impl Resolved {
                     Ok(())
                 }
                 kind => place(target, kind, path, look)?.map(|program| {
-                    if program.launch && !is_chore(program.link.dest.as_str()) {
+                    if program.launch && !target.heuristics.is_installer(program.link.dest.as_str())
+                    {
                         launch.push(program.link.clone());
                     }
 
@@ -353,7 +361,10 @@ fn place(
             "is not called something that ends with a section, like `tool.1`",
         ),
         Kind::Completion => (
-            extras::completes(path).map(|(_, dest)| dest),
+            target
+                .heuristics
+                .named_completion(path)
+                .map(|(_, dest)| dest),
             "does not tell which shell it is for, like `tool.bash`, `tool.fish` and `_tool` do",
         ),
         Kind::Entry | Kind::Icon | Kind::None => (None, "is not exposed"),

@@ -17,8 +17,9 @@ use crate::expose::{any_size, argument, shown_in_menu};
 use crate::hex;
 use crate::hint::{self, Hints};
 use crate::kept::{self, Group};
+use crate::recipe::{Recipe, Recipes, State};
 use crate::report::how;
-use crate::strategy::{Area, Link, LinkKind, is_chore};
+use crate::strategy::{Area, Link, LinkKind};
 use crate::system::Env;
 use crate::ui::sanitize;
 use crate::wine::{PREFIX_VARIABLE, VARIABLE};
@@ -279,7 +280,7 @@ impl InUse<'_> {
 
         let option = menu_option(in_menu);
 
-        if self.policy.desktop != Some(!in_menu) && self.is_graphical(app).await {
+        if self.policy.desktop != Some(!in_menu) && self.is_graphical(app).await? {
             hints.add("menu", format!("{again} {option}"));
         } else if !programs.is_empty() {
             let entry = hint::only(programs.iter().copied());
@@ -316,19 +317,21 @@ impl InUse<'_> {
 
     /// Whether it has graphical programs for Windows, which are in the menu or
     /// not by what is decided for the package.
-    async fn is_graphical(&self, app: &App) -> bool {
+    async fn is_graphical(&self, app: &App) -> Result<bool> {
+        let heuristics = app.heuristics().await?;
+
         for Placed { link, .. } in self.exposed {
             if link.kind == LinkKind::Wine
-                && !is_chore(link.dest.as_str())
+                && !heuristics.is_installer(link.dest.as_str())
                 && self.entrypoints.follows_package(link)
                 && let Ok(Some(file)) = app.file(self.install, &link.source).await
                 && file.graphical
             {
-                return true;
+                return Ok(true);
             }
         }
 
-        false
+        Ok(false)
     }
 }
 
@@ -773,6 +776,93 @@ pub async fn describe_asset(app: &App, text: &str) -> Result<String> {
     hints.add("remove", format!("stuva asset rm {asset}"));
     hints.write(&mut out)?;
     Ok(out)
+}
+
+/// Describe what is wrong with the recipes that can't be used the way that they
+/// are.
+pub fn recipe_problems(recipes: &Recipes) -> String {
+    let mut out = String::new();
+
+    for recipe in recipes.iter() {
+        if let Some(reason) = recipe.problem() {
+            out.push_str(&format!("\n{}:\n", sanitize(&recipe.name)));
+            indented(&mut out, reason);
+        }
+    }
+
+    out
+}
+
+/// Show what is in a recipe, and everything that there is to know about it.
+pub fn describe_recipe(recipe: &Recipe) -> Result<String> {
+    let mut out = String::new();
+    writeln!(out, "{}", sanitize(&recipe.name))?;
+
+    let mut put = |what, value: &str| field(&mut out, "  ", what, value);
+
+    if let Some(description) = &recipe.description {
+        put("about", description)?;
+    }
+
+    let from = match &recipe.state {
+        State::BuiltIn => "built in",
+        State::Edited => "built in, and changed by you",
+        State::Conflict(..) => "built in, with changes of yours that are in conflict with it",
+        State::Own if recipe.built_in.is_some() => "your own, instead of the one that is built in",
+        State::Own => "your own",
+        State::Broken(..) if recipe.built_in.is_some() => "built in, and replaced by you",
+        State::Broken(..) => "your own",
+    };
+
+    put("from", from)?;
+
+    if let Some(file) = &recipe.file {
+        put("file", &file.to_string_lossy())?;
+    }
+
+    put(
+        "used",
+        match (recipe.is_used(), recipe.disabled) {
+            (true, _) => "yes",
+            (false, true) => "no, since it is disabled",
+            (false, false) => "no, since there is something wrong with it",
+        },
+    )?;
+
+    if let Some(reason) = recipe.problem() {
+        writeln!(out, "\nproblem:")?;
+        indented(&mut out, reason);
+    }
+
+    writeln!(out, "\ncontents:")?;
+    indented(&mut out, &recipe.text);
+
+    let name = argument(&recipe.name);
+    let mut hints = Hints::default();
+    hints.add("contents", format!("stuva recipe edit {name}"));
+
+    hints.add(
+        "used",
+        match recipe.disabled {
+            true => format!("stuva recipe enable {name}"),
+            false => format!("stuva recipe disable {name}"),
+        },
+    );
+
+    if recipe.file.is_some() {
+        hints.add("from", format!("stuva recipe rm {name}"));
+    }
+
+    hints.write(&mut out)?;
+    Ok(out)
+}
+
+/// Add lines to what is shown, which are made safe to print.
+fn indented(out: &mut String, text: &str) {
+    for line in text.lines() {
+        out.push_str(format!("  {}", sanitize(line)).trim_end());
+        out.push('\n');
+    }
 }
 
 /// List what is stored about the files of an install, without reading any of

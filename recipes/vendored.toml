@@ -1,0 +1,12 @@
+description = "Directories with things that belong to other projects"
+
+[[files]]
+is = "vendored"
+match = [
+    "node_modules",
+    "src",
+    "test",
+    "tests",
+    "third_party",
+    "vendor",
+]

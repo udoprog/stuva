@@ -1,0 +1,57 @@
+description = "Completions for shells, in a directory that is for them"
+
+[[files]]
+is = "completions"
+shell = "bash"
+inside = [
+    "autocomplete",
+    "auto-complete",
+    "complete",
+    "completion",
+    "completions",
+    "shell-completions",
+    "shell_completions",
+]
+match = ["{command}.bash", "{command}.bash-completion"]
+
+[[files]]
+is = "completions"
+shell = "fish"
+inside = [
+    "autocomplete",
+    "auto-complete",
+    "complete",
+    "completion",
+    "completions",
+    "shell-completions",
+    "shell_completions",
+]
+match = ["{command}.fish"]
+
+[[files]]
+is = "completions"
+shell = "zsh"
+inside = [
+    "autocomplete",
+    "auto-complete",
+    "complete",
+    "completion",
+    "completions",
+    "shell-completions",
+    "shell_completions",
+]
+match = ["_{command}.zsh", "{command}.zsh", "_{command}"]
+
+[[files]]
+is = "completions"
+shell = "bash"
+inside = [
+    "autocomplete",
+    "auto-complete",
+    "complete",
+    "completion",
+    "completions",
+    "shell-completions",
+    "shell_completions",
+]
+match = ["bash/{command}"]

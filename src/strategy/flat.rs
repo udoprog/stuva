@@ -1,6 +1,6 @@
 use relative_path::RelativePath;
 
-use super::{Context, Plan, Rejection, Runnable, Strategy, extras, is_helper};
+use super::{Context, Plan, Rejection, Runnable, Strategy, extras};
 
 /// Archives with their programs at the root, next to whatever they need.
 pub struct Flat;
@@ -21,7 +21,7 @@ impl Strategy for Flat {
             };
 
             match cx.runnable(path) {
-                Runnable::Native if is_helper(name) => {
+                Runnable::Native if cx.heuristics.is_internal(name) => {
                     plan.notes.push(format!(
                         "{name} is only used internally, so it is not exposed"
                     ));

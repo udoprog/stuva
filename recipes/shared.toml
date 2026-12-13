@@ -1,0 +1,26 @@
+description = "Directories next to bin that work the same in your home directory"
+
+[[files]]
+is = "shared"
+match = ["share/man", "man"]
+to = "man"
+
+[[files]]
+is = "shared"
+match = ["share/icons"]
+to = "icons"
+
+[[files]]
+is = "shared"
+match = ["share/bash-completion/completions"]
+to = "bash-completion/completions"
+
+[[files]]
+is = "shared"
+match = ["share/fish/vendor_completions.d"]
+to = "fish/vendor_completions.d"
+
+[[files]]
+is = "shared"
+match = ["share/zsh/site-functions", "share/zsh/vendor-completions"]
+to = "zsh/site-functions"

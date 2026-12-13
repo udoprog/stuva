@@ -74,9 +74,11 @@ How it is run is worked out from what is in the file:
 | `link` | Programs for your platform | A symbolic link |
 | `script` | Scripts | A small script that runs it by its real path |
 | `wine` | [Programs for Windows](windows.md) | A script that runs it with Wine or Proton, in the prefix of the package |
+| `wine-script` | [Scripts that use Wine](windows.md#projects-with-their-own-scripts) on their own | Like `script`, and tells it which prefix to use |
 
-Something that does not look like it can be run is refused. If you know better,
-use `--kind` to tell how to run it, which is also remembered.
+`wine-script` is never picked on its own, so use `--kind` for that. Something that
+does not look like it can be run is refused. If you know better, use `--kind` to
+tell how to run it, which is also remembered.
 
 Use `--desktop` to add it to the menu of applications, `--title` to choose what
 it is called there, `--description` for what it is described as, and `--icon` to
@@ -147,7 +149,7 @@ vodka-launcher
   to change
     runs      stuva entry edit vodka vodka-launcher --path <PATH>
     name      stuva entry edit vodka vodka-launcher --as <NAME>
-    kind      stuva entry edit vodka vodka-launcher --kind <link|script|wine>
+    kind      stuva entry edit vodka vodka-launcher --kind <link|script|wine|wine-script>
     menu      stuva entry edit vodka vodka-launcher --no-desktop
     title     stuva entry edit vodka vodka-launcher --title <TEXT>
     about     stuva entry edit vodka vodka-launcher --description <TEXT>
@@ -464,5 +466,5 @@ exposed again.
 ## Next
 
 * [Programs for Windows](windows.md) is about running those through Wine.
-* [Recipes](recipes.md) tell stuva about a kind of project, so that you don't
-  have to name what to run in each one.
+* [Recipes](recipes.md) tell stuva what files are by what they are called, in
+  everything that you install.

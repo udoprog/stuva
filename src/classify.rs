@@ -32,7 +32,7 @@ use crate::icon::find::{self, CLASSIFIED, Wanted, is_image};
 use crate::icon::{self, Image};
 use crate::platform::Os;
 use crate::strategy::extras::{Extra, recognize};
-use crate::strategy::{self, Area, Link, LinkKind, Runnable, is_chore, is_helper, is_vendored};
+use crate::strategy::{self, Area, Link, LinkKind, Runnable};
 use crate::tree::{NodeKind, Tree};
 
 /// What the user has decided on.
@@ -244,6 +244,8 @@ impl Classes {
             ..
         } = *subject;
 
+        let heuristics = strategy.heuristics;
+
         // Other names for the same file do not count.
         let known = self
             .all
@@ -264,11 +266,11 @@ impl Classes {
             let runnable = strategy.runnable(path);
 
             if matches!(runnable, Runnable::Native | Runnable::Script) {
-                let (priority, why) = if is_helper(name) {
+                let (priority, why) = if heuristics.is_internal(name) {
                     (INTERNAL, "only used internally")
-                } else if is_vendored(path) {
+                } else if heuristics.is_vendored(path) {
                     (INTERNAL, "belongs to something else")
-                } else if is_chore(name) {
+                } else if heuristics.is_installer(name) {
                     (CHORE, "looks like it installs, updates or reports crashes")
                 } else if runnable == Runnable::Script {
                     (SCRIPT, "a script which is not picked on its own")
@@ -280,7 +282,7 @@ impl Classes {
                 continue;
             }
 
-            if is_vendored(path) {
+            if heuristics.is_vendored(path) {
                 continue;
             }
 
@@ -291,7 +293,7 @@ impl Classes {
                 continue;
             }
 
-            match recognize(path, format) {
+            match recognize(path, format, heuristics) {
                 Some(Extra::Man(_)) => self.push(path, Kind::Man, None, LEFT_OUT, elsewhere),
                 Some(Extra::Completion(command, _)) => {
                     let why = match exposure.program(&command) {
@@ -318,7 +320,7 @@ impl Classes {
             name,
             tree,
             exposure,
-            ..
+            strategy,
         } = *subject;
 
         let programs = exposure
@@ -364,7 +366,7 @@ impl Classes {
         let others = tree.iter().filter(|(path, node)| {
             matches!(node.kind, NodeKind::File(Format::Program(Os::Windows, _)))
                 && node.size <= MAX_PROGRAM
-                && !is_vendored(path)
+                && !strategy.heuristics.is_vendored(path)
                 && !exposure.automatic.pictures.none.contains(*path)
         });
 

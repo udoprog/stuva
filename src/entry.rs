@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
@@ -23,6 +24,7 @@ use crate::format::{Format, head_size, is_graphical};
 use crate::fs::{self, Filesystem, optional};
 use crate::icon::find::Pictures;
 use crate::platform::{Host, Os, Platform};
+use crate::recipe::Heuristics;
 use crate::strategy::{Area, Link, LinkKind, Plan};
 use crate::tree::Tree;
 use crate::wine::Runner;
@@ -233,6 +235,7 @@ pub struct Target<'a> {
     pub planned: &'a [Link],
     /// What the user has told about its files.
     pub resolved: &'a Resolved,
+    pub heuristics: &'a Arc<Heuristics>,
 }
 
 /// What an install exposes.

@@ -90,6 +90,9 @@ packages, see [Installing stuva][installing].
   archive it changes nothing, and shows what is in it along with what it could
   and could not figure out. You can have it stowed anyway, and name what to
   run yourself.
+* **You can teach it.** What stuva knows about what files are called is in
+  recipes. `stuva recipe ls` lists them, and you can add your own, and change or
+  disable those that are built in.
 * **It asks before it compromises.** If a project only has something for Windows,
   stuva offers to install that and run it through Wine, or Proton from Steam. It
   can add it to your menu of applications, and remembers what you decided.

@@ -12,6 +12,9 @@
 //! Packages are laid out for the system that they are made for, so there are
 //! other lists for those: [`LINUX`] and [`WINDOWS`].
 //!
+//! What files are called matters as well, which is up to [recipes][Heuristics]
+//! and not to any of the strategies.
+//!
 //! What can't be recognized can be stowed, for the user to name what to run in
 //! it.
 
@@ -26,10 +29,10 @@ use std::collections::BTreeSet;
 
 use relative_path::{RelativePath, RelativePathBuf};
 
-pub(crate) use self::extras::is_vendored;
 use crate::format::Format;
 use crate::identify;
 use crate::platform::{Host, Os, Platform, Word};
+use crate::recipe::Heuristics;
 use crate::tree::{NodeKind, Tree};
 
 /// The strategies in the order they are tried.
@@ -62,6 +65,7 @@ pub struct Context<'a> {
     pub name: &'a str,
     /// The platform that it is for, if it is a package.
     pub package: Option<Platform>,
+    pub heuristics: &'a Heuristics,
 }
 
 /// A directory which things are exposed in.
@@ -343,7 +347,9 @@ impl Context<'_> {
     pub fn graphical(&self, plan: &Plan) -> Vec<Link> {
         plan.links
             .iter()
-            .filter(|link| link.kind == LinkKind::Wine && !is_chore(link.dest.as_str()))
+            .filter(|link| {
+                link.kind == LinkKind::Wine && !self.heuristics.is_installer(link.dest.as_str())
+            })
             .filter(|link| {
                 self.tree
                     .file(&link.source)
@@ -438,40 +444,9 @@ pub fn without_exe(name: &str) -> &str {
     }
 }
 
-/// Programs which are only of use to the project they come with.
-pub fn is_helper(name: &str) -> bool {
-    matches!(
-        without_exe(name),
-        "chrome-sandbox" | "chrome_crashpad_handler" | "crashpad_handler" | "crashpad-handler"
-    )
-}
-
-/// Programs which install, remove or update the project, or deal with it having
-/// crashed, rather than being what it is about.
-pub fn is_chore(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-
-    ["crash", "install", "setup", "unins", "updater"]
-        .iter()
-        .any(|word| name.contains(word))
-}
-
 /// Remarks about an archive that none of the strategies recognize, which might
 /// help explain why.
 pub fn remarks(cx: &Context<'_>) -> Vec<String> {
-    const SOURCE: &[&str] = &[
-        "CMakeLists.txt",
-        "Cargo.toml",
-        "Makefile",
-        "build.zig",
-        "configure",
-        "go.mod",
-        "meson.build",
-        "package.json",
-        "pyproject.toml",
-        "setup.py",
-    ];
-
     let mut out = Vec::new();
 
     if let Some(reason) = cx.mismatch().or_else(|| cx.foreign()) {
@@ -489,7 +464,7 @@ pub fn remarks(cx: &Context<'_>) -> Vec<String> {
         && let Some((path, _)) = cx
             .tree
             .children(root)
-            .find(|(path, _)| SOURCE.contains(&path.as_str()))
+            .find(|(path, _)| cx.heuristics.is_source(path.as_str()))
     {
         out.push(format!(
             "this looks like source code, since it has a {path} and no native programs"

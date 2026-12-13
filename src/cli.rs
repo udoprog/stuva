@@ -135,6 +135,12 @@ enum Command {
         #[command(subcommand)]
         command: AssetCommand,
     },
+    /// List, change and disable recipes, which tell what files in a package are
+    /// by what they are called.
+    Recipe {
+        #[command(subcommand)]
+        command: RecipeCommand,
+    },
     /// Pick which release to use, and configure the tag pattern for future
     /// updates.
     ///
@@ -387,6 +393,13 @@ impl Command {
                     AssetCommand::Add { dry, .. }
                     | AssetCommand::Edit { dry, .. }
                     | AssetCommand::Rm { dry, .. },
+            }
+            | Self::Recipe {
+                command:
+                    RecipeCommand::Edit { dry, .. }
+                    | RecipeCommand::Rm { dry, .. }
+                    | RecipeCommand::Enable { dry, .. }
+                    | RecipeCommand::Disable { dry, .. },
             }
             | Self::Cache {
                 command: CacheCommand::Clear { dry },
@@ -765,6 +778,57 @@ enum AssetCommand {
     /// What picked a file from a release before.
     #[command(external_subcommand)]
     Other(Vec<String>),
+}
+
+#[derive(Subcommand)]
+enum RecipeCommand {
+    /// List every recipe with what it is for, and what is wrong with those that
+    /// can't be used.
+    #[command(visible_alias = "list")]
+    Ls,
+    /// Show what is in a recipe, and whether it is used.
+    Show {
+        /// The name of the recipe.
+        name: String,
+    },
+    /// Change a recipe in your editor, or add one if there is none by that name.
+    ///
+    /// The editor is what VISUAL or EDITOR is set to. For a recipe that is built
+    /// in only what you change is stored, so that it still gets what is changed
+    /// in later versions of stuva. If those can't be combined, the one that is
+    /// built in is used until you have edited it again.
+    Edit {
+        /// The name of the recipe.
+        name: String,
+        /// Have what is in this file in it, instead of opening an editor.
+        #[arg(long, value_name = "PATH")]
+        from: Option<PathBuf>,
+        #[command(flatten)]
+        dry: DryRunArgs,
+    },
+    /// Remove a recipe of your own, or what you have changed in one that is built
+    /// in.
+    #[command(visible_alias = "remove")]
+    Rm {
+        /// The name of the recipe.
+        name: String,
+        #[command(flatten)]
+        dry: DryRunArgs,
+    },
+    /// Use a recipe again after it has been disabled.
+    Enable {
+        /// The name of the recipe.
+        name: String,
+        #[command(flatten)]
+        dry: DryRunArgs,
+    },
+    /// Do not use a recipe, such as one that is built in but causes problems.
+    Disable {
+        /// The name of the recipe.
+        name: String,
+        #[command(flatten)]
+        dry: DryRunArgs,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1469,6 +1533,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
             Ok(true)
         }
         Command::Asset { command } => Box::pin(run_asset(command, &app, env, ui)).await,
+        Command::Recipe { command } => Box::pin(run_recipe(command, &app, env, ui)).await,
         Command::Path { uri } if Address::parse(&uri).is_some() => {
             let asset = app.asset(&uri).await?;
             let mut path = app.dirs.asset(&asset).into_os_string();
@@ -1533,6 +1598,50 @@ async fn run_asset(command: AssetCommand, app: &App, env: &Env, ui: &Ui) -> Resu
             args.first().map_or("", String::as_str)
         ),
     }
+}
+
+/// Run one of the commands for recipes.
+async fn run_recipe(command: RecipeCommand, app: &App, env: &Env, ui: &Ui) -> Result<bool> {
+    match command {
+        RecipeCommand::Ls => {
+            let recipes = app.recipes().await?;
+            ui.close();
+
+            let rows = recipes.iter().map(|recipe| {
+                [
+                    recipe.name.clone(),
+                    recipe.summary().to_owned(),
+                    recipe.description.clone().unwrap_or_default(),
+                ]
+            });
+
+            ui.print(&table(rows.collect()));
+            ui.print(&info::recipe_problems(&recipes));
+        }
+        RecipeCommand::Show { name } => {
+            let text = info::describe_recipe(app.recipes().await?.get(&name)?)?;
+            ui.close();
+            ui.print(&text);
+        }
+        // Nothing has to be locked while it is being edited.
+        RecipeCommand::Edit { name, from, .. } => {
+            app.edit_recipe(env, &name, from.as_deref()).await?;
+        }
+        RecipeCommand::Rm { name, .. } => {
+            let _lock = app.lock().await?;
+            app.remove_recipe(&name).await?;
+        }
+        RecipeCommand::Enable { name, .. } => {
+            let _lock = app.lock().await?;
+            app.toggle_recipe(&name, true).await?;
+        }
+        RecipeCommand::Disable { name, .. } => {
+            let _lock = app.lock().await?;
+            app.toggle_recipe(&name, false).await?;
+        }
+    }
+
+    Ok(true)
 }
 
 /// The path of a URI that the user has given, which is not one already.

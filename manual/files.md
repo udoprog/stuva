@@ -93,24 +93,6 @@ to take it back, which does not move or remove anything:
 stuva files forget game logs
 ```
 
-## What recipes keep
-
-If there is a [recipe](recipes.md) for the kind of project that it is, it can
-already know what to keep. `stuva info` shows what that is, and `stuva inspect`
-does before you install something:
-
-```text
-> stuva info vodka
-vodka
-  platform  windows, as chosen
-  menu      no
-  keeps     *.ini, launcher-config.json, *-portable.txt, mods, … (by the recipe)
-  ...
-```
-
-What you decide goes first, so you can ignore something in there. This is taken
-from the recipe whenever a version is installed.
-
 ## Seeing what there is
 
 `stuva files list` shows every file that is no longer what was in the archive,

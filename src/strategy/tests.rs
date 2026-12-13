@@ -9,6 +9,7 @@ use crate::archive::Archive;
 use crate::format::tests::{elf_program, pe_program};
 use crate::fs::MemoryFs;
 use crate::platform::{Arch, Host, Libc, Os, Platform};
+use crate::recipe::Heuristics;
 use crate::tree::Tree;
 
 pub(crate) const HOST: Host = Host {
@@ -143,6 +144,7 @@ fn check_tree(
         host,
         name,
         package,
+        heuristics: &Heuristics::built_in(),
     };
 
     match decide(&cx) {
@@ -346,6 +348,7 @@ fn graphical_programs() {
         host: &HOST.with(Platform::WINDOWS),
         name: "vodka",
         package: None,
+        heuristics: &Heuristics::built_in(),
     };
 
     let Outcome::Planned(_, mut plan) = decide(&cx) else {
@@ -402,6 +405,7 @@ fn rejects() {
             host: &HOST,
             name: "a",
             package: None,
+            heuristics: &Heuristics::built_in(),
         };
 
         assert!(matches!(decide(&cx), Outcome::Rejected(reasons) if reasons.len() == 3));
@@ -446,6 +450,7 @@ fn rejection(tree: &Tree, host: &Host, package: Platform) -> String {
         host,
         name: "a",
         package: Some(package),
+        heuristics: &Heuristics::built_in(),
     };
 
     match decide(&cx) {

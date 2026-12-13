@@ -6,43 +6,11 @@ use relative_path::{RelativePath, RelativePathBuf};
 
 use super::{Area, Context, LinkKind, Plan};
 use crate::format::Format;
-
-/// Directories inside of `share` which work the same in the home directory of
-/// the user, and what they are called there.
-const SHARED: &[(&str, &str)] = &[
-    ("share/man", "man"),
-    ("man", "man"),
-    ("share/icons", "icons"),
-    (
-        "share/bash-completion/completions",
-        "bash-completion/completions",
-    ),
-    (
-        "share/fish/vendor_completions.d",
-        "fish/vendor_completions.d",
-    ),
-    ("share/zsh/site-functions", "zsh/site-functions"),
-    ("share/zsh/vendor-completions", "zsh/site-functions"),
-];
-
-/// Directories with things that belong to someone else.
-const VENDORED: &[&str] = &[
-    "node_modules",
-    "src",
-    "test",
-    "tests",
-    "third_party",
-    "vendor",
-];
-
-/// Whether something belongs to someone else than the project.
-pub fn is_vendored(path: &RelativePath) -> bool {
-    path.iter().any(|part| VENDORED.contains(&part))
-}
+use crate::recipe::Heuristics;
 
 /// Expose what is in the standard places of a prefix.
 pub fn shared(cx: &Context<'_>, plan: &mut Plan, base: &RelativePath) {
-    for &(from, to) in SHARED {
+    for (from, to) in cx.heuristics.shared() {
         let from = base.join(from);
 
         for (path, _) in cx.tree.descendants(&from) {
@@ -68,12 +36,7 @@ pub fn shared(cx: &Context<'_>, plan: &mut Plan, base: &RelativePath) {
                 continue;
             }
 
-            plan.link(
-                Area::Data,
-                RelativePath::new(to).join(rest),
-                path,
-                LinkKind::Symlink,
-            );
+            plan.link(Area::Data, to.join(rest), path, LinkKind::Symlink);
         }
     }
 
@@ -104,7 +67,7 @@ pub fn scattered(cx: &Context<'_>, plan: &mut Plan) {
         .collect::<BTreeSet<_>>();
 
     for (path, _) in cx.tree.iter() {
-        if is_vendored(path) || path.starts_with("share") {
+        if cx.heuristics.is_vendored(path) || path.starts_with("share") {
             continue;
         }
 
@@ -112,7 +75,7 @@ pub fn scattered(cx: &Context<'_>, plan: &mut Plan) {
             continue;
         };
 
-        match recognize(path, format) {
+        match recognize(path, format, cx.heuristics) {
             Some(Extra::Man(dest)) => plan.link(Area::Data, dest, path, LinkKind::Symlink),
             Some(Extra::Completion(command, dest)) if commands.contains(&command) => {
                 plan.link(Area::Data, dest, path, LinkKind::Symlink);
@@ -130,14 +93,14 @@ pub enum Extra {
 }
 
 /// Tell what a file is by what it is called and contains, wherever it is.
-pub fn recognize(path: &RelativePath, format: &Format) -> Option<Extra> {
+pub fn recognize(path: &RelativePath, format: &Format, heuristics: &Heuristics) -> Option<Extra> {
     if let Some(section) = man_section(path, format, false) {
         let name = path.file_name()?;
         let dest = RelativePathBuf::from(format!("man/man{section}/{name}"));
         return Some(Extra::Man(dest));
     }
 
-    let (command, dest) = completion(path)?;
+    let (command, dest) = heuristics.completion(path)?;
     Some(Extra::Completion(command, dest))
 }
 
@@ -201,73 +164,4 @@ pub fn theme(path: &RelativePath) -> Option<RelativePathBuf> {
     }
 
     Some(out)
-}
-
-/// The command that a file has completions for, and where they belong. It has to
-/// be somewhere that tells that this is what it is.
-fn completion(path: &RelativePath) -> Option<(String, RelativePathBuf)> {
-    let is_for_them = |dir| {
-        matches!(
-            dir,
-            "autocomplete"
-                | "auto-complete"
-                | "complete"
-                | "completion"
-                | "completions"
-                | "shell-completions"
-                | "shell_completions"
-        )
-    };
-
-    path.parent()?
-        .iter()
-        .any(is_for_them)
-        .then(|| completes(path))?
-}
-
-/// The same for something that is known to be completions.
-pub fn completes(path: &RelativePath) -> Option<(String, RelativePathBuf)> {
-    let name = path.file_name()?;
-
-    let bash = |command: &str| {
-        (
-            command.to_owned(),
-            RelativePathBuf::from(format!("bash-completion/completions/{command}")),
-        )
-    };
-
-    let zsh = |command: &str| {
-        (
-            command.to_owned(),
-            RelativePathBuf::from(format!("zsh/site-functions/_{command}")),
-        )
-    };
-
-    if let Some(command) = name
-        .strip_suffix(".bash")
-        .or_else(|| name.strip_suffix(".bash-completion"))
-    {
-        return Some(bash(command));
-    }
-
-    if let Some(command) = name.strip_suffix(".fish") {
-        return Some((
-            command.to_owned(),
-            RelativePathBuf::from(format!("fish/vendor_completions.d/{name}")),
-        ));
-    }
-
-    if let Some(command) = name.strip_suffix(".zsh") {
-        return Some(zsh(command.trim_start_matches('_')));
-    }
-
-    if let Some(command) = name.strip_prefix('_') {
-        // Not `_rg.ps1`, which is for PowerShell.
-        return (!command.contains('.')).then(|| zsh(command));
-    }
-
-    match path.parent()?.file_name()? {
-        "bash" => Some(bash(name)),
-        _ => None,
-    }
 }

@@ -71,6 +71,7 @@ impl App {
         } = self.inspect_resolved(resolved, options, &task).await?;
 
         let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
+        let heuristics = self.heuristics().await?.clone();
 
         let text = run_blocking(move || {
             let name = inspection.identity.name.as_ref();
@@ -84,6 +85,7 @@ impl App {
                     host: &inspection.target,
                     name,
                     package: None,
+                    heuristics: &heuristics,
                 },
                 exposure: &inspection.exposure,
             };
@@ -194,6 +196,7 @@ impl App {
         let exposure = self.exposure(install, entrypoints).await?;
 
         let (fs, install) = (self.fs.clone(), install.clone());
+        let heuristics = self.heuristics().await?.clone();
 
         run_blocking(move || {
             let tree = Tree::installed(&*fs, &dir, &files);
@@ -206,6 +209,7 @@ impl App {
                     host: &host,
                     name: &install.name,
                     package: None,
+                    heuristics: &heuristics,
                 },
                 exposure: &exposure,
             };

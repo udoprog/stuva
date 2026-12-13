@@ -1,154 +1,231 @@
 # Recipes
 
-Most projects can be installed by looking at [how their archive is
-laid out](strategies.md). Some have a layout that does not tell what to do with
-it, such as a program for Windows that comes with its own scripts to run it on
-Linux. A recipe fills in what is missing.
+A lot of what stuva [does with an archive](strategies.md) depends on what the
+files in it are called. `chrome-sandbox` is not something that you want to run,
+and `completions/rg.fish` is for `rg` in fish. What stuva knows about names like
+that is in its recipes.
 
-A recipe is for a *kind* of project and never names a specific one. It says what
-the files of such a project are called, and stuva uses it for whatever has files
-like that. You can also write your own.
+A recipe is never about a specific project. It applies to everything that you
+install, so you can tell stuva about something once instead of [for each
+package](strategies.md#what-each-file-is-for). You can add your own, and change
+or disable those that are built in.
 
-## Those which are built in
-
-* `windows-launcher` is for a program for Windows that has a launcher and comes
-  with shaders to replace others: `*-launcher.exe` and `shader-replace/*.dxil`.
-  Such programs save next to themselves, so it keeps their settings, mods, saves
-  and what the launcher downloads [from one version to the
-  next](files.md#what-recipes-keep).
-* `wine-scripts` is for a program for Windows that comes with its own scripts to
-  run it on Linux: `linux/setup.sh`, which is run once, and `linux/run.sh`. They
-  are exposed as `<name>-setup` and `<name>`. If a release has both a
-  `-linux-FULL.zip` and a `-linux-UPDATE.zip`, the full one is installed. The
-  scripts choose what to run the program with, while stuva gives them [a Wine
-  prefix](windows.md#projects-with-their-own-scripts).
-
-## Writing one
-
-Recipes are TOML files in `~/.config/stuva/recipes`, named after the recipe. One
-with the same name as one that is built in replaces it. This is
-`wine-scripts.toml`:
-
-```toml
-description = "Program for Windows with its own scripts for Linux"
-notes = "Run {name}-setup once before the first start."
-platform = "linux"
-wine_prefix = true
-
-[release]
-detect = ["*-linux-FULL.zip", "*-linux-UPDATE.zip"]
-asset = "*-linux-FULL.zip"
-
-[archive]
-detect = ["linux/run.sh", "linux/setup.sh", "bin/*.exe"]
-
-[programs]
-"{name}" = "linux/run.sh"
-"{name}-setup" = "linux/setup.sh"
-```
-
-* `description` tells you what it is for when you have to choose.
-* `notes` is shown once something has been installed, with one note on each line.
-  Updates only show it if it has changed. It can be left out.
-* `platform` is what the programs that it exposes run on, written like for
-  `--platform`. The recipe does not match when installing for anything else. It
-  can be left out if they run anywhere.
-* `wine_prefix` is for scripts that run something through Wine or Proton. With
-  `true` they get a `WINEPREFIX` that belongs to the package.
-* `keep` is what the programs save next to themselves, as a list of files and
-  directories such as `["*.ini", "mods"]`. They are kept when switching to
-  another version, [like what you have chosen to keep](files.md). Paths are
-  relative in the same way as for `[archive]`, and don't depend on case. It goes
-  above `[release]` and `[archive]`, and can be left out.
-* `[release]` is about the files of a release on GitHub. The recipe matches if
-  there is a file for every pattern in `detect`, and `asset` is the one to
-  download.
-* `[archive]` is about the files inside of the archive. There has to be one for
-  every pattern in `detect`. If everything is in a single directory, paths are
-  relative to that.
-* `[programs]` is what to expose, with the path that each program has in the
-  archive. If it is left out, that is worked out like it is without a recipe.
-
-There has to be a `[release]`, an `[archive]` or both. With both, both have to
-match. A file or a URL that you install is not from a release, so then only
-`[archive]` counts, and a recipe without one does not match.
-
-In patterns, `*` is anything other than a `/`, `?` is any one character, `[abc]`
-is one of those, and `**` is any number of directories. `{name}` is the name of
-the package, and works in `notes` and `[programs]`.
-
-Make the patterns specific enough to not match other projects. `stuva inspect`
-tells which recipes match, which one is used, and what is missing from those that
-only match in part:
+## Seeing what there is
 
 ```text
-> stuva inspect ./game-1.2.zip
-game-1.2.zip
-  name      game (from the name of the archive)
-  version   1.2 (from the name of the archive)
-  platform  not mentioned
-  recipe    wine-scripts (Program for Windows with its own scripts for Linux)
-  strategy  recipe
-
-exposes:
-  /home/you/.local/bin/game runs linux/run.sh
-  /home/you/.local/bin/game-setup runs linux/setup.sh
-
-notes:
-  Run game-setup once before the first start.
-
-recipes:
-  wine-scripts matches, and is used
-  ...
+> stuva recipe ls
+completions  built-in  Completions for shells, in a directory that is for them
+installers   built-in  Programs that install, update or remove a project, or report crashes
+internal     built-in  Programs that others start, which are of no use on their own
+shared       built-in  Directories next to bin that work the same in your home directory
+source-code  built-in  Files that tell that an archive has source code rather than programs
+vendored     built-in  Directories with things that belong to other projects
 ```
 
-A recipe never runs anything. If there is a script that has to be run once,
-expose it and mention it in `notes`.
+Next to the name is the state that it is in:
 
-## When several match
+| State | What it means |
+|-|-|
+| `built-in` | It is the way that it came with stuva |
+| `edited` | It is built in, and you have [changed it](#changing-those-that-are-built-in) |
+| `own` | You have written it |
+| `disabled` | It is [not used](#disabling-them) |
+| `conflict` | What you have changed [can't be combined](#conflicts) with what is built in, which is used instead |
+| `broken` | There is an error in it, so it is [not used](#errors) |
 
-stuva asks which kind of project it is:
+`stuva recipe show internal` shows what is in one of them.
 
-```text
-> stuva install ./game-1.2.zip
-game-1.2.zip could be more than one kind of project:
-  1) run-script: Program that is started with a script
-  2) wine-scripts: Program for Windows with its own scripts for Linux
-  3) none of these
-Which one is it? [1-3] 2
-· game: using the recipe wine-scripts (Program for Windows with its own scripts for Linux)
-· game: Run game-setup once before the first start.
-✓ Installed game 1.2 (game, game-setup)
-  recipe: default -> wine-scripts
-  created script /home/you/.local/bin/game
-  created script /home/you/.local/bin/game-setup
-```
+## Adding and changing them
 
-With no one to ask, nothing is installed and the recipes are listed instead. Use
-`--recipe` to answer up front, or to change your mind later:
+`stuva recipe edit` opens a recipe in your editor, which is what `VISUAL` or
+`EDITOR` is set to. If there is none by that name, it is added once you save it:
 
 ```sh
-stuva install ./game-1.2.zip --recipe wine-scripts
-
-# Do not use any
-stuva install ./game-1.2.zip --recipe none
+stuva recipe edit my-helpers
 ```
 
-What you choose is remembered for the package until you remove it, and is used
-when it is updated or installed again. `stuva info` shows it. If there is only
-one recipe that matches it is used without being remembered, so changing or
-removing the recipe has an effect the next time.
+Nothing is added if you leave it as it was. Use `--from` with a file to have what
+is in that instead, such as in a script:
 
-## What goes first
+```sh
+stuva recipe edit my-helpers --from helpers.toml
+```
 
-What you ask for goes before what a recipe says, so `--asset` still decides what
-to download, `--platform windows` passes over recipes that are for Linux, and you are still asked about [programs for Windows](windows.md)
-unless the recipe exposes something that runs without Wine. What you keep or
-ignore with `stuva files` goes before what a recipe keeps.
+What you change matters the next time that something is installed or updated. To
+have it apply to a version that you already have, install it again with
+`--force`. `stuva inspect` shows what would be exposed without installing
+anything.
 
-If the latest release only has some of the files that a recipe looks for, and an
-earlier one has all of them, the earlier one is installed. Updates skip such a
-release in the same way.
+`stuva recipe rm` removes one of your own.
 
-If a recipe that you have chosen no longer matches, or one of the programs in a
-recipe is missing, nothing is changed and you are told what is missing.
+## What is in one
+
+This is `internal`:
+
+```toml
+description = "Programs that others start, which are of no use on their own"
+
+[[files]]
+is = "internal"
+match = [
+    "chrome-sandbox",
+    "chrome_crashpad_handler",
+    "crashpad_handler",
+    "crashpad-handler",
+]
+```
+
+* `description` is what it is for, on a single line. Every recipe has to have
+  one.
+* `[[files]]` tells what some files are. There has to be at least one, and there
+  can be as many as you want.
+* `match` is a list of what they are called.
+* `is` is what they are:
+
+| `is` | What `match` is compared with | What it does |
+|-|-|-|
+| `internal` | The names of programs | They are not exposed |
+| `installer` | The names of programs | They are not added to the menu of applications, and not exposed from packages for Windows unless they are named after the package |
+| `vendored` | Files and directories, along with everything in them | Manual pages, completions and icons in there are not used |
+| `source` | Files at the root of the archive | stuva tells you that it looks like source code if it can't install it |
+| `completions` | Files named after a command | They are exposed if that command is |
+| `shared` | Directories in an archive, next to `bin` | Everything in there is exposed in `~/.local/share` |
+
+In patterns, `*` is anything other than a `/`, `?` is any one character and
+`[abc]` is one of those. For programs neither case nor `.exe` at the end matters,
+and for everything else case does. Something for `vendored` that has a `/` in it
+is a path from the root of the archive, and otherwise it can be anywhere.
+
+### Completions
+
+```toml
+[[files]]
+is = "completions"
+shell = "fish"
+inside = ["completions", "complete"]
+match = ["{command}.fish"]
+```
+
+* `shell` is `bash`, `fish` or `zsh`.
+* `inside` is the names of directories, and the files have to be somewhere in one
+  of them. It can be left out if they can be anywhere.
+* `match` has `{command}` where the name of the command is, which is the only
+  thing in the name that can differ. The directory that they are in can be
+  included, like `bash/{command}`. If nothing comes after `{command}`, it does not
+  match names with a `.` in them.
+
+### Shared directories
+
+```toml
+[[files]]
+is = "shared"
+match = ["share/nushell/vendor/autoload"]
+to = "nushell/vendor/autoload"
+```
+
+* `to` is where it is in `~/.local/share`. It can't be in `applications` or
+  `stuva`, which stuva takes care of itself.
+
+## Changing those that are built in
+
+They are edited the same way:
+
+```sh
+stuva recipe edit internal
+```
+
+Only what you change is stored. When a later version of stuva changes something
+else in the same recipe, you get that along with your own changes.
+
+`stuva recipe rm` removes your changes, which brings back the one that is built
+in. If you have a recipe of your own and a later version of stuva comes with one
+by the same name, yours is used.
+
+### Conflicts
+
+If both you and a later version of stuva have changed the same thing, the recipe
+is in conflict. The one that is built in is then used the way that it is, and
+`stuva recipe ls` tells you about it:
+
+```text
+> stuva recipe ls
+...
+internal     conflict  Programs that others start, which are of no use on their own
+...
+
+internal:
+  what you have changed is in conflict with what has changed in the one that is built in, which is used instead
+```
+
+Your changes are still there. Edit the recipe to deal with it, where both sides
+are marked:
+
+```text
+<<<<<<< yours
+    "my-sandbox",
+||||||| before
+    "chrome-sandbox",
+=======
+    "chromium-sandbox",
+>>>>>>> built-in
+```
+
+Keep what you want and remove the markers. It stays in conflict for as long as
+there are any left.
+
+## Disabling them
+
+If a recipe causes problems, you don't have to use it:
+
+```text
+> stuva recipe disable vendored
+✓ Disabled vendored
+```
+
+This works for those that are built in as well as for your own, and lasts until
+you use `stuva recipe enable`. You can still edit it while it is disabled.
+
+## Errors
+
+A recipe with an error in it is not used, and has no effect on the others. You
+are told when you save it, and `stuva recipe ls` and `stuva recipe show` show
+what is wrong:
+
+```text
+> stuva recipe ls
+...
+my-helpers   broken
+
+my-helpers:
+  TOML parse error at line 4, column 6
+    |
+  4 | is = "helper"
+    |      ^^^^^^^^
+  unknown variant `helper`, expected one of `internal`, `installer`, `vendored`, `source`, `completions`, `shared`
+```
+
+Edit it again to correct it. If it is one that is built in, `stuva recipe rm`
+brings that back.
+
+## Where they are
+
+What you have added and changed is in `~/.config/stuva/recipes`, so it can be
+kept along with the rest of your configuration:
+
+* `<name>.toml` is a recipe of your own.
+* `<name>.patch` is what you have changed in one that is built in.
+* `<name>.disabled` is there if it is disabled.
+
+## Earlier versions
+
+Recipes used to be for kinds of projects, and were picked with `--recipe`. What
+those did for what you have installed is now [what you have chosen to
+keep](files.md) and [what you have named](entrypoints.md), which you can change
+like anything else. Recipes that you wrote for an earlier version are listed as
+`broken`. Use these instead of what was in them:
+
+* [`--asset` and `--release`](packages.md) for which file to get, and from which
+  release.
+* [`stuva entry add`](entrypoints.md) for what to run, with `--kind wine-script`
+  for [scripts that use Wine](windows.md#projects-with-their-own-scripts).
+* [`stuva files keep`](files.md) for what to keep from one version to the next.

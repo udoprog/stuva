@@ -1,0 +1,10 @@
+description = "Programs that others start, which are of no use on their own"
+
+[[files]]
+is = "internal"
+match = [
+    "chrome-sandbox",
+    "chrome_crashpad_handler",
+    "crashpad_handler",
+    "crashpad-handler",
+]

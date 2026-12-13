@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::slice;
+use std::sync::Arc;
 
 use crate::classify::chosen::{Classification, Classified, Unused};
 use crate::classify::{Class, Classes, Kind};
@@ -14,6 +15,7 @@ use crate::hint::Hints;
 use crate::identify::{Found, Identity};
 use crate::kept;
 use crate::platform::Host;
+use crate::recipe::Heuristics;
 use crate::strategy::{self, Context, LinkKind, Outcome};
 use crate::tree::{Node, NodeKind, Tree};
 use crate::ui::{bytes, sanitize};
@@ -32,6 +34,7 @@ const MAX_PROGRAMS: usize = 4;
 
 /// Everything there is to know about an archive before installing it.
 pub struct Inspection {
+    pub heuristics: Arc<Heuristics>,
     pub file: String,
     /// The platform to install it for.
     pub target: Host,
@@ -118,6 +121,7 @@ impl Inspection {
                     host: &self.target,
                     name: name.unwrap_or_default(),
                     package: self.identity.package(),
+                    heuristics: &self.heuristics,
                 });
 
                 if !remarks.is_empty() {

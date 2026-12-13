@@ -8,7 +8,7 @@
 //! |-|-|-|
 //! | `XDG_DATA_HOME` | `~/.local/share` | Packages, Wine prefixes, icons, the database and what is exposed other than programs |
 //! | `XDG_CACHE_HOME` | `~/.cache` | Archives |
-//! | `XDG_CONFIG_HOME` | `~/.config` | The configuration |
+//! | `XDG_CONFIG_HOME` | `~/.config` | The configuration and recipes |
 //!
 //! There is no variable for programs in it. stuva uses `XDG_BIN_HOME`, then
 //! `bin_dir` in the configuration, then `$XDG_DATA_HOME/../bin` and at last
@@ -48,6 +48,9 @@ pub struct Dirs {
     pub own: PathBuf,
     /// `~/.local/share/stuva/packages`, where archives are unpacked.
     pub packages: PathBuf,
+    /// `~/.config/stuva/recipes`, where what the user has changed about recipes
+    /// is.
+    pub recipes: PathBuf,
     /// `~/.local/share/stuva/prefixes`, where programs for Windows keep their
     /// files.
     pub prefixes: PathBuf,
@@ -188,6 +191,7 @@ impl Dirs {
         Ok(Self {
             bin,
             packages: own.join("packages"),
+            recipes: config_dir.join("stuva/recipes"),
             prefixes: own.join("prefixes"),
             assets: own.join("assets"),
             database: own.join("stuva.db"),

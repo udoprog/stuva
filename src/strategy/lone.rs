@@ -1,4 +1,6 @@
-use super::{Context, Plan, Rejection, Runnable, Strategy, extras, is_helper};
+use relative_path::RelativePath;
+
+use super::{Context, Plan, Rejection, Runnable, Strategy, extras};
 
 /// Archives with a single native program somewhere inside of them.
 pub struct Lone;
@@ -9,6 +11,11 @@ impl Strategy for Lone {
     }
 
     fn plan(&self, cx: &Context<'_>) -> Result<Plan, Rejection> {
+        let is_internal = |path: &RelativePath| {
+            path.file_name()
+                .is_some_and(|name| cx.heuristics.is_internal(name))
+        };
+
         let programs = cx
             .tree
             .iter()
@@ -16,7 +23,7 @@ impl Strategy for Lone {
             .filter(|(_, node)| matches!(node.kind, crate::tree::NodeKind::File(..)))
             .map(|(path, _)| path)
             .filter(|path| cx.runnable(path) == Runnable::Native)
-            .filter(|path| !path.file_name().is_some_and(is_helper))
+            .filter(|path| !is_internal(path))
             .collect::<Vec<_>>();
 
         let path = match programs.as_slice() {

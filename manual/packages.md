@@ -236,10 +236,9 @@ ripgrep
     in use    stuva use ripgrep@14.1.0
 ```
 
-The platform, whether it is in the menu of applications and any
-[recipe](recipes.md) that you have chosen are about the package as a whole, and
-so is [what to keep or ignore](files.md), while the rest is told for each
-install. `current` is [where programs are run
+The platform and whether it is in the menu of applications are about the package
+as a whole, and so is [what to keep or ignore](files.md), while the rest is told
+for each install. `current` is [where programs are run
 from](strategies.md#the-version-in-use). What you have [named
 yourself](entrypoints.md) is marked as explicit, and what you have changed as
 modified. `<name>@<version>` limits it to one of them. Something which was not installed from GitHub is shown with the URL that
@@ -405,8 +404,7 @@ standard output, and everything else to standard error. The exit status is zero
 only if everything went well.
 
 Questions are only asked in a terminal. What to do about them otherwise is in
-[Programs for Windows](windows.md#deciding-up-front) and
-[Recipes](recipes.md#when-several-match).
+[Programs for Windows](windows.md#deciding-up-front).
 
 Use `-v` to see more of what is going on. It can be repeated up to three times,
 and includes what is logged by the libraries which stuva uses.

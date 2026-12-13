@@ -6,6 +6,7 @@ mod current;
 mod icon;
 mod inspect;
 mod moved;
+mod recipes;
 mod staging;
 mod wine;
 
@@ -20,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use anyhow::{Context as _, Result, anyhow, bail};
 use relative_path::{RelativePath, RelativePathBuf};
 use reqwest::Url;
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Mutex, OnceCell, Semaphore};
 use tokio::task::JoinSet;
 use tracing::instrument::WithSubscriber;
 
@@ -50,6 +51,7 @@ use crate::kept::{
     Rules,
 };
 use crate::platform::{Host, Platform};
+use crate::recipe::Heuristics;
 use crate::report::{self, Inspection};
 use crate::source::{self, Source};
 use crate::strategy::{self, Area, Link, LinkKind, Outcome, Plan};
@@ -352,6 +354,7 @@ pub struct App {
     dry: Option<StagedFs>,
     cache: Cache,
     github: Github,
+    heuristics: Arc<OnceCell<Arc<Heuristics>>>,
     /// Held while changing what is installed.
     commit: Arc<Mutex<()>>,
     /// The URLs of archives which have been used. These are kept for now even
@@ -431,11 +434,18 @@ impl App {
             dirs,
             ui,
             db,
+            heuristics: Arc::default(),
             commit: Arc::default(),
             used: Arc::default(),
             staged: Arc::default(),
             locked: Arc::new(Mutex::new(locked)),
         })
+    }
+
+    /// What recipes tell about files, which are read once something needs them.
+    pub async fn heuristics(&self) -> Result<&Arc<Heuristics>> {
+        let load = || async { Ok(Arc::new(self.recipes().await?.heuristics())) };
+        self.heuristics.get_or_try_init(load).await
     }
 
     /// Make sure that no other stuva is changing anything, for as long as the
@@ -1077,6 +1087,7 @@ impl App {
                 policy: place.policy,
                 planned,
                 resolved: &entrypoints.classified.resolve(tree.files()),
+                heuristics: self.heuristics().await?,
             },
             &|path| coming.look(path, |path| Ok(File::in_tree(tree, path))),
         )?;
@@ -2038,6 +2049,8 @@ impl App {
 
         resolved.platform = resolved.platform.or(before.platform);
 
+        let heuristics = self.heuristics().await?;
+
         let context = |target| strategy::Context {
             tree: &tree,
             host: target,
@@ -2047,6 +2060,7 @@ impl App {
                 .map(|name| name.value.as_str())
                 .unwrap_or_default(),
             package: identity.package(),
+            heuristics,
         };
 
         let mut stow = options.stow.unwrap_or(before.stow);
@@ -2176,11 +2190,13 @@ impl App {
                 policy: &policy,
                 planned,
                 resolved: &classified,
+                heuristics,
             },
             &|path| coming.look(path, |path| Ok(File::in_tree(&tree, path))),
         )?;
 
         let inspection = Inspection {
+            heuristics: heuristics.clone(),
             file: cached.row.name.clone(),
             target: *target,
             tree,
@@ -3226,12 +3242,14 @@ impl App {
             .collect();
 
         let coming = self.coming_to_installed(install, paths).await?;
+        let heuristics = self.heuristics().await?.clone();
         let name = install.name.clone();
 
         run_blocking(move || {
             let target = entry::Target {
                 name: &name,
                 resolved: &resolved,
+                heuristics: &heuristics,
                 host: &host,
                 policy: &policy,
                 planned: &planned,

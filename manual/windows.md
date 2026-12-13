@@ -9,7 +9,6 @@ you have. Since that might not be what you had in mind, it asks first:
 v0.6.1 of skuza-oss/vodka is for Windows, and not x86_64-linux. Install it to be run through Wine? [y/N] y
 ✓ Downloaded vodka-win64.zip (16.5 MiB in 492ms)
 Add vodka-launcher to the menu of applications? [y/N] y
-· vodka: using the recipe windows-launcher (Program for Windows with a launcher and replacement shaders)
 ✓ Installed vodka 0.6.1 (vodka, vodka-launcher)
   platform: default -> windows
   desktop: no -> yes
@@ -20,9 +19,9 @@ Add vodka-launcher to the menu of applications? [y/N] y
 ```
 
 From there on they are like any other programs: `vodka` runs `vodka.exe`, and
-`stuva update`, `verify` and `remove` do what they always do. The
-[recipe](recipes.md) is there since this kind of program saves next to itself, and
-tells stuva what to [keep from one version to the next](files.md).
+`stuva update`, `verify` and `remove` do what they always do. If it saves next to
+itself, you can tell stuva what to [keep from one version to the
+next](files.md).
 
 It has to be an archive with the programs in it, or an [`.msi`, `.msix` or
 `.msixbundle`](packages.md#packages-for-other-systems). Other installers, such as
@@ -232,7 +231,7 @@ uses:
 vodka
   platform  windows, as chosen
   menu      yes
-  keeps     *.ini, launcher-config.json, *-portable.txt, mods, … (by the recipe)
+  keeps     *.ini, mods
   run with
     vodka, vodka-launcher
       wine      wine, as found (/usr/bin/wine)
@@ -277,20 +276,28 @@ WINEPREFIX=~/.local/share/stuva/prefixes/vodka/wine winecfg
 
 ### Projects with their own scripts
 
-Some programs for Windows come with scripts that run them on Linux, which stuva
-exposes instead of the program itself if there is a [recipe](recipes.md) for it.
-Those scripts choose which Wine or Proton to use, so `STUVA_WINE` does not affect
-them and `--wine` is refused. They get a prefix of their own through
-`WINEPREFIX`, which `stuva info` shows as `scripts`. `--prefix` and
-`STUVA_PREFIX` work for them as well.
+Some programs for Windows come with scripts that run them on Linux. If there are
+scripts like that stuva does not offer to run the program through Wine directly,
+since it might depend on what they set up. You can still ask for it with
+`--platform windows`.
+
+To use the scripts, [stow](entrypoints.md#just-stowing-it) the package and name
+them. `--kind wine-script` tells stuva that they run something through Wine:
+
+```sh
+stuva install owner/game --stow
+stuva entry add game linux/run.sh --as game --kind wine-script
+stuva entry add game linux/setup.sh --as game-setup --kind wine-script
+```
+
+They choose which Wine or Proton to use, so `STUVA_WINE` does not affect them and
+`--wine` is refused. They get a prefix of their own through `WINEPREFIX`, which
+`stuva info` shows as `scripts`. `--prefix` and `STUVA_PREFIX` work for them as
+well.
 
 Such scripts can also keep files elsewhere, such as saves in a directory of
 their own in `~/.local/share`. stuva does not know about those, and never removes
 them.
-
-If there are scripts like that but no recipe for them, stuva does not offer to
-run the program through Wine directly, since it might depend on what they set
-up. You can still ask for it with `--platform windows`.
 
 ### Removing them
 

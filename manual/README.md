@@ -36,7 +36,7 @@ This is all it takes:
 
 6. [How archives are installed](strategies.md): where things end up and why,
    and what happens when stuva does not know how to install something.
-7. [Recipes](recipes.md): telling stuva about a kind of project that it can't
-   work out on its own.
+7. [Recipes](recipes.md): how stuva tells what files are by what they are called,
+   and how to change that.
 8. [Configuration](configuration.md): you don't need any, but here is what you
    can change.

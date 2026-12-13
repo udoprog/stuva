@@ -4,12 +4,13 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 
 use relative_path::{RelativePath, RelativePathBuf};
 
 use super::{ICO, MAX_WIDTH, PNG};
 use crate::fs::Filesystem;
-use crate::strategy::is_vendored;
+use crate::recipe::Heuristics;
 
 /// Enough to tell how large the images in an icon are.
 pub const HEAD: u64 = 6 + 16 * 16;
@@ -34,6 +35,8 @@ pub struct Pictures {
     pub icons: BTreeMap<RelativePathBuf, u32>,
     /// What is not to be used as anything.
     pub none: BTreeSet<RelativePathBuf>,
+    /// What tells which of them do not belong to the package.
+    pub heuristics: Arc<Heuristics>,
 }
 
 /// What has to be known about a program to find its icon.
@@ -148,7 +151,10 @@ fn ranks(path: &RelativePath, wanted: &Wanted<'_>) -> Option<Ranks> {
         return None;
     }
 
-    if !is_image(path) || is_vendored(path) || path.iter().any(is_screenshots) {
+    if !is_image(path)
+        || wanted.pictures.heuristics.is_vendored(path)
+        || path.iter().any(is_screenshots)
+    {
         return None;
     }
 
@@ -336,6 +342,7 @@ fn measure(path: &RelativePath, head: &[u8]) -> Option<(Type, u32, u32)> {
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::sync::Arc;
 
     use ico::IconImage;
     use relative_path::{RelativePath, RelativePathBuf};
@@ -343,6 +350,7 @@ mod tests {
     use super::{BUNDLED, Pictures, Type, Wanted, candidates, heads};
     use crate::fs::MemoryFs;
     use crate::icon::png;
+    use crate::recipe::Heuristics;
 
     const SVG: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
 
@@ -367,7 +375,10 @@ mod tests {
             command: "my-app",
             program: RelativePath::new("bin/my-app"),
             package: "suite",
-            pictures,
+            pictures: &Pictures {
+                heuristics: Arc::new(Heuristics::built_in()),
+                ..pictures.clone()
+            },
         };
 
         let find =

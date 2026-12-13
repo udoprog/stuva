@@ -2,9 +2,7 @@ use std::collections::BTreeMap;
 
 use relative_path::{RelativePath, RelativePathBuf};
 
-use super::{
-    Context, Plan, Rejection, Runnable, Strategy, extras, is_chore, is_helper, without_exe,
-};
+use super::{Context, Plan, Rejection, Runnable, Strategy, extras, without_exe};
 use crate::tree::NodeKind;
 
 /// How many directories are named when there are several to choose from.
@@ -55,7 +53,9 @@ fn directory(cx: &Context<'_>, plan: &mut Plan) -> Result<RelativePathBuf, Rejec
             continue;
         }
 
-        if is_helper(name) || (is_chore(name) && !is_named(cx, name)) {
+        let is_internal = cx.heuristics.is_internal(name);
+
+        if is_internal || (cx.heuristics.is_installer(name) && !is_named(cx, name)) {
             internal.push((dir, name));
         } else {
             dirs.entry(dir).or_default().push(path);
