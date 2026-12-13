@@ -10,7 +10,7 @@ use crate::blocking::run_blocking;
 use crate::db::{FileRow, Install};
 use crate::error::{Message, Result, fail};
 use crate::kept::asking;
-use crate::kept::listing::{self, Row};
+use crate::kept::listing;
 use crate::kept::{self, Decision, Difference, Matcher, Rules};
 use crate::system::Env;
 use crate::unpack::Change;
@@ -45,8 +45,81 @@ impl Found {
             .map(|d| d.path.as_str())
     }
 
-    /// Everything that there is to decide about, with what is undecided first.
-    fn rows(&self) -> Vec<Row> {
+    /// Everything that there is to decide about in an editor, with what is
+    /// undecided first.
+    fn edit_rows(&self) -> Vec<listing::Row> {
+        let mut out = Vec::new();
+
+        for group in kept::group_added(self.undecided(Change::Added), &self.files) {
+            let mut path = group.path().to_owned();
+            let is_dir = group.files().is_some();
+
+            if is_dir {
+                let matcher = Matcher::new(&path);
+                let files = self
+                    .undecided(Change::Added)
+                    .filter(|file| matcher.closeness(file).is_some())
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>();
+
+                path.push('/');
+                out.push(listing::Row {
+                    path,
+                    decision: None,
+                });
+
+                out.extend(files.into_iter().map(|path| listing::Row {
+                    path,
+                    decision: None,
+                }));
+            } else {
+                out.push(listing::Row {
+                    path,
+                    decision: None,
+                });
+            }
+        }
+
+        for change in [Change::Modified, Change::Missing] {
+            out.extend(self.undecided(change).map(|path| listing::Row {
+                path: path.to_owned(),
+                decision: None,
+            }));
+        }
+
+        for (decision, rules) in [
+            (Decision::Keep, &self.rules.keep),
+            (Decision::Ignore, &self.rules.ignore),
+        ] {
+            for rule in rules.iter().collect::<BTreeSet<_>>() {
+                if self.only_extra {
+                    let matcher = Matcher::new(rule);
+                    let any = self
+                        .differences
+                        .values()
+                        .map(|(difference, _)| difference)
+                        .filter(|d| d.decision == Some(decision))
+                        .any(|d| matcher.closeness(&d.path).is_some());
+
+                    // It is about something else, if it is about anything at all.
+                    if !any {
+                        continue;
+                    }
+                }
+
+                out.push(listing::Row {
+                    path: rule.clone(),
+                    decision: Some(decision),
+                });
+            }
+        }
+
+        out
+    }
+
+    /// What is undecided, grouped by extra directories to ask about one at a
+    /// time.
+    fn ask_rows(&self) -> Vec<asking::Row> {
         let mut out = Vec::new();
 
         for group in kept::group_added(self.undecided(Change::Added), &self.files) {
@@ -68,51 +141,19 @@ impl Found {
                 path.push('/');
             }
 
-            out.push(Row {
+            out.push(asking::Row {
                 path,
-                decision: None,
                 note,
                 files: if is_dir { owned(&files) } else { Vec::new() },
             });
         }
 
         for change in [Change::Modified, Change::Missing] {
-            out.extend(self.undecided(change).map(|path| Row {
+            out.extend(self.undecided(change).map(|path| asking::Row {
                 path: path.to_owned(),
-                decision: None,
                 note: self.note(&[path]),
                 files: Vec::new(),
             }));
-        }
-
-        for (decision, rules) in [
-            (Decision::Keep, &self.rules.keep),
-            (Decision::Ignore, &self.rules.ignore),
-        ] {
-            for rule in rules.iter().collect::<BTreeSet<_>>() {
-                let matcher = Matcher::new(rule);
-                let all = self.differences.values().map(|(difference, _)| difference);
-
-                let files = all
-                    .filter(|d| d.decision == Some(decision))
-                    .map(|d| d.path.as_str())
-                    .filter(|path| matcher.closeness(path).is_some())
-                    .collect::<Vec<_>>();
-
-                // It is about something else, if it is about anything at all.
-                if self.only_extra && files.is_empty() {
-                    continue;
-                }
-
-                let is_itself = matches!(files.as_slice(), [file] if file == rule);
-
-                out.push(Row {
-                    path: rule.clone(),
-                    decision: Some(decision),
-                    note: self.note(&files),
-                    files: if is_itself { Vec::new() } else { owned(&files) },
-                });
-            }
         }
 
         out
@@ -294,8 +335,7 @@ impl App {
         only_extra: bool,
     ) -> Result<(String, Vec<(String, Option<Decision>)>)> {
         let found = self.found_if(spec, only_extra).await?;
-        let mut rows = found.rows();
-        rows.retain(|row| row.decision.is_none());
+        let rows = found.ask_rows();
         let name = found.name;
 
         if rows.is_empty() {
@@ -346,7 +386,7 @@ impl App {
         // It gets the terminal to itself.
         self.ui.close();
 
-        let mut text = listing::write(&name, &found.rows(), only_extra);
+        let mut text = listing::write(&name, &found.edit_rows(), only_extra);
 
         let decided = loop {
             let (env, file, before) = (env.clone(), format!("{name}.conf"), text);

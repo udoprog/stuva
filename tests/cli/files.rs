@@ -987,7 +987,7 @@ async fn decides_in_an_editor() {
     env.save("1.0/logs/b.log", "b");
     env.save("1.0/data/save #1", "1");
 
-    let change = "perl -pi -e 's/^undecided (.*logs)/i $1/; s/^undecided (.*save)/k $1/; s/^keep/u/' \"$1\"; echo 'ignore cache/*.tmp' >> \"$1\"";
+    let change = "perl -pi -e 's{^(logs/\\s+)u\\b}{${1}i}; s{^(\"data/save #1\"\\s+)u\\b}{${1}k}; s{^(\\*\\.cfg\\s+)k\\b}{${1}u}' \"$1\"; echo 'cache/*.tmp ignore' >> \"$1\"";
     let seen = editing(&mut env, change);
 
     // Nothing is decided on if it is only tried out.
@@ -1000,19 +1000,17 @@ async fn decides_in_an_editor() {
         rows.collect::<Vec<_>>(),
         [
             "",
-            "undecided \"data/save #1\"  # undecided, extra",
-            "undecided logs/           # undecided, 2 extra",
-            "undecided app.ini         # undecided, modified",
+            "\"data/save #1\" u",
+            "logs/ u",
+            "logs/a.log u",
+            "logs/b.log u",
+            "app.ini u",
             "",
-            "keep      *.cfg           # kept, extra",
+            "*.cfg k",
             "",
         ],
         "{text}"
     );
-
-    for line in ["#           logs/a.log", "#           user.cfg"] {
-        assert!(text.lines().any(|other| other == line), "{text}");
-    }
 
     let output = env.answer(edit, "").await;
     let expected = "✓ Keeping data/save #1; ignoring cache/*.tmp, logs; forgot about *.cfg in app\n  *.cfg: kept -> undecided\n  cache/*.tmp: undecided -> ignored\n  data/save #1: undecided -> kept\n  logs: undecided -> ignored\n";
@@ -1029,9 +1027,28 @@ async fn decides_in_an_editor() {
         assert!(output.ok, "{output:#?}");
         let same = "nothing was changed in app";
         assert!(output.stderr.contains(same), "{output:#?}");
-        assert!(take(&seen).contains("\nignore    logs "), "{script}");
+        assert!(take(&seen).contains("\nlogs "), "{script}");
         assert_eq!(env.ok(&["files", "ls"]).await.stdout, expected);
     }
+
+    // Deciding on a directory applies to its files unless one has its own decision.
+    env.save("1.0/mods/a.dll", "a");
+    env.save("1.0/mods/b.dll", "b");
+    let override_file =
+        "perl -pi -e 's{^(mods/\\s+)u\\b}{${1}i}; s{^(mods/b\\.dll\\s+)u\\b}{${1}k}' \"$1\"";
+    let seen = editing(&mut env, override_file);
+    let output = env.answer(edit, "").await;
+    assert!(output.ok, "{output:#?}");
+    take(&seen);
+    let listed = env.ok(&["files", "ls"]).await.stdout;
+    assert!(
+        listed.contains("app  1.0  ignored    added     mods/a.dll\n"),
+        "{listed}"
+    );
+    assert!(
+        listed.contains("app  1.0  kept       added     mods/b.dll\n"),
+        "{listed}"
+    );
 
     let seen = editing(&mut env, "false");
     let output = env.answer(edit, "").await;
@@ -1048,7 +1065,7 @@ async fn mistakes_in_an_editor_can_be_corrected() {
     let edit = &["files", "edit", "app"];
 
     // The first time it makes a mistake, and then corrects it.
-    let script = "perl -pi -e 's/^undecided a/keep a/; s/^(ignroe|undecided) b/$1 eq \"ignroe\" ? \"ignore b\" : \"ignroe b\"/e' \"$1\"";
+    let script = "perl -pi -e 's/^(a\\s+)u\\b/${1}keep/; s/^(b\\s+)(ignroe|u)\\b/$2 eq \"ignroe\" ? \"${1}ignore\" : \"${1}ignroe\"/e' \"$1\"";
     let seen = editing(&mut env, script);
     let output = env.answer(edit, "y\n").await;
     assert!(output.ok, "{output:#?}");
@@ -1056,7 +1073,7 @@ async fn mistakes_in_an_editor_can_be_corrected() {
     assert!(output.stderr.contains(expected), "{output:#?}");
     let expected = "✓ Keeping a; ignoring b in app\n";
     assert!(output.stderr.contains(expected), "{output:#?}");
-    assert!(take(&seen).contains("\nkeep a "));
+    assert!(take(&seen).contains("\na keep\n"));
 
     let seen = editing(&mut env, "echo nope >> \"$1\"");
     let output = env.answer(edit, "n\n").await;
@@ -1157,7 +1174,10 @@ async fn edits_only_what_is_extra() {
     env.save("1.0/saves/a", "a");
     env.save("1.0/notes", "b");
 
-    let seen = editing(&mut env, "perl -pi -e 's/^[ku]\\w+/i/' \"$1\"");
+    let seen = editing(
+        &mut env,
+        "perl -pi -e 's/^([^#\\s]+\\s+)[ku]\\b/${1}i/' \"$1\"",
+    );
     let edit = &["files", "edit", "app", "--extra"];
     let output = env.answer(edit, "").await;
     assert!(output.ok, "{output:#?}");
@@ -1166,14 +1186,7 @@ async fn edits_only_what_is_extra() {
         .lines()
         .filter(|line| !line.starts_with('#') && !line.is_empty());
 
-    assert_eq!(
-        rows.collect::<Vec<_>>(),
-        [
-            "undecided notes  # undecided, extra",
-            "keep      saves  # kept, extra",
-        ],
-        "{text}"
-    );
+    assert_eq!(rows.collect::<Vec<_>>(), ["notes u", "saves k"], "{text}");
 
     // What is not in there is as it was.
     let output = env.ok(&["files", "ls"]).await.stdout;

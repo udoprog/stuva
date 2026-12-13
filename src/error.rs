@@ -221,8 +221,10 @@ pub(crate) enum Message {
     BadQuotes,
     #[message("there is something after the path")]
     AfterPath,
-    #[message("there has to be a path after {word}")]
-    NoPathAfter { word: String },
+    #[message("there is something after {word}")]
+    AfterDecision { word: String },
+    #[message("there has to be keep, ignore or undecided after {path}")]
+    NoDecisionAfter { path: String },
     #[message("{path} has to be a path inside of {name}, relative to it")]
     NotInside { path: String, name: String },
     #[message("working in the background")]

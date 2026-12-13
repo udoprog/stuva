@@ -4,8 +4,18 @@ use std::collections::VecDeque;
 use std::io;
 
 use super::Decision;
-use super::listing::Row;
 use crate::ui::{Role, Theme, format_question, sanitize};
+
+/// Something to ask the user about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    /// The path or pattern.
+    pub path: String,
+    /// What there is to tell about it.
+    pub note: String,
+    /// The files that it is about, unless that is clear from the path.
+    pub files: Vec<String>,
+}
 
 /// How many of the files that are in a directory to name.
 const FILES: usize = 10;
@@ -39,7 +49,6 @@ pub fn ask(
                     for file in row.files.into_iter().rev() {
                         left.push_front(Row {
                             path: file,
-                            decision: None,
                             note: String::from("extra"),
                             files: Vec::new(),
                         });
@@ -122,7 +131,6 @@ mod tests {
             .into_iter()
             .map(|(path, files)| Row {
                 path: path.to_owned(),
-                decision: None,
                 note: String::from("extra"),
                 files: files.iter().map(|&file| file.to_owned()).collect(),
             })

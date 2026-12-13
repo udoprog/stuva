@@ -75,25 +75,25 @@ list of them in your editor, which is what `VISUAL` or `EDITOR` is set to:
 
 ```text
 > stuva files edit game
-undecided game.ini     # undecided, extra
-undecided logs/        # undecided, extra
-#           logs/today.log
-undecided mods/        # undecided, 2 extra
-#           mods/hats.dat
-#           mods/map.dat
-undecided options.ini  # undecided, modified
+game.ini u
+logs/ u
+logs/today.log u
+mods/ u
+mods/hats.dat u
+mods/map.dat u
+options.ini u
 ```
 
-Change the first word of a line, then save and close:
+Change the action after a path, then save and close:
 
-| Word | What happens |
+| Action | What happens |
 |-|-|
-| `keep` or `k` | It is kept |
-| `ignore` or `i` | It is ignored |
-| `undecided` or `u` | What was decided is forgotten |
+| `k` or `keep` | It is kept |
+| `i` or `ignore` | It is ignored |
+| `u` or `undecided` | What was decided is forgotten |
 
-What comes after the `#` is what it was when you opened it. Files that are `extra`
-did not come with the package. What you already have decided on is in there as
+A decision on a directory applies to everything inside of it, unless a file in
+it has a decision of its own. What you already have decided on is in there as
 well, and you can add lines of your own with other paths or patterns.
 
 Nothing happens to lines that you remove or leave as they are, so remove
