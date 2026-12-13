@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use relative_path::RelativePathBuf;
 
 use crate::expose::argument;
+use crate::hint::hint;
 use crate::platform::Host;
 
 /// Something that went wrong, and what it was caused by.
@@ -31,6 +32,14 @@ pub(crate) fn hints(error: &anyhow::Error) -> Vec<String> {
         .filter_map(|cause| cause.downcast_ref::<Error>())
         .flat_map(Error::hints)
         .collect()
+}
+
+/// Show what can be done about an error that only is warned about, which goes
+/// after the warning.
+pub(crate) fn log_hints(error: &anyhow::Error) {
+    for text in hints(error) {
+        hint!("{text}");
+    }
 }
 
 /// Fail with a [`Message`].

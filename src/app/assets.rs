@@ -11,7 +11,7 @@ use crate::assets::{self, Address, Asset, Kind, clean_name};
 use crate::blocking::run_blocking;
 use crate::db::{Changes, Db};
 use crate::edit::Edits;
-use crate::error::{Error, Message, fail};
+use crate::error::{self, Error, Message, fail};
 use crate::expose::argument;
 use crate::hint::hint;
 use crate::icon::Image;
@@ -340,6 +340,7 @@ fn failed(asset: &Asset, errors: Vec<(String, anyhow::Error)>) -> Result<()> {
 
     for (package, e) in errors {
         tracing::warn!("{package} could not be changed along with {asset}: {e:#}");
+        error::log_hints(&e);
     }
 
     Err(error.context(format!("{package} could not be changed along with {asset}")))

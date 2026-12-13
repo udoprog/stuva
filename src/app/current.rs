@@ -10,6 +10,7 @@ use super::{App, Changes, STAGING};
 use crate::blocking::run_blocking;
 use crate::current::{self, Base, CURRENT, How, Merge, Snapshot, Switch, Tree};
 use crate::db::{FileRow, Install, InstallId};
+use crate::error;
 use crate::fs::{Filesystem, Kind, optional};
 use crate::hint::hint;
 use crate::kept::{self, Conflict, Decision, Difference, Place, Rules};
@@ -722,6 +723,7 @@ impl App {
             tracing::warn!(
                 "{name} might not work, since it could not be exposed again after being interrupted: {e:#}"
             );
+            error::log_hints(&e);
             hint!("use `stuva use {name}@<version>` to fix it");
         }
     }

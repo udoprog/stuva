@@ -1499,6 +1499,33 @@ async fn failing_to_remove_old_versions_does_not_fail_updates() {
     assert!(warned >= 2, "{warned}");
 }
 
+#[tokio::test]
+async fn warnings_show_what_can_be_done() {
+    let env = Env::new().await;
+    env.configure("keep_versions = 1\n");
+    env.release("tool", "1.0");
+    env.ok(&["install", "owner/tool"]).await;
+    env.put(env.package("tool/1.0/notes.txt"), "mine");
+    env.release("tool", "2.0");
+
+    let output = env.ok(&["update"]).await;
+    let (_, shown) = output
+        .stderr
+        .split_once("warning: could not clean up old installs: ")
+        .unwrap();
+
+    assert_eq!(
+        shown.lines().collect::<Vec<_>>(),
+        [
+            "tool 1.0 has changed since it was installed:   notes.txt (added)",
+            "Hint: use `stuva files keep tool notes.txt` to keep what was added or changed in the version that is in use, or `stuva files ignore tool notes.txt` if it does not matter",
+            "Hint: use `stuva files edit tool` to choose for each of them",
+            "Hint: use --force to remove it anyway",
+            "Hint: use `stuva prune` to try again",
+        ]
+    );
+}
+
 /// What is asked about a project which is only for Windows.
 const ASKS_WINDOWS: &str = "Install it to be run through Wine? [y/N]";
 const ASKS_DESKTOP: &str = "Add vodka-launcher to the menu of applications? [y/N]";

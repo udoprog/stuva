@@ -46,7 +46,7 @@ use crate::entry::{
     self, Choices, Entrypoint, Entrypoints, Exposure, File, Missing, Modified, Names, Origin,
     Wanted,
 };
-use crate::error::{Error, Message, fail};
+use crate::error::{self, Error, Message, fail};
 use crate::expose::{self, Occupant, Ready};
 use crate::fs::{Filesystem, Kind, Lock, StagedFs, optional};
 use crate::github::{self, Github, Pick};
@@ -2811,6 +2811,7 @@ impl App {
 
         result.await.unwrap_or_else(|e| {
             tracing::warn!("{name}: could not make what is exposed again: {e:#}");
+            error::log_hints(&e);
             Vec::new()
         })
     }
@@ -4587,6 +4588,7 @@ impl App {
 
         for e in errors {
             tracing::warn!("could not clean up old installs: {e:#}");
+            error::log_hints(&e);
             hint!("use `stuva prune` to try again");
         }
     }
