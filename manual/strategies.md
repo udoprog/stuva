@@ -309,6 +309,7 @@ decompressed is also refused. `xz -9` and `zstd --long=27` stay within that. A
 
 ## If something goes wrong
 
-An install is recorded once everything is in place. If it fails before that,
-what was there before is restored. If stuva is killed, running the same command
-again picks up from there.
+Nothing that you have is touched until everything has been worked out and nothing
+is in the way. An install is recorded once everything is in place. If it fails
+before that, what was there before is restored. If stuva is killed, running the
+same command again picks up from there.

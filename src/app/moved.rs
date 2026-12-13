@@ -168,19 +168,23 @@ impl App {
         };
 
         let ready = Arc::<[Ready]>::from(ready);
+        let staged = self.stage_changes();
 
-        let task = (!files.is_empty()).then(|| self.ui.task("Correcting", what.as_str()));
-
-        let result = async {
-            let (fs, ready) = (self.fs.clone(), ready.clone());
+        {
+            let (staged, ready) = (staged.clone(), ready.clone());
 
             run_blocking(move || {
                 ready
                     .iter()
-                    .try_for_each(|ready| expose::place(&*fs, ready))
+                    .try_for_each(|ready| expose::place(&staged, ready))
             })
             .await?;
+        }
 
+        let task = (!files.is_empty()).then(|| self.ui.task("Correcting", what.as_str()));
+
+        let result = async {
+            self.apply(staged).await?;
             self.db.correct(name.clone(), install.id, placed).await
         }
         .await;

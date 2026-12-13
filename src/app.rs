@@ -4,6 +4,7 @@ mod classify;
 mod current;
 mod inspect;
 mod moved;
+mod staging;
 mod wine;
 
 use std::cmp::Reverse;
@@ -22,6 +23,7 @@ use tokio::task::JoinSet;
 use tracing::instrument::WithSubscriber;
 
 use self::current::{Replaced, Target};
+use self::staging::{Changing, Prepared, unheard};
 use crate::archive::{Archive, Selection};
 use crate::assets;
 use crate::blocking::run_blocking;
@@ -336,6 +338,7 @@ impl Pruned {
     }
 }
 
+#[derive(Clone)]
 pub struct App {
     pub config: Config,
     pub dirs: Dirs,
@@ -345,13 +348,13 @@ pub struct App {
     pub fs: Arc<dyn Filesystem>,
     cache: Cache,
     github: Github,
-    recipes: OnceCell<Recipes>,
+    recipes: Arc<OnceCell<Recipes>>,
     /// Held while changing what is installed.
-    commit: Mutex<()>,
+    commit: Arc<Mutex<()>>,
     /// The URLs of archives which have been used. These are kept for now even
     /// if they were not installed, since that is likely to be tried again.
-    used: Mutex<Vec<String>>,
-    staged: AtomicU64,
+    used: Arc<Mutex<Vec<String>>>,
+    staged: Arc<AtomicU64>,
 }
 
 impl App {
@@ -389,10 +392,10 @@ impl App {
             dirs,
             ui,
             db,
-            recipes: OnceCell::new(),
-            commit: Mutex::default(),
-            used: Mutex::default(),
-            staged: AtomicU64::default(),
+            recipes: Arc::default(),
+            commit: Arc::default(),
+            used: Arc::default(),
+            staged: Arc::default(),
         })
     }
 
@@ -779,17 +782,21 @@ impl App {
             ..
         } = exposure;
 
-        let replacing = self
-            .replacing(&name, &version, policy.current, true)
-            .await?;
+        let exposing = self.stage_changes();
+        let trial = self.trial(&exposing);
 
-        // This only gives them another name, so there is nothing to undo. It
-        // comes first, since what is exposed can be in there.
-        let carried = self
-            .carry_to_new(&name, &version, &staging, &files, &keep)
-            .await?;
+        // What is exposed can be in what is carried over.
+        unheard(async {
+            trial
+                .replacing(&name, &version, policy.current, true)
+                .await?;
+            trial
+                .carry_to_new(&name, &version, &staging, &files, &keep)
+                .await
+        })
+        .await?;
 
-        let ready = self
+        let ready = trial
             .prepare(&name, &staging, &current, &files, links, names)
             .await?;
 
@@ -806,7 +813,22 @@ impl App {
             changes: &changes,
         };
 
-        let edits = self.edits(&name, &exposed_before, &ready, &decided).await?;
+        let edits = trial
+            .edits(&name, &exposed_before, &ready, &decided)
+            .await?;
+
+        let exposing = self
+            .stage_exposed(exposing, &name, &ready, &exposed_before)
+            .await?;
+
+        let replacing = self
+            .replacing(&name, &version, policy.current, true)
+            .await?;
+
+        // This only gives them another name, so there is nothing to undo.
+        let carried = self
+            .carry_to_new(&name, &version, &staging, &files, &keep)
+            .await?;
 
         // Kept until it is certain that this does not have to be undone.
         let aside = self
@@ -844,9 +866,7 @@ impl App {
                 switched = Some(self.replace(replacing, to).await?);
             }
 
-            let placed = self
-                .expose(&name, &ready, exposed_before.paths.clone())
-                .await?;
+            let placed = self.expose(exposing).await?;
 
             let install = NewInstall {
                 name: name.clone(),
@@ -1876,7 +1896,10 @@ impl App {
     async fn leaving(&self, install: Install, keep: &[String]) -> Result<Leaving> {
         let mut rules = self.db.rules(&install.name).await?;
         rules.recipe.extend_from_slice(keep);
+        self.leaving_by(install, rules).await
+    }
 
+    async fn leaving_by(&self, install: Install, rules: Rules) -> Result<Leaving> {
         let context = || {
             format!(
                 "looking for changes to {} {}",
@@ -2263,7 +2286,15 @@ impl App {
         };
 
         let task = self.ui.task("Looking", name.as_str());
-        self.db.decide(name.clone(), rules).await?;
+        let is_kept = decision == Some(Decision::Keep);
+
+        // Find out if it can be moved along before anything is decided.
+        if is_kept {
+            let trial = self.trial(&self.stage_changes());
+            unheard(trial.bring_along(installs.clone(), &rules)).await?;
+        }
+
+        self.db.decide(name.clone(), rules.clone()).await?;
 
         let what = decided.join(", ");
 
@@ -2276,9 +2307,9 @@ impl App {
         // What is exposed can be made from what is moved along, or from what has
         // been changed in place.
         let result = async {
-            if decision == Some(Decision::Keep) {
+            if is_kept {
                 let active = installs.iter().find(|install| install.active).cloned();
-                self.bring_along(installs).await?;
+                self.bring_along(installs, &rules).await?;
 
                 if let Some(active) = active {
                     edits.files = self.refresh(&active).await;
@@ -2351,7 +2382,7 @@ impl App {
 
     /// Bring what is kept from other installs to the one in use. Nothing in
     /// that one is replaced, other than what came with it.
-    async fn bring_along(&self, mut installs: Vec<Install>) -> Result<()> {
+    async fn bring_along(&self, mut installs: Vec<Install>, rules: &Rules) -> Result<()> {
         installs.sort_by_key(|i| Reverse((i.active, i.activated)));
 
         let (active, others) = match installs.split_first() {
@@ -2367,7 +2398,7 @@ impl App {
 
         for install in others {
             let before = &install.version;
-            let leaving = self.leaving(install.clone(), &[]).await?;
+            let leaving = self.leaving_by(install.clone(), rules.clone()).await?;
 
             let (leaving, carried) = self
                 .carry(leaving, &dir, &files, Conflict::Leave)
@@ -2612,47 +2643,6 @@ impl App {
         run_blocking(move || Ok(edit::files(&*fs, &dirs, &name, &before, &ready))).await
     }
 
-    /// Put everything that an install exposes in place, instead of what is
-    /// exposed by another one of the same package.
-    async fn expose(
-        &self,
-        name: &str,
-        ready: &Arc<[Ready]>,
-        previous: Vec<PathBuf>,
-    ) -> Result<Vec<Placed>> {
-        let placed = ready
-            .iter()
-            .map(|r| {
-                Ok(Placed {
-                    link: r.link.clone(),
-                    path: path_text(&r.path)?,
-                    checksum: r.checksum(),
-                })
-            })
-            .collect::<Result<Vec<_>>>()?;
-
-        let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
-        let name = name.to_owned();
-        let ready = ready.clone();
-
-        run_blocking(move || {
-            for ready in &*ready {
-                expose::place(&*fs, ready)?;
-            }
-
-            for path in previous {
-                if !ready.iter().any(|ready| ready.path == path) {
-                    expose::remove(&*fs, &dirs, &name, &path)?;
-                }
-            }
-
-            Ok(())
-        })
-        .await?;
-
-        Ok(placed)
-    }
-
     /// Put back what was exposed before, after failing to expose `ready`
     /// instead of it.
     ///
@@ -2693,39 +2683,29 @@ impl App {
         let version = install.version.clone();
         self.check_there(&name, &version).await?;
 
-        let Exposure { links, names, .. } = exposure;
+        let changing = Changing {
+            install: same,
+            exposure,
+            changes: &install.changes,
+            policy: &install.policy,
+            keep: &install.keep,
+            force: false,
+        };
+
+        let Prepared {
+            ready,
+            before: exposed_before,
+            edits,
+            exposing,
+        } = self.prepare_change(changing, None).await?;
 
         let replacing = self
             .replacing(&name, &version, install.policy.current, false)
             .await?;
 
-        // It comes first, since what is exposed can be in there.
         let carried = self
             .carry_to_installed(&name, &version, &install.keep)
             .await?;
-
-        let prepared = async {
-            let (ready, before) = self.prepare_installed(same, links, names, false).await?;
-
-            let decided = Decided {
-                version: Some(&version),
-                policy: &install.policy,
-                planned: &exposure.automatic.links,
-                changes: &install.changes,
-            };
-
-            let edits = self.edits(&name, &before, &ready, &decided).await?;
-            anyhow::Ok((ready, before, edits))
-        }
-        .await;
-
-        let (ready, exposed_before, edits) = match prepared {
-            Ok(prepared) => prepared,
-            Err(e) => {
-                self.uncarry(carried).await;
-                return Err(e);
-            }
-        };
 
         let mut switched = None;
 
@@ -2741,9 +2721,7 @@ impl App {
                 switched = Some(replaced);
             }
 
-            let placed = self
-                .expose(&name, &ready, exposed_before.paths.clone())
-                .await?;
+            let placed = self.expose(exposing).await?;
             self.db.install(install, placed).await
         }
         .await;
@@ -2817,13 +2795,6 @@ impl App {
         }
 
         self.uncarry(carried).await;
-    }
-
-    /// Keep an icon that the user has chosen for something in a package.
-    async fn store_icon(&self, package: &str, image: Image) -> Result<()> {
-        let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
-        let package = package.to_owned();
-        run_blocking(move || assets::store(&*fs, &dirs, &package, &image)).await
     }
 
     /// Remove the icons of a package which no longer are for anything. Whatever
@@ -2959,14 +2930,9 @@ impl App {
         image: Option<Image>,
         force: bool,
     ) -> Result<Edits> {
-        let result = async {
-            if let Some(image) = image {
-                self.store_icon(&install.name, image).await?;
-            }
-
-            self.change_exposed(install, exposure, changes, force).await
-        }
-        .await;
+        let result = self
+            .change_exposed(install, exposure, changes, image, force)
+            .await;
 
         // This is the one from before, or the new one if it did not work out.
         self.clean_icons(&install.name).await;
@@ -2978,38 +2944,30 @@ impl App {
         install: &Install,
         exposure: &Exposure,
         changes: Changes,
+        image: Option<Image>,
         force: bool,
     ) -> Result<Edits> {
         let Install { name, version, .. } = install;
-        let Exposure { links, names, .. } = exposure;
         let policy = self.db.policy(name).await?;
-        let replacing = self.replacing(name, version, policy.current, false).await?;
 
-        // It comes first, since what is exposed can be in there.
-        let carried = self.carry_to_installed(name, version, &[]).await?;
-
-        let prepared = async {
-            let (ready, before) = self.prepare_installed(install, links, names, force).await?;
-
-            let decided = Decided {
-                version: Some(version),
-                policy: &policy,
-                planned: &exposure.automatic.links,
-                changes: &changes,
-            };
-
-            let edits = self.edits(name, &before, &ready, &decided).await?;
-            anyhow::Ok((ready, before, edits))
-        }
-        .await;
-
-        let (ready, before, edits) = match prepared {
-            Ok(prepared) => prepared,
-            Err(e) => {
-                self.uncarry(carried).await;
-                return Err(e);
-            }
+        let changing = Changing {
+            install,
+            exposure,
+            changes: &changes,
+            policy: &policy,
+            keep: &[],
+            force,
         };
+
+        let Prepared {
+            ready,
+            before,
+            edits,
+            exposing,
+        } = self.prepare_change(changing, image).await?;
+
+        let replacing = self.replacing(name, version, policy.current, false).await?;
+        let carried = self.carry_to_installed(name, version, &[]).await?;
 
         let mut switched = None;
 
@@ -3019,7 +2977,7 @@ impl App {
                 switched = Some(self.replace(replacing, to).await?);
             }
 
-            let placed = self.expose(name, &ready, before.paths.clone()).await?;
+            let placed = self.expose(exposing).await?;
             let snapshot = switched.as_ref().and_then(Replaced::snapshot);
 
             self.db
