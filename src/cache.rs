@@ -1,7 +1,7 @@
 //! The local cache of downloaded archives.
 
 use std::collections::{HashMap, HashSet};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,13 +11,13 @@ use reqwest::header::{
     CONTENT_DISPOSITION, ETAG, HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED,
 };
 use reqwest::{Client, StatusCode, Url};
-use sha2::{Digest, Sha256 as Hasher};
 use tokio::sync::{Mutex, mpsc};
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::archive::Archive;
 use crate::blocking::run_blocking;
-use crate::db::{ArchiveRow, Db, Sha256};
+use crate::checksums::{Algorithm, Checksum, Digests, Hasher};
+use crate::db::{ArchiveRow, Db};
 use crate::fs::{DirEntry, Filesystem, Kind, StagedFs, WriteFile, optional};
 use crate::ui::{self, Task};
 
@@ -33,6 +33,53 @@ const QUEUE: usize = 16;
 pub struct Cached {
     pub path: PathBuf,
     pub row: ArchiveRow,
+}
+
+/// What a file should be, going by its checksum.
+#[derive(Debug, Clone)]
+pub struct Expected {
+    pub checksum: Checksum,
+    /// The file that has the checksum, unless it is GitHub that knows it.
+    pub listed: Option<String>,
+}
+
+impl Expected {
+    /// Who it is that says so.
+    fn source(&self) -> &str {
+        self.listed.as_deref().unwrap_or("GitHub")
+    }
+}
+
+/// The files that have the checksums which `name` is compared to, if any are in
+/// files. Those named after it are shortened, since names can be rather long.
+fn listed(expected: &[Expected], name: &str) -> Option<String> {
+    let listed = expected.iter().filter_map(|e| e.listed.as_deref());
+
+    let listed = listed
+        .map(|file| match file.strip_prefix(name) {
+            Some(rest) => format!("its {rest}"),
+            None => file.to_owned(),
+        })
+        .collect::<Vec<_>>();
+
+    (!listed.is_empty()).then(|| listed.join(" and "))
+}
+
+fn algorithms(expected: &[Expected]) -> impl Iterator<Item = Algorithm> {
+    expected.iter().map(|e| e.checksum.algorithm())
+}
+
+/// Fail if something is not what it should be.
+fn compare(url: &Url, digests: &Digests, expected: &[Expected]) -> Result<()> {
+    let mut expected = expected.iter();
+
+    match expected.find(|e| !digests.matches(&e.checksum)) {
+        Some(expected) => bail!(
+            "{url} is not what {} says it should be, its checksum differs",
+            expected.source()
+        ),
+        None => Ok(()),
+    }
 }
 
 #[derive(Clone)]
@@ -76,8 +123,9 @@ impl Cache {
     }
 
     /// Get an archive, which is only downloaded if it is not in the cache or
-    /// has changed since. `sha256` is what it should be, if that is known.
-    pub async fn fetch(&self, url: &Url, sha256: Option<Sha256>, task: &Task) -> Result<Cached> {
+    /// has changed since. `expected` is everything that is
+    /// known about what it should be.
+    pub async fn fetch(&self, url: &Url, expected: &[Expected], task: &Task) -> Result<Cached> {
         // The same thing might be asked for more than once at the same time.
         let busy = self
             .busy
@@ -90,19 +138,41 @@ impl Cache {
         let _guard = busy.lock().await;
 
         let cached = self.lookup(url.as_str()).await?;
+        let mut is_damaged = false;
+        let mut differs = None;
 
         if let Some(cached) = &cached
-            && sha256.is_some_and(|sha256| sha256 == cached.row.sha256)
+            && !expected.is_empty()
         {
-            tracing::debug!("{url} is already in the cache");
-            return Ok(cached.clone());
+            let digests = self.digests(cached, expected, task).await?;
+
+            if digests.sha256 != cached.row.sha256 {
+                tracing::warn!(
+                    "{} in the cache is damaged, downloading it again",
+                    cached.row.name
+                );
+
+                is_damaged = true;
+            } else if let Err(e) = compare(url, &digests, expected) {
+                differs = Some(e);
+            } else {
+                tracing::debug!("{url} is already in the cache");
+
+                if let Some(listed) = listed(expected, &cached.row.name) {
+                    task.fetched(format!("Verified {} with {listed}", cached.row.name));
+                }
+
+                return Ok(cached.clone());
+            }
         }
 
         task.phase("Requesting");
 
         let mut request = self.client.get(url.clone());
 
-        if let Some(cached) = &cached {
+        if let Some(cached) = &cached
+            && !is_damaged
+        {
             if let Some(etag) = &cached.row.etag {
                 request = request.header(IF_NONE_MATCH, etag);
             } else if let Some(modified) = &cached.row.last_modified {
@@ -116,7 +186,7 @@ impl Cache {
                 // Not being able to tell if it has changed is no reason not to
                 // use what is there.
                 if let Some(cached) = cached
-                    && sha256.is_none()
+                    && expected.is_empty()
                     && (e.is_connect() || e.is_timeout())
                 {
                     tracing::warn!("could not reach {url}, using the archive in the cache");
@@ -130,8 +200,8 @@ impl Cache {
         if response.status() == StatusCode::NOT_MODIFIED
             && let Some(cached) = cached
         {
-            if sha256.is_some_and(|sha256| sha256 != cached.row.sha256) {
-                bail!("{url} is not what GitHub says it should be, its checksum differs");
+            if let Some(e) = differs {
+                return Err(e);
             }
 
             tracing::debug!("{url} has not changed since it was downloaded");
@@ -149,7 +219,7 @@ impl Cache {
         task.bytes("Downloading", length.unwrap_or_default());
 
         let (tx, mut rx) = mpsc::channel(QUEUE);
-        let mut partial = self.partial();
+        let mut partial = self.partial(expected);
 
         let read = async {
             // Dropped along with this, which is what ends the above.
@@ -191,11 +261,8 @@ impl Cache {
             bail!("downloading {url}: the connection was closed before everything arrived");
         }
 
-        let digest = partial.digest();
-
-        if sha256.is_some_and(|sha256| sha256 != digest) {
-            bail!("{url} is not what GitHub says it should be, its checksum differs");
-        }
+        let digests = partial.digests();
+        compare(url, &digests, expected)?;
 
         let header = |name| {
             response
@@ -205,8 +272,12 @@ impl Cache {
                 .map(str::to_owned)
         };
 
+        let verified = listed(expected, &name)
+            .map(|listed| format!(", and verified it with {listed}"))
+            .unwrap_or_default();
+
         task.fetched(format!(
-            "Downloaded {name} ({} in {})",
+            "Downloaded {name} ({} in {}){verified}",
             ui::bytes(size),
             ui::duration(task.elapsed())
         ));
@@ -217,12 +288,78 @@ impl Cache {
             name,
             final_url: response.url().as_str().to_owned(),
             size: i64::try_from(size)?,
-            sha256: digest,
+            sha256: digests.sha256,
             etag: header(ETAG),
             last_modified: header(LAST_MODIFIED),
         };
 
         self.store(partial, row, cached).await
+    }
+
+    /// Read a small file with text in it, which is not kept.
+    pub async fn read(&self, url: &Url, limit: u64, task: &Task) -> Result<String> {
+        let context = || format!("downloading {url}");
+
+        task.phase("Requesting");
+
+        let mut response = self
+            .client
+            .get(url.clone())
+            .send()
+            .await
+            .with_context(context)?;
+
+        if !response.status().is_success() {
+            bail!("downloading {url}: {}", response.status());
+        }
+
+        task.bytes("Reading", response.content_length().unwrap_or_default());
+
+        let mut data = Vec::new();
+
+        while let Some(chunk) = response.chunk().await.with_context(context)? {
+            data.extend_from_slice(&chunk);
+            task.advance(chunk.len() as u64);
+
+            if data.len() as u64 > limit {
+                bail!("downloading {url}: it is larger than {}", ui::bytes(limit));
+            }
+        }
+
+        Ok(String::from_utf8_lossy(&data).into_owned())
+    }
+
+    /// The digests of what actually is in the cache, which takes a while for
+    /// something large.
+    async fn digests(
+        &self,
+        cached: &Cached,
+        expected: &[Expected],
+        task: &Task,
+    ) -> Result<Digests> {
+        task.subject(&cached.row.name);
+        task.bytes(
+            "Verifying",
+            u64::try_from(cached.row.size).unwrap_or_default(),
+        );
+
+        let (fs, path, counter) = (self.fs.clone(), cached.path.clone(), task.counter());
+        let mut hasher = Hasher::new(algorithms(expected));
+
+        run_blocking(move || {
+            let mut file = fs
+                .open(&path)
+                .with_context(|| format!("reading {}", path.display()))?;
+
+            read_chunks(&mut *file, &path, |chunk| {
+                hasher.update(chunk);
+                counter.advance(chunk.len() as u64);
+                Ok(())
+            })?;
+
+            Ok(hasher.finish())
+        })
+        .await
     }
 
     /// Copy a local archive into the cache.
@@ -250,27 +387,14 @@ impl Cache {
 
         let from = path.to_owned();
         let counter = task.counter();
-        let mut partial = self.partial();
+        let mut partial = self.partial(&[]);
 
         let partial = run_blocking(move || {
-            let mut buf = vec![0; 1 << 18];
-
-            loop {
-                let n = match file.read(&mut buf) {
-                    Ok(n) => n,
-                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                    Err(e) => {
-                        return Err(e).with_context(|| format!("reading {}", from.display()));
-                    }
-                };
-
-                let Some(chunk) = buf.get(..n).filter(|chunk| !chunk.is_empty()) else {
-                    break;
-                };
-
+            read_chunks(&mut *file, &from, |chunk| {
                 partial.write(chunk)?;
-                counter.advance(n as u64);
-            }
+                counter.advance(chunk.len() as u64);
+                Ok(())
+            })?;
 
             Ok(partial)
         })
@@ -284,7 +408,7 @@ impl Cache {
             name,
             final_url: url.as_str().to_owned(),
             size: i64::try_from(partial.size)?,
-            sha256: partial.digest(),
+            sha256: partial.digests().sha256,
             etag: None,
             last_modified: None,
         };
@@ -313,7 +437,7 @@ impl Cache {
     }
 
     /// Prepare a new file, which is only created once it is written to.
-    fn partial(&self) -> Partial {
+    fn partial(&self, expected: &[Expected]) -> Partial {
         let n = self.partial.fetch_add(1, Ordering::Relaxed);
 
         Partial {
@@ -322,7 +446,7 @@ impl Cache {
                 .dir
                 .join(format!("{}-{n}.{PARTIAL}", std::process::id())),
             file: None,
-            hasher: Hasher::new(),
+            hasher: Hasher::new(algorithms(expected)),
             size: 0,
         }
     }
@@ -430,6 +554,29 @@ impl Swept {
     }
 }
 
+/// Do something with everything in a file, a piece at a time.
+fn read_chunks(
+    file: &mut dyn Read,
+    path: &Path,
+    mut f: impl FnMut(&[u8]) -> Result<()>,
+) -> Result<()> {
+    let mut buf = vec![0; 1 << 18];
+
+    loop {
+        let n = match file.read(&mut buf) {
+            Ok(n) => n,
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e).with_context(|| format!("reading {}", path.display())),
+        };
+
+        let Some(chunk) = buf.get(..n).filter(|chunk| !chunk.is_empty()) else {
+            return Ok(());
+        };
+
+        f(chunk)?;
+    }
+}
+
 /// Remove every file in the cache except for those in `keep`.
 fn sweep(fs: &dyn Filesystem, dir: &Path, keep: &HashSet<String>) -> Result<Swept> {
     let mut swept = Swept::default();
@@ -501,9 +648,9 @@ impl Partial {
         Ok(())
     }
 
-    /// The digest of what has been written so far.
-    fn digest(&self) -> Sha256 {
-        self.hasher.clone().finalize().into()
+    /// The digests of what has been written so far.
+    fn digests(&self) -> Digests {
+        self.hasher.clone().finish()
     }
 
     /// Put the file where it belongs, replacing anything which is there.

@@ -15,6 +15,7 @@ or disable those that are built in.
 ```text
 > stuva recipe ls
 capabilities  built-in  Programs that need to do some of what only root can, which you are asked about
+checksums     built-in  Files in a release with the checksums of the others, which they are compared to
 completions   built-in  Completions for shells, in a directory that is for them
 installers    built-in  Programs that install, update or remove a project, or report crashes
 internal      built-in  Programs that others start, which are of no use on their own
@@ -92,10 +93,11 @@ match = [
 | `completions` | Files named after a command | They are exposed if that command is |
 | `shared` | Directories in an archive, next to `bin` | Everything in there is exposed in `~/.local/share` |
 | `privileged` | The names of programs | You are asked whether to give them capabilities |
+| `checksums` | The names of files in a release | What is downloaded is compared to the checksum in there |
 
 In patterns, `*` is anything other than a `/`, `?` is any one character and
-`[abc]` is one of those. For programs neither case nor `.exe` at the end matters,
-and for everything else case does. Something for `vendored` that has a `/` in it
+`[abc]` is one of those. For programs neither case nor `.exe` at the end matters.
+For `checksums` case does not matter either, and for everything else it does. Something for `vendored` that has a `/` in it
 is a path from the root of the archive, and otherwise it can be anywhere.
 
 ### Completions
@@ -141,6 +143,34 @@ capabilities = ["cap_net_raw", "cap_net_admin"]
   recommendation: [you are asked about it](entrypoints.md#capabilities) the first
   time that you install one, with an explanation of what each of them is. What is
   in a recipe is never given to a program on its own.
+
+### Checksums
+
+```toml
+[[files]]
+is = "checksums"
+algorithm = "sha256"
+match = ["SHA256SUMS.txt", "{asset}.sha256"]
+```
+
+* `algorithm` is what the checksums are calculated with, which is `sha256` or
+  `sha512`. Nothing in a checksum tells what it is, so this always has to be there.
+
+* `match` is the names of files that are released along with what is downloaded.
+  `{asset}` is the name of that. One with `{asset}` in it can't have any patterns.
+
+What is in the file has to look like one of these:
+
+```text
+5b13c9a6b0df6579185e0d856c015afacced2a65d93d4817838ba18f98880a19  tool.tar.gz
+SHA256 (tool.tar.gz) = 5b13c9a6b0df6579185e0d856c015afacced2a65d93d4817838ba18f98880a19
+```
+
+The checksum can also be all there is in the file, if it is named after what it is
+for with `{asset}`. A file which does not have the checksum of what is downloaded is
+ignored, and so are checksums that do not have the length that those of the
+`algorithm` do. The same file can be in there once for each `algorithm`, if its name
+does not tell which one it is.
 
 ## Changing those that are built in
 
@@ -217,7 +247,7 @@ my-helpers:
     |
   4 | is = "helper"
     |      ^^^^^^^^
-  unknown variant `helper`, expected one of `internal`, `installer`, `vendored`, `source`, `completions`, `shared`, `privileged`
+  unknown variant `helper`, expected one of `internal`, `installer`, `vendored`, `source`, `completions`, `shared`, `privileged`, `checksums`
 ```
 
 Edit it again to correct it. If it is one that is built in, `stuva recipe rm`

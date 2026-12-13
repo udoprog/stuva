@@ -46,8 +46,32 @@ If there is only something for Windows, stuva asks if you want that instead. See
 If stuva can't tell what to run in an archive, `--stow` unpacks it and leaves
 that up to you. See [Choosing what to run](entrypoints.md).
 
-Updates stay with the same variant. Where GitHub provides a checksum of the
-file, what was downloaded has to match it.
+Updates stay with the same variant.
+
+### Checksums
+
+Where GitHub provides a checksum of the file, what was downloaded has to match it.
+
+Many projects also have checksums of their own next to what they release, such as
+in a `SHA256SUMS.txt`. stuva finds those by [what they are
+called](recipes.md#checksums), and tells you when it has used one:
+
+```text
+> stuva install BurntSushi/ripgrep
+✓ Downloaded ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz (2.2 MiB in 0.4s), and verified it with its .sha256
+```
+
+If the file does not match then nothing is installed. A project might have made a
+mistake with its checksums. If you are sure that this is what it is, `stuva recipe
+disable checksums` stops stuva from using them, and `stuva recipe enable checksums`
+brings them back.
+
+This protects against files that were damaged or replaced on their own. Someone
+who is able to replace the checksums as well is not stopped by it, and stuva does
+not check signatures.
+
+What is in the cache is compared to its checksum again before it is used, and
+downloaded again if it has been damaged.
 
 ### Names and versions
 

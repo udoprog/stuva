@@ -1,0 +1,57 @@
+description = "Files in a release with the checksums of the others, which they are compared to"
+
+[[files]]
+is = "checksums"
+algorithm = "sha256"
+match = [
+    "{asset}.sha256",
+    "{asset}.sha256.txt",
+    "{asset}.sha256sum",
+    "{asset}.sha256sum.txt",
+    "checksum.txt",
+    "checksums.sha256",
+    "checksums.txt",
+    "checksums_sha256.txt",
+    "*[-_.]checksums.txt",
+    "*[-_.]checksums.sha256",
+    "*[-_.]checksums_sha256.txt",
+    "sha256.sum",
+    "sha256.txt",
+    "sha256sum",
+    "sha256sum.txt",
+    "sha256sum[-_.]*.txt",
+    "sha256sums",
+    "sha256sums.txt",
+    "sha256sums[-_.]*.txt",
+    "*[-_.]sha256sums",
+    "*[-_.]sha256sums.txt",
+    "shasums256.txt",
+]
+
+[[files]]
+is = "checksums"
+algorithm = "sha512"
+match = [
+    "{asset}.sha512",
+    "{asset}.sha512.txt",
+    "{asset}.sha512sum",
+    "{asset}.sha512sum.txt",
+    "checksum.txt",
+    "checksums.sha512",
+    "checksums.txt",
+    "checksums_sha512.txt",
+    "*[-_.]checksums.txt",
+    "*[-_.]checksums.sha512",
+    "*[-_.]checksums_sha512.txt",
+    "sha512.sum",
+    "sha512.txt",
+    "sha512sum",
+    "sha512sum.txt",
+    "sha512sum[-_.]*.txt",
+    "sha512sums",
+    "sha512sums.txt",
+    "sha512sums[-_.]*.txt",
+    "*[-_.]sha512sums",
+    "*[-_.]sha512sums.txt",
+    "shasums512.txt",
+]

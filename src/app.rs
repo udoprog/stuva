@@ -32,11 +32,12 @@ use self::staging::{Changing, Prepared, unheard};
 use crate::archive::{Archive, Selection};
 use crate::assets::{self as stored, Asset, Picked};
 use crate::blocking::run_blocking;
-use crate::cache::{Cache, Cached, Swept};
+use crate::cache::{Cache, Cached, Expected, Swept};
+use crate::checksums::{self, Checksum};
 use crate::classify::chosen::{Applied, Resolved as Classes, Unused};
 use crate::config::Config;
 use crate::current::{How, Snapshot};
-use crate::db::{Changes, Db, FileRow, Install, InstallId, NewInstall, Placed, Policy, Sha256};
+use crate::db::{Changes, Db, FileRow, Install, InstallId, NewInstall, Placed, Policy};
 use crate::dirs::{Dirs, Prefix};
 use crate::edit::{self, Edits, FileEdit, Removed};
 use crate::entry::{
@@ -53,7 +54,7 @@ use crate::kept::{
     Rules,
 };
 use crate::platform::{Host, Platform};
-use crate::recipe::Heuristics;
+use crate::recipe::{Covers, Heuristics};
 use crate::report::{self, Inspection};
 use crate::source::{self, Source};
 use crate::strategy::{self, Area, Link, LinkKind, Outcome, Plan};
@@ -67,6 +68,9 @@ use crate::wine::Used;
 /// The directory which archives are unpacked to before they are moved in
 /// place. Names of packages can't start with a dot.
 const STAGING: &str = ".staging";
+
+/// How large a file with checksums can be.
+const CHECKSUMS: u64 = 1 << 20;
 
 /// What an install that is being replaced is in, inside of [`STAGING`]. Below
 /// it is the name of the package and then the version.
@@ -156,8 +160,14 @@ struct Opened {
 }
 
 enum Location {
-    Url(Url, Option<Sha256>),
+    Url(Url),
     File(PathBuf),
+    /// A file in a release, and everything else that is in it.
+    Release {
+        url: Url,
+        asset: github::Asset,
+        others: Vec<github::Asset>,
+    },
 }
 
 /// An archive which has been looked at.
@@ -1120,7 +1130,7 @@ impl App {
 
         match source {
             Source::File(path) => Ok(plain(Location::File(path))),
-            Source::Url(url) => Ok(plain(Location::Url(url, None))),
+            Source::Url(url) => Ok(plain(Location::Url(url))),
             Source::Github { repo, tag, asset } => {
                 task.phase("Resolving");
 
@@ -1224,7 +1234,7 @@ impl App {
                         .clone();
 
                     return Ok(Resolved {
-                        location: locate(&found)?,
+                        location: locate(&found, &release)?,
                         repo: Some(repo),
                         tag: Some(release.tag_name.clone()),
                         asset: Some(found.name),
@@ -1851,7 +1861,7 @@ impl App {
             };
 
             return Ok(Resolved {
-                location: locate(&asset)?,
+                location: locate(&asset, &release)?,
                 repo: Some(repo),
                 tag: Some(release.tag_name.clone()),
                 asset: Some(asset.name),
@@ -1877,7 +1887,7 @@ impl App {
         };
 
         Ok(Resolved {
-            location: locate(&asset)?,
+            location: locate(&asset, &release)?,
             repo: Some(repo),
             tag: Some(release.tag_name.clone()),
             asset: Some(asset.name),
@@ -1940,10 +1950,80 @@ impl App {
         github::pick(release, &self.target(platform), options.pick())
     }
 
+    /// What is known about what a file in a release should be. Projects might have
+    /// files with the checksums of the others, which recipes know the names of.
+    async fn expected(
+        &self,
+        asset: &github::Asset,
+        others: &[github::Asset],
+        task: &Task,
+    ) -> Result<Vec<Expected>> {
+        let heuristics = self.heuristics().await?;
+
+        let mut expected = Vec::from_iter(asset.sha256().map(|sha256| Expected {
+            checksum: Checksum::Sha256(sha256),
+            listed: None,
+        }));
+
+        let mut files = others
+            .iter()
+            .map(|file| (heuristics.checksums(&file.name, &asset.name), file))
+            .filter(|(kinds, _)| !kinds.is_empty())
+            .collect::<Vec<_>>();
+
+        // One that is only for this file is the smallest.
+        files.sort_by(|(a, _), (b, _)| a.cmp(b));
+
+        for (kinds, file) in files {
+            if file.size > CHECKSUMS {
+                tracing::debug!("{} is too large to have checksums", file.name);
+                continue;
+            }
+
+            task.subject(&file.name);
+
+            let url = parse_url(file)?;
+            let text = self.cache.read(&url, CHECKSUMS, task).await?;
+
+            let found = kinds.into_iter().find_map(|(covers, algorithm)| {
+                checksums::find(&text, &asset.name, covers == Covers::One, algorithm)
+            });
+
+            let Some(checksum) = found else {
+                tracing::debug!("{} has no checksum of {}", file.name, asset.name);
+                continue;
+            };
+
+            // There is no need to download it to tell that these differ.
+            if expected.iter().any(|other| {
+                other.checksum.algorithm() == checksum.algorithm() && other.checksum != checksum
+            }) {
+                bail!(
+                    "{} is not what {} says it should be, GitHub has another checksum of it",
+                    asset.name,
+                    file.name
+                );
+            }
+
+            expected.push(Expected {
+                checksum,
+                listed: Some(file.name.clone()),
+            });
+
+            break;
+        }
+
+        Ok(expected)
+    }
+
     /// Get an archive, and read what is in it.
     async fn open(&self, resolved: &Resolved, options: &Options, task: &Task) -> Result<Opened> {
         let cached = match &resolved.location {
-            Location::Url(url, sha256) => self.cache.fetch(url, *sha256, task).await?,
+            Location::Url(url) => self.cache.fetch(url, &[], task).await?,
+            Location::Release { url, asset, others } => {
+                let expected = self.expected(asset, others, task).await?;
+                self.cache.fetch(url, &expected, task).await?
+            }
             Location::File(path) => self.cache.import(path, task).await?,
         };
 
@@ -4980,11 +5060,17 @@ fn list(groups: &[Group]) -> String {
 }
 
 /// Where a file in a release is.
-fn locate(asset: &github::Asset) -> Result<Location> {
-    let url = Url::parse(&asset.browser_download_url)
-        .with_context(|| format!("GitHub has an invalid URL for {}", asset.name))?;
+fn locate(asset: &github::Asset, release: &github::Release) -> Result<Location> {
+    Ok(Location::Release {
+        url: parse_url(asset)?,
+        asset: asset.clone(),
+        others: release.assets.clone(),
+    })
+}
 
-    Ok(Location::Url(url, asset.sha256()))
+fn parse_url(asset: &github::Asset) -> Result<Url> {
+    Url::parse(&asset.browser_download_url)
+        .with_context(|| format!("GitHub has an invalid URL for {}", asset.name))
 }
 
 /// Whether everything that is needed regardless of the strategy is known, so

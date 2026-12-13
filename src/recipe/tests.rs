@@ -4,7 +4,8 @@ use std::path::Path;
 use relative_path::RelativePath;
 
 use super::patch::{self, Merged};
-use super::{Heuristics, Parsed, Recipe, Recipes, State, TEMPLATE, save};
+use super::{Covers, Heuristics, Parsed, Recipe, Recipes, State, TEMPLATE, save};
+use crate::checksums::Algorithm::{Sha256, Sha512};
 use crate::fs::MemoryFs;
 
 const DIR: &str = "/c/recipes";
@@ -77,6 +78,45 @@ fn knows_capabilities() {
     let found = h.capabilities("sniffnet").unwrap();
     assert_eq!(found.argument(), "cap_net_admin,cap_net_raw");
     assert_eq!(h.capabilities("sniffnet-tools"), None);
+}
+
+#[test]
+fn knows_checksums() {
+    let h = Heuristics::built_in();
+    let asset = "tool-1.0-linux.tar.gz";
+    let (one, many) = (Covers::One, Covers::Many);
+
+    for (file, expected) in [
+        ("SHA256SUMS", &[(many, Sha256)][..]),
+        ("SHA256SUMS.txt", &[(many, Sha256)]),
+        ("SHA256SUMS.Linux.x64.txt", &[(many, Sha256)]),
+        ("SHASUMS256.txt", &[(many, Sha256)]),
+        ("checksums.sha256", &[(many, Sha256)]),
+        ("sha256.sum", &[(many, Sha256)]),
+        ("sha256sum.txt", &[(many, Sha256)]),
+        ("sha256sum-amd64.txt", &[(many, Sha256)]),
+        ("tool_1.0_SHA256SUMS", &[(many, Sha256)]),
+        ("SHA512SUMS", &[(many, Sha512)]),
+        ("sha512sum.txt", &[(many, Sha512)]),
+        // These do not tell, but they are not as long as each other.
+        ("checksums.txt", &[(many, Sha256), (many, Sha512)]),
+        (
+            "gh_2.107.0_checksums.txt",
+            &[(many, Sha256), (many, Sha512)],
+        ),
+        ("tool-1.0-linux.tar.gz.sha256", &[(one, Sha256)]),
+        ("tool-1.0-linux.tar.gz.sha256sum", &[(one, Sha256)]),
+        ("tool-1.0-linux.tar.gz.sha512", &[(one, Sha512)]),
+        (asset, &[]),
+        ("B3SUMS", &[]),
+        ("SHA256SUMS.asc", &[]),
+        ("SHA256SUMS.sig", &[]),
+        ("checksums.txt.sigstore.json", &[]),
+        ("tool-1.0-linux.sha256sum", &[]),
+        ("tool-1.0-macos.tar.gz.sha256", &[]),
+    ] {
+        assert_eq!(h.checksums(file, asset), expected, "{file}");
+    }
 }
 
 #[test]
@@ -195,6 +235,30 @@ fn invalid_ones() {
             "`capabilities` is only for",
         ),
         ("is = \"vendored\"\nmatch = [\"/a\"]", "is not how the path"),
+        (
+            "is = \"checksums\"\nmatch = [\"a\"]",
+            "`algorithm` is missing",
+        ),
+        (
+            "is = \"checksums\"\nalgorithm = \"crc32\"\nmatch = [\"a\"]",
+            "unknown variant `crc32`, expected `sha256` or `sha512`",
+        ),
+        (
+            "is = \"source\"\nalgorithm = \"sha256\"\nmatch = [\"a\"]",
+            "`algorithm` is only for",
+        ),
+        (
+            "is = \"checksums\"\nalgorithm = \"sha256\"\nmatch = [\"a/b\"]",
+            "never matches",
+        ),
+        (
+            "is = \"checksums\"\nalgorithm = \"sha256\"\nmatch = [\"{asset}\"]",
+            "something other than one {asset}",
+        ),
+        (
+            "is = \"checksums\"\nalgorithm = \"sha256\"\nmatch = [\"{asset}.*\"]",
+            "can't be a pattern",
+        ),
     ] {
         let header = if files.is_empty() { "" } else { "[[files]]\n" };
         let error = parse(&format!("description = \"d\"\n{header}{files}"));

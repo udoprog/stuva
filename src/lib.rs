@@ -125,6 +125,7 @@ mod assets;
 mod blocking;
 mod cache;
 mod capabilities;
+mod checksums;
 mod classify;
 mod cli;
 mod config;

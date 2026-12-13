@@ -3,6 +3,7 @@
 
 mod assets;
 mod capabilities;
+mod checksums;
 mod choosing;
 mod classify;
 mod current;

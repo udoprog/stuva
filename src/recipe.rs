@@ -24,8 +24,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use rust_embed::RustEmbed;
 
-pub use self::heuristics::Heuristics;
 use self::heuristics::Parsed;
+pub use self::heuristics::{Covers, Heuristics};
 use self::patch::Merged;
 use crate::expose;
 use crate::fs::{Filesystem, Kind, optional};

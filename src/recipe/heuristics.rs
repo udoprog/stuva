@@ -6,11 +6,14 @@ use relative_path::{RelativePath, RelativePathBuf};
 use serde::Deserialize;
 
 use crate::capabilities::Capabilities;
+use crate::checksums::Algorithm;
 use crate::strategy::without_exe;
 use crate::tree::confine;
 
 /// Stands for what completions are for.
 const COMMAND: &str = "{command}";
+/// Stands for what checksums are of.
+const ASSET: &str = "{asset}";
 
 /// What is dealt with in some other way than by linking to it.
 const RESERVED: &[&str] = &["applications", "stuva"];
@@ -46,6 +49,7 @@ struct Files {
     inside: Option<Vec<String>>,
     to: Option<String>,
     capabilities: Option<Vec<String>>,
+    algorithm: Option<Algorithm>,
 }
 
 /// What files are.
@@ -66,6 +70,8 @@ enum Is {
     Shared,
     /// Programs that need to do some of what only root can.
     Privileged,
+    /// Files in a release with the checksums of others.
+    Checksums,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -99,6 +105,24 @@ pub struct Heuristics {
     shared: Vec<(RelativePathBuf, RelativePathBuf)>,
     /// What programs are called, and the capabilities that they need.
     privileged: Vec<(Vec<Pattern>, Capabilities)>,
+    checksums: Vec<(Checksums, Algorithm)>,
+}
+
+/// What files with checksums are called.
+#[derive(Debug, Clone)]
+enum Checksums {
+    /// What comes before and after the name of the file that it is for.
+    One(String, String),
+    Many(Pattern),
+}
+
+/// What a file has the checksums of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Covers {
+    /// Only the file that it is named after.
+    One,
+    /// Any of the files in the release.
+    Many,
 }
 
 #[derive(Debug, Clone)]
@@ -167,6 +191,7 @@ impl Heuristics {
                 completions,
                 shared,
                 privileged,
+                checksums,
             } = heuristics.clone();
 
             out.internal.extend(internal);
@@ -176,6 +201,7 @@ impl Heuristics {
             out.completions.extend(completions);
             out.shared.extend(shared);
             out.privileged.extend(privileged);
+            out.checksums.extend(checksums);
         }
 
         out
@@ -197,6 +223,7 @@ impl Heuristics {
             inside,
             to,
             capabilities,
+            algorithm,
         } = files;
 
         if patterns.is_empty() {
@@ -213,6 +240,10 @@ impl Heuristics {
 
         if *is != Is::Privileged && capabilities.is_some() {
             bail!("`capabilities` is only for what is \"privileged\"");
+        }
+
+        if *is != Is::Checksums && algorithm.is_some() {
+            bail!("`algorithm` is only for what is \"checksums\"");
         }
 
         match is {
@@ -243,6 +274,14 @@ impl Heuristics {
                     .map_err(anyhow::Error::msg)?;
 
                 self.privileged.push((names(patterns)?, capabilities));
+            }
+            Is::Checksums => {
+                let algorithm =
+                    algorithm.context("`algorithm` is missing for what is \"checksums\"")?;
+
+                for text in patterns {
+                    self.checksums.push((Checksums::parse(text)?, algorithm));
+                }
             }
             Is::Shared => {
                 let to = to
@@ -279,6 +318,32 @@ impl Heuristics {
         let mut all = self.privileged.iter();
         let (_, capabilities) = all.find(|(patterns, _)| is_program(patterns, name))?;
         Some(*capabilities)
+    }
+
+    /// What `file` in a release has checksums of, going by its name, if it can
+    /// have that of another one that is called `asset`. There is one for every
+    /// algorithm that they can be calculated with, with the best one first.
+    pub fn checksums(&self, file: &str, asset: &str) -> Vec<(Covers, Algorithm)> {
+        if file == asset {
+            return Vec::new();
+        }
+
+        let found = self.checksums.iter().filter_map(|(checksums, algorithm)| {
+            let (matches, covers) = match checksums {
+                Checksums::One(before, after) => (
+                    file.eq_ignore_ascii_case(&format!("{before}{asset}{after}")),
+                    Covers::One,
+                ),
+                Checksums::Many(pattern) => (pattern.matches_with(file, PROGRAMS), Covers::Many),
+            };
+
+            matches.then_some((covers, *algorithm))
+        });
+
+        let mut found = found.collect::<Vec<_>>();
+        found.sort();
+        found.dedup();
+        found
     }
 
     /// Whether something belongs to someone else than the project.
@@ -337,6 +402,26 @@ impl Heuristics {
     pub fn shared(&self) -> impl Iterator<Item = (&RelativePath, &RelativePath)> {
         let shared = self.shared.iter();
         shared.map(|(from, to)| (from.as_relative_path(), to.as_relative_path()))
+    }
+}
+
+impl Checksums {
+    fn parse(text: &str) -> Result<Self> {
+        let Some((before, after)) = text.split_once(ASSET) else {
+            let mut patterns = names(&[text.to_owned()])?;
+            let pattern = patterns.pop().context("there is no pattern")?;
+            return Ok(Self::Many(pattern));
+        };
+
+        let rest = format!("{before}{after}");
+
+        if rest.is_empty() || rest.contains(['*', '?', '[', '{', '/']) {
+            bail!(
+                "{text:?} has to have something other than one {ASSET} in it, which can't be a pattern"
+            );
+        }
+
+        Ok(Self::One(before.to_owned(), after.to_owned()))
     }
 }
 
