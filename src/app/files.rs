@@ -1,0 +1,342 @@
+//! Choosing what to do with what is added or changed in a package.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use anyhow::{Result, bail};
+
+use super::editor::{discard, edit};
+use super::{App, SHOWN};
+use crate::blocking::run_blocking;
+use crate::db::{FileRow, Install};
+use crate::kept::listing::{self, Row};
+use crate::kept::{self, Decision, Difference, Matcher, Rules};
+use crate::system::Env;
+use crate::unpack::Change;
+
+/// What is different in any version of a package.
+struct Found {
+    name: String,
+    rules: Rules,
+    /// What came with any of them.
+    files: Vec<FileRow>,
+    /// What is different by path, and the versions that it is in.
+    differences: BTreeMap<String, (Difference, BTreeSet<String>)>,
+    /// Whether there is more than one version.
+    several: bool,
+}
+
+impl Found {
+    fn undecided(&self, change: Change) -> impl Iterator<Item = &str> {
+        let all = self.differences.values().map(|(difference, _)| difference);
+
+        all.filter(move |d| d.decision.is_none() && d.change == change)
+            .map(|d| d.path.as_str())
+    }
+
+    /// Everything that there is to decide about, with what is undecided first.
+    fn rows(&self) -> Vec<Row> {
+        let mut out = Vec::new();
+
+        for group in kept::group_added(self.undecided(Change::Added), &self.files) {
+            let mut path = group.path().to_owned();
+            let matcher = Matcher::new(&path);
+            let is_dir = group.files().is_some();
+
+            let files = self
+                .undecided(Change::Added)
+                .filter(|file| match is_dir {
+                    true => matcher.closeness(file).is_some(),
+                    false => *file == path,
+                })
+                .collect::<Vec<_>>();
+
+            let note = self.note(&files);
+
+            if is_dir {
+                path.push('/');
+            }
+
+            out.push(Row {
+                path,
+                decision: None,
+                note,
+                files: if is_dir { owned(&files) } else { Vec::new() },
+            });
+        }
+
+        for change in [Change::Modified, Change::Missing] {
+            out.extend(self.undecided(change).map(|path| Row {
+                path: path.to_owned(),
+                decision: None,
+                note: self.note(&[path]),
+                files: Vec::new(),
+            }));
+        }
+
+        for (decision, rules) in [
+            (Decision::Keep, &self.rules.keep),
+            (Decision::Ignore, &self.rules.ignore),
+        ] {
+            for rule in rules.iter().collect::<BTreeSet<_>>() {
+                let matcher = Matcher::new(rule);
+                let all = self.differences.values().map(|(difference, _)| difference);
+
+                let files = all
+                    .filter(|d| d.decision == Some(decision))
+                    .map(|d| d.path.as_str())
+                    .filter(|path| matcher.closeness(path).is_some())
+                    .collect::<Vec<_>>();
+
+                let is_itself = matches!(files.as_slice(), [file] if file == rule);
+
+                out.push(Row {
+                    path: rule.clone(),
+                    decision: Some(decision),
+                    note: self.note(&files),
+                    files: if is_itself { Vec::new() } else { owned(&files) },
+                });
+            }
+        }
+
+        out
+    }
+
+    /// Tell what there is to know about some files.
+    fn note(&self, paths: &[&str]) -> String {
+        let found = paths.iter().filter_map(|path| self.differences.get(*path));
+        let mut counts = [
+            (Change::Added, 0),
+            (Change::Modified, 0),
+            (Change::Missing, 0),
+        ];
+        let mut versions = BTreeSet::new();
+
+        for (difference, of) in found {
+            versions.extend(of.iter().map(String::as_str));
+
+            for (change, count) in &mut counts {
+                *count += usize::from(*change == difference.change);
+            }
+        }
+
+        let counts = counts.iter().filter(|(_, count)| *count > 0);
+
+        let mut note = counts
+            .map(|(change, count)| {
+                let what = match change {
+                    Change::Added => "extra",
+                    change => change.as_str(),
+                };
+
+                match count {
+                    1 => what.to_owned(),
+                    count => format!("{count} {what}"),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        if note.is_empty() {
+            return String::from("nothing there right now");
+        }
+
+        if self.several {
+            let versions = versions.into_iter().collect::<Vec<_>>().join(", ");
+            note.push_str(&format!(" in {versions}"));
+        }
+
+        note
+    }
+}
+
+fn owned(files: &[&str]) -> Vec<String> {
+    files.iter().map(|&file| file.to_owned()).collect()
+}
+
+impl App {
+    /// Look at what is different in every version of a package.
+    async fn found(&self, spec: &str) -> Result<Found> {
+        let installs = self.package(spec).await?;
+
+        let Some(name) = installs.first().map(|i| i.name.clone()) else {
+            bail!("{spec} is not installed");
+        };
+
+        let rules = self.db.rules(&name).await?;
+        let task = self.ui.task("Checking", name.as_str());
+
+        let mut out = Found {
+            name,
+            rules: rules.clone(),
+            files: Vec::new(),
+            differences: BTreeMap::new(),
+            several: installs.len() > 1,
+        };
+
+        for install in &installs {
+            let Install { name, version, .. } = install;
+            task.subject(format!("{name} {version}"));
+
+            let (files, differences) = self
+                .differences(install, rules.clone(), false, None)
+                .await?;
+
+            out.files.extend(files);
+
+            for difference in differences {
+                let path = difference.path.clone();
+                let new = || (difference.clone(), BTreeSet::new());
+                let (known, versions) = out.differences.entry(path).or_insert_with(new);
+
+                // It only is extra if none of them came with it, and it is only
+                // missing if it is so in all of them.
+                let rank = |change| match change {
+                    Change::Missing => 0,
+                    Change::Added => 1,
+                    Change::Modified => 2,
+                };
+
+                if rank(difference.change) > rank(known.change) {
+                    known.change = difference.change;
+                }
+
+                versions.insert(version.clone());
+            }
+        }
+
+        Ok(out)
+    }
+
+    /// The paths of everything that is not from the archive of a package, and
+    /// that nothing has been decided about.
+    pub async fn extra(&self, spec: &str) -> Result<Vec<String>> {
+        let found = self.found(spec).await?;
+        let groups = kept::group_added(found.undecided(Change::Added), &found.files);
+        let paths = groups.iter().map(|group| group.path().to_owned());
+        Ok(paths.collect())
+    }
+
+    /// Fail because there is nothing that tells which files to decide about,
+    /// with which ones they could be.
+    pub async fn which_files(&self, spec: &str, verb: &str) -> Result<()> {
+        let found = self.found(spec).await?;
+        let name = &found.name;
+        let added = kept::group_added(found.undecided(Change::Added), &found.files);
+
+        let mut lines = added
+            .iter()
+            .map(|group| match group.files() {
+                Some(files) => format!("\n  {}/ ({files} extra)", group.path()),
+                None => format!("\n  {} (extra)", group.path()),
+            })
+            .collect::<Vec<_>>();
+
+        lines.extend(
+            found
+                .undecided(Change::Modified)
+                .map(|path| format!("\n  {path} (modified)")),
+        );
+
+        let shown = lines.iter().take(SHOWN).cloned().collect::<String>();
+
+        let more = match lines.len().checked_sub(SHOWN) {
+            Some(more @ 1..) => format!("\n  and {more} more"),
+            _ => String::new(),
+        };
+
+        let undecided = match lines.is_empty() {
+            true => String::from("\nnothing in it is undecided"),
+            false => format!("\nthese are undecided:{shown}{more}"),
+        };
+
+        bail!(
+            "name what to {verb} in {name}, use --extra for everything that is extra, or use `stuva files edit {name}` to choose in an editor{undecided}"
+        );
+    }
+
+    /// Have the user decide about what is added or changed in a package in their
+    /// editor. Returns what is decided differently.
+    pub async fn edit_files(
+        &self,
+        env: &Env,
+        spec: &str,
+    ) -> Result<(String, Vec<(String, Option<Decision>)>)> {
+        let found = self.found(spec).await?;
+        let name = found.name.clone();
+
+        if !self.ui.can_ask() {
+            bail!(
+                "there is no terminal to edit {name} in, use `stuva files keep|ignore|forget {name} <path>` instead"
+            );
+        }
+
+        // It gets the terminal to itself.
+        self.ui.close();
+
+        let mut text = listing::write(&name, &found.rows());
+
+        let decided = loop {
+            let (env, file, before) = (env.clone(), format!("{name}.conf"), text);
+            let (edited, dir) = run_blocking(move || edit(&env, &file, &before)).await?;
+
+            match listing::parse(&name, &edited) {
+                Ok(decided) => {
+                    discard(Some(dir));
+                    break decided;
+                }
+                Err(e) => {
+                    self.ui.error(&e);
+                    let ui = self.ui.clone();
+
+                    let again =
+                        run_blocking(move || Ok(ui.confirm("Go back to editing it?")?)).await?;
+
+                    if again != Some(true) {
+                        bail!(
+                            "nothing was changed, and what you wrote is still in {}",
+                            dir.display()
+                        );
+                    }
+
+                    discard(Some(dir));
+                    text = edited;
+                }
+            }
+        };
+
+        let current = |path: &String| {
+            if found.rules.keep.contains(path) {
+                Some(Decision::Keep)
+            } else if found.rules.ignore.contains(path) {
+                Some(Decision::Ignore)
+            } else {
+                None
+            }
+        };
+
+        let mut decided = decided.into_iter().collect::<Vec<_>>();
+        decided.retain(|(path, decision)| current(path) != *decision);
+        Ok((name, decided))
+    }
+}
+
+/// What to tell that was decided.
+pub(super) fn describe(name: &str, decided: &[(String, Option<Decision>)]) -> String {
+    let mut parts = Vec::new();
+
+    for (decision, first, then) in [
+        (Some(Decision::Keep), "Keeping", "keeping"),
+        (Some(Decision::Ignore), "Ignoring", "ignoring"),
+        (None, "Forgot about", "forgot about"),
+    ] {
+        let paths = decided.iter().filter(|(_, d)| *d == decision);
+        let paths = paths.map(|(path, _)| path.as_str()).collect::<Vec<_>>();
+
+        if !paths.is_empty() {
+            let verb = if parts.is_empty() { first } else { then };
+            parts.push(format!("{verb} {}", paths.join(", ")));
+        }
+    }
+
+    format!("{} in {name}", parts.join("; "))
+}

@@ -514,7 +514,8 @@ async fn entries_that_are_not_exposed() {
 async fn lists_tell_where_to_look() {
     let env = Env::new().await;
     let entry = "use `stuva entry info <name>`";
-    let files = "use `stuva files keep|ignore|forget <package> <path>`";
+    let files =
+        "use `stuva files edit <package>` or `stuva files keep|ignore|forget <package> <path>`";
 
     for (args, hint) in [(["entry", "list"], entry), (["files", "list"], files)] {
         assert!(!env.ok(&args).await.stderr.contains(hint));

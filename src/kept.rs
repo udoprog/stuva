@@ -15,6 +15,8 @@
 //! the install that is switched to, and only loses the old one once the switch
 //! has been recorded.
 
+pub mod listing;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -234,6 +236,15 @@ pub struct Group {
 }
 
 impl Group {
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// The number of files if it is a directory.
+    pub fn files(&self) -> Option<usize> {
+        self.files
+    }
+
     /// Describe the group to the user, which still has to be made safe to
     /// print.
     pub fn describe(&self) -> String {
@@ -252,6 +263,20 @@ pub fn group<'a>(paths: impl IntoIterator<Item = &'a str>, rows: &[FileRow]) -> 
     /// of them.
     const MANY: usize = 3;
 
+    group_by(paths, rows, MANY)
+}
+
+/// Group paths only by the directories that are not from the archive, so that
+/// what is decided about a group is not about anything which is.
+pub fn group_added<'a>(paths: impl IntoIterator<Item = &'a str>, rows: &[FileRow]) -> Vec<Group> {
+    group_by(paths, rows, usize::MAX)
+}
+
+fn group_by<'a>(
+    paths: impl IntoIterator<Item = &'a str>,
+    rows: &[FileRow],
+    many: usize,
+) -> Vec<Group> {
     let unpacked = rows
         .iter()
         .flat_map(|row| row.path.match_indices('/').map(move |(at, _)| (row, at)))
@@ -280,7 +305,7 @@ pub fn group<'a>(paths: impl IntoIterator<Item = &'a str>, rows: &[FileRow]) -> 
     let mut out = Vec::new();
 
     for (parent, paths) in files {
-        if parent.is_empty() || paths.len() <= MANY {
+        if parent.is_empty() || paths.len() <= many {
             out.extend(paths.into_iter().map(|path| Group {
                 path: path.to_owned(),
                 files: None,
@@ -870,7 +895,7 @@ fn copy(fs: &dyn Filesystem, from: &Path, to: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Decision, Group, Rules, arguments, group};
+    use super::{Decision, Group, Rules, arguments, group, group_added};
     use crate::db::FileRow;
 
     fn rules(keep: &[&str], ignore: &[&str]) -> Rules {
@@ -958,5 +983,10 @@ mod tests {
 
         assert_eq!(arguments(&groups), " a bin/1 bin/2 lib lib/new mods 'z z'");
         assert_eq!(arguments(&group(["-a"], &rows)), " ./-a");
+
+        assert_eq!(
+            arguments(&group_added(paths, &rows)),
+            " a bin/1 bin/2 lib/1 lib/2 lib/3 lib/4 lib/new mods 'z z'"
+        );
     }
 }

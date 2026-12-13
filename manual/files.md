@@ -67,15 +67,58 @@ warning: game: game.ini is the one that was kept, and the one which came with th
 If something that is moved changes how a program is run, such as an icon of your
 own, the scripts, desktop entries and icons of the package are made again.
 
+## Deciding in an editor
+
+You don't have to remember what the files are called. `stuva files edit` opens a
+list of them in your editor, which is what `VISUAL` or `EDITOR` is set to:
+
+```text
+> stuva files edit game
+undecided game.ini     # undecided, extra
+undecided logs/        # undecided, extra
+#           logs/today.log
+undecided mods/        # undecided, 2 extra
+#           mods/hats.dat
+#           mods/map.dat
+undecided options.ini  # undecided, modified
+```
+
+Change the first word of a line, then save and close:
+
+| Word | What happens |
+|-|-|
+| `keep` or `k` | It is kept |
+| `ignore` or `i` | It is ignored |
+| `undecided` or `u` | What was decided is forgotten |
+
+What comes after the `#` is what it was when you opened it. Files that are `extra`
+did not come with the package. What you already have decided on is in there as
+well, and you can add lines of your own with other paths or patterns.
+
+Nothing happens to lines that you remove or leave as they are, so remove
+everything if you change your mind. If there is a mistake in it then nothing is
+changed, and you can go back to correct it.
+
+To decide on everything that is extra at once, use `--extra`:
+
+```sh
+stuva files ignore game --extra
+```
+
+This leaves what you already have decided on as it is, and files that came with the
+package but have changed. If all of a directory is extra then it is about the
+directory, and so also about what is added to it later. `stuva files keep` has the
+same option.
+
 ## Telling what to keep
 
 Paths are relative to the directory of the install. One of a directory is about
 everything in it, including what is not there yet, so `mods` also keeps the mods
 that you add later. They can be patterns, where `*` is anything other than a
-`/`, and don't depend on case:
+`/`, and don't depend on case. There can be any number of them:
 
 ```sh
-stuva files keep game 'saves/*.dat'
+stuva files keep game 'saves/*.dat' game.ini
 ```
 
 If several are about the same file, the most specific one goes first. This keeps
@@ -104,7 +147,7 @@ game  1.2  ignored  added     logs/today.log
 game  1.3  kept     modified  game.ini
 game  1.3  kept     added     mods/hats.dat
 game  1.3  kept     added     mods/map.dat
-· use `stuva files keep|ignore|forget <package> <path>` to change what is decided
+· use `stuva files edit <package>` or `stuva files keep|ignore|forget <package> <path>` to change what is decided
 ```
 
 Those which you have not decided on are `undecided`. `stuva info` has a summary

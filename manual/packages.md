@@ -365,6 +365,7 @@ fd 10.5.2: ok
 ripgrep 14.1.0: changed
   modified README.md
 ripgrep 16.0.0: ok
+· use `stuva files edit ripgrep` to choose what to keep or ignore out of what has changed
 ```
 
 Files can be `modified`, `missing` or `added`. What is exposed can be `missing`
@@ -392,7 +393,8 @@ fd 10.5.2: changed
 ```
 
 Files that you have decided to [keep or ignore](files.md) are supposed to be
-different, so they are listed without it being an error.
+different, so they are listed without it being an error. `stuva files edit`
+[opens a list of them](files.md#deciding-in-an-editor) to do that in.
 
 What the files are compared to, such as their checksums, is shown by [`stuva
 files info`](files.md#what-is-stored-about-them).

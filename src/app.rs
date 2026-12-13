@@ -4,6 +4,8 @@ pub mod assets;
 pub mod capabilities;
 mod classify;
 mod current;
+mod editor;
+mod files;
 mod icon;
 mod inspect;
 mod moved;
@@ -2679,12 +2681,7 @@ impl App {
 
     /// Decide about what is added or changed in a package. What is kept is
     /// brought along to the install in use, if it is in another one.
-    pub async fn decide(
-        &self,
-        spec: &str,
-        paths: &[String],
-        decision: Option<Decision>,
-    ) -> Result<()> {
+    pub async fn decide(&self, spec: &str, paths: &[(String, Option<Decision>)]) -> Result<()> {
         let _guard = self.commit.lock().await;
 
         let installs = self.package(spec).await?;
@@ -2697,7 +2694,7 @@ impl App {
         let rules_before = rules.clone();
         let mut decided = Vec::new();
 
-        for text in paths {
+        for (text, decision) in paths {
             let path = inside(&name, text)?;
 
             let other = |rule: &String| *rule != path;
@@ -2715,16 +2712,18 @@ impl App {
                 ),
             }
 
-            decided.push(path);
+            decided.push((path, *decision));
         }
 
+        let changed = decided.iter().map(|(path, _)| path.clone());
+
         let mut edits = Edits {
-            settings: edit::decisions(&decided, &rules_before, &rules),
+            settings: edit::decisions(&changed.collect::<Vec<_>>(), &rules_before, &rules),
             ..Edits::default()
         };
 
         let task = self.ui.task("Looking", name.as_str());
-        let is_kept = decision == Some(Decision::Keep);
+        let is_kept = decided.iter().any(|(_, d)| *d == Some(Decision::Keep));
 
         // Find out if it can be moved along before anything is decided.
         if is_kept {
@@ -2734,13 +2733,7 @@ impl App {
 
         self.db.decide(name.clone(), rules.clone()).await?;
 
-        let what = decided.join(", ");
-
-        let done = match decision {
-            Some(Decision::Keep) => format!("Keeping {what} in {name}"),
-            Some(Decision::Ignore) => format!("Ignoring {what} in {name}"),
-            None => format!("Forgot about {what} in {name}"),
-        };
+        let done = files::describe(&name, &decided);
 
         // What is exposed can be made from what is moved along, or from what has
         // been changed in place.

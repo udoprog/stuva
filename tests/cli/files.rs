@@ -944,3 +944,199 @@ async fn conflicts_do_not_move_what_is_kept(way: Way) {
     env.ok(&["use", "app@2.0", "--force"]).await;
     env.runs_in("2.0").await;
 }
+
+/// What an editor is given, which is put next to everything else.
+fn editing(env: &mut Env, script: &str) -> std::path::PathBuf {
+    let seen = std::env::temp_dir().join(format!(
+        "stuva-test-{}-{:p}",
+        std::process::id(),
+        &raw const *env
+    ));
+    let command = format!("f() {{ cat \"$1\" > '{}'; {script}; }}; f", seen.display());
+    env.vars.retain(|(name, _)| *name != "EDITOR");
+    env.vars.push(("EDITOR", command));
+    seen
+}
+
+fn take(path: &Path) -> String {
+    let text = std::fs::read_to_string(path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    text
+}
+
+#[tokio::test]
+async fn decides_in_an_editor() {
+    let mut env = Env::new().await;
+    env.install_app().await;
+    let edit = &["files", "edit", "app"];
+    env.fails(
+        edit,
+        "use `stuva files keep|ignore|forget app <path>` instead",
+    )
+    .await;
+
+    env.ok(&["files", "keep", "app", "*.cfg"]).await;
+    env.save("1.0/user.cfg", "1");
+    env.save("1.0/app.ini", "mine");
+    env.save("1.0/logs/a.log", "a");
+    env.save("1.0/logs/b.log", "b");
+    env.save("1.0/data/save #1", "1");
+
+    let change = "perl -pi -e 's/^undecided (.*logs)/i $1/; s/^undecided (.*save)/k $1/; s/^keep/u/' \"$1\"; echo 'ignore cache/*.tmp' >> \"$1\"";
+    let seen = editing(&mut env, change);
+
+    // Nothing is decided on if it is only tried out.
+    let output = env.answer(&["files", "edit", "app", "--dry-run"], "").await;
+    assert!(output.ok, "{output:#?}");
+    let text = take(&seen);
+    let rows = text.lines().filter(|line| !line.starts_with('#'));
+
+    assert_eq!(
+        rows.collect::<Vec<_>>(),
+        [
+            "",
+            "undecided \"data/save #1\"  # undecided, extra",
+            "undecided logs/           # undecided, 2 extra",
+            "undecided app.ini         # undecided, modified",
+            "",
+            "keep      *.cfg           # kept, extra",
+            "",
+        ],
+        "{text}"
+    );
+
+    for line in ["#           logs/a.log", "#           user.cfg"] {
+        assert!(text.lines().any(|other| other == line), "{text}");
+    }
+
+    let output = env.answer(edit, "").await;
+    let expected = "✓ Keeping data/save #1; ignoring cache/*.tmp, logs; forgot about *.cfg in app\n  *.cfg: kept -> undecided\n  cache/*.tmp: undecided -> ignored\n  data/save #1: undecided -> kept\n  logs: undecided -> ignored\n";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+    take(&seen);
+
+    let expected = "app  1.0  undecided  modified  app.ini\napp  1.0  kept       added     data/save #1\napp  1.0  ignored    added     logs/a.log\napp  1.0  ignored    added     logs/b.log\napp  1.0  undecided  added     user.cfg\n";
+    assert_eq!(env.ok(&["files", "ls"]).await.stdout, expected);
+
+    // Neither leaving it as it is nor removing everything changes anything.
+    for script in ["true", "true > \"$1\""] {
+        let seen = editing(&mut env, script);
+        let output = env.answer(edit, "").await;
+        assert!(output.ok, "{output:#?}");
+        let same = "nothing was changed in app";
+        assert!(output.stderr.contains(same), "{output:#?}");
+        assert!(take(&seen).contains("\nignore    logs "), "{script}");
+        assert_eq!(env.ok(&["files", "ls"]).await.stdout, expected);
+    }
+
+    let seen = editing(&mut env, "false");
+    let output = env.answer(edit, "").await;
+    assert!(!output.ok && output.stderr.contains("did not succeed"));
+    take(&seen);
+}
+
+#[tokio::test]
+async fn mistakes_in_an_editor_can_be_corrected() {
+    let mut env = Env::new().await;
+    env.install_app().await;
+    env.save("1.0/a", "a");
+    env.save("1.0/b", "b");
+    let edit = &["files", "edit", "app"];
+
+    // The first time it makes a mistake, and then corrects it.
+    let script = "perl -pi -e 's/^undecided a/keep a/; s/^(ignroe|undecided) b/$1 eq \"ignroe\" ? \"ignore b\" : \"ignroe b\"/e' \"$1\"";
+    let seen = editing(&mut env, script);
+    let output = env.answer(edit, "y\n").await;
+    assert!(output.ok, "{output:#?}");
+    let expected = "expected keep, ignore or undecided, but got ignroe";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+    let expected = "✓ Keeping a; ignoring b in app\n";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+    assert!(take(&seen).contains("\nkeep a "));
+
+    let seen = editing(&mut env, "echo nope >> \"$1\"");
+    let output = env.answer(edit, "n\n").await;
+    assert!(!output.ok, "{output:#?}");
+    let (_, dir) = output.stderr.split_once("is still in ").unwrap();
+    let dir = Path::new(dir.trim());
+    let text = std::fs::read_to_string(dir.join("app.conf")).unwrap();
+    assert!(text.ends_with("nope\n"), "{text}");
+    std::fs::remove_dir_all(dir).unwrap();
+    take(&seen);
+}
+
+#[tokio::test]
+async fn extra_files() {
+    let env = Env::new().await;
+    env.install_app().await;
+
+    for name in ["keep", "ignore"] {
+        let output = env.ok(&["files", name, "app", "--extra"]).await;
+        let expected = "there is nothing extra in app that is undecided";
+        assert!(output.stderr.contains(expected), "{output:#?}");
+    }
+
+    env.ok(&["files", "keep", "app", "logs/keep"]).await;
+    env.save("1.0/app.ini", "mine");
+    env.save("1.0/logs/a", "a");
+    env.save("1.0/logs/keep", "b");
+
+    // There are so many of them that they would otherwise be told about as
+    // `data`, which also has something that came with it.
+    for n in 1..=5 {
+        env.save(&format!("1.0/data/{n}"), "n");
+    }
+
+    let output = env
+        .fails(&["files", "ignore", "app"], "name what to ignore in app")
+        .await;
+    for expected in [
+        "`stuva files edit app`",
+        "\n  logs/ (1 extra)",
+        "\n  data/5 (extra)",
+        "\n  app.ini (modified)",
+    ] {
+        assert!(output.stderr.contains(expected), "{output:#?}");
+    }
+
+    let output = env
+        .ok(&["files", "ignore", "app", "x", "y", "--extra"])
+        .await;
+    let expected = "✓ Ignoring x, y, data/1, data/2, data/3, data/4, data/5, logs in app\n";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+
+    // Neither what is kept nor what came with it is ignored.
+    env.save("1.0/data/info", "changed");
+    let output = env.ok(&["files", "ls"]).await.stdout;
+    for expected in [
+        "undecided  modified  app.ini\n",
+        "undecided  modified  data/info\n",
+        "kept       added     logs/keep\n",
+        "ignored    added     logs/a\n",
+    ] {
+        assert!(output.contains(expected), "{output}");
+    }
+}
+
+#[tokio::test]
+async fn verifying_tells_how_to_decide() {
+    let env = Env::new().await;
+    env.install_app().await;
+    env.release("tool", "1.0");
+    env.ok(&["install", "owner/tool"]).await;
+    assert!(!env.ok(&["verify"]).await.stderr.contains("files edit"));
+
+    env.save("1.0/notes", "a");
+    let output = env.run(&["verify"]).await;
+    let expected = "use `stuva files edit app` to choose";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+
+    env.put(env.package("tool/1.0/notes"), "a");
+    let output = env.run(&["verify"]).await;
+    let expected = "use `stuva files edit <package>` to choose";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+
+    for name in ["app", "tool"] {
+        env.ok(&["files", "ignore", name, "--extra"]).await;
+    }
+    assert!(!env.ok(&["verify"]).await.stderr.contains("files edit"));
+}

@@ -1,5 +1,6 @@
 //! The command line.
 
+use std::collections::BTreeSet;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -392,7 +393,8 @@ impl Command {
             }
             | Self::Files {
                 command:
-                    FilesCommand::Keep { dry, .. }
+                    FilesCommand::Edit { dry, .. }
+                    | FilesCommand::Keep { dry, .. }
                     | FilesCommand::Ignore { dry, .. }
                     | FilesCommand::Forget { dry, .. },
             }
@@ -427,6 +429,17 @@ impl Command {
 
 #[derive(Subcommand)]
 enum FilesCommand {
+    /// Decide about files in your editor.
+    ///
+    /// It has a list of what is extra, changed or already decided on, where you
+    /// change the word in front of each of them. How that works is told in there.
+    /// The editor is what VISUAL or EDITOR is set to.
+    Edit {
+        /// The name of the package.
+        package: String,
+        #[command(flatten)]
+        dry: DryRunArgs,
+    },
     /// Keep files or directories when switching to another version.
     ///
     /// Those which are in another version than the one in use are moved to it,
@@ -435,9 +448,14 @@ enum FilesCommand {
         /// The name of the package.
         package: String,
         /// What to keep, relative to the directory of the install. This can
-        /// also be a pattern, where `*` is anything other than a `/`.
-        #[arg(required = true, value_name = "PATH")]
+        /// also be a pattern, where `*` is anything other than a `/`. There can
+        /// be any number of them.
+        #[arg(value_name = "PATH")]
         paths: Vec<String>,
+        /// Keep every extra file that nothing has been decided about, which are
+        /// those that did not come with the package.
+        #[arg(long)]
+        extra: bool,
         #[command(flatten)]
         dry: DryRunArgs,
     },
@@ -446,8 +464,12 @@ enum FilesCommand {
         /// The name of the package.
         package: String,
         /// What to ignore, like for `stuva files keep`.
-        #[arg(required = true, value_name = "PATH")]
+        #[arg(value_name = "PATH")]
         paths: Vec<String>,
+        /// Ignore every extra file that nothing has been decided about, which
+        /// are those that did not come with the package.
+        #[arg(long)]
+        extra: bool,
         #[command(flatten)]
         dry: DryRunArgs,
     },
@@ -1309,12 +1331,33 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
             }
         },
         Command::Files { command } => {
-            let (package, paths, decision) = match command {
-                FilesCommand::Keep { package, paths, .. } => (package, paths, Some(Decision::Keep)),
-                FilesCommand::Ignore { package, paths, .. } => {
-                    (package, paths, Some(Decision::Ignore))
+            let (package, mut paths, decision, extra) = match command {
+                // Nothing has to be locked while it is being edited.
+                FilesCommand::Edit { package, .. } => {
+                    let (name, decided) = app.edit_files(env, &package).await?;
+
+                    if decided.is_empty() {
+                        tracing::info!("nothing was changed in {name}");
+                        return Ok(true);
+                    }
+
+                    let _lock = app.lock().await?;
+                    app.decide(&name, &decided).await?;
+                    return Ok(true);
                 }
-                FilesCommand::Forget { package, paths, .. } => (package, paths, None),
+                FilesCommand::Keep {
+                    package,
+                    paths,
+                    extra,
+                    ..
+                } => (package, paths, Some(Decision::Keep), extra),
+                FilesCommand::Ignore {
+                    package,
+                    paths,
+                    extra,
+                    ..
+                } => (package, paths, Some(Decision::Ignore), extra),
+                FilesCommand::Forget { package, paths, .. } => (package, paths, None, false),
                 FilesCommand::Info { package, paths } => {
                     let text = info::files(&app, &package, &paths).await?;
                     ui.close();
@@ -1342,7 +1385,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
 
                     if any {
                         tracing::info!(
-                            "use `stuva files keep|ignore|forget <package> <path>` to change what is decided"
+                            "use `stuva files edit <package>` or `stuva files keep|ignore|forget <package> <path>` to change what is decided"
                         );
                     }
 
@@ -1350,8 +1393,28 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 }
             };
 
+            if paths.is_empty() && !extra {
+                let verb = match decision {
+                    Some(Decision::Keep) => "keep",
+                    _ => "ignore",
+                };
+
+                app.which_files(&package, verb).await?;
+            }
+
             let _lock = app.lock().await?;
-            app.decide(&package, &paths, decision).await?;
+
+            if extra {
+                paths.extend(app.extra(&package).await?);
+            }
+
+            if paths.is_empty() {
+                tracing::info!("there is nothing extra in {package} that is undecided");
+                return Ok(true);
+            }
+
+            let decided = paths.into_iter().map(|path| (path, decision));
+            app.decide(&package, &decided.collect::<Vec<_>>()).await?;
             Ok(true)
         }
         Command::Rm {
@@ -1421,6 +1484,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
             let mut ok = true;
             let mut out = String::new();
             let mut errors = Vec::new();
+            let mut changed = BTreeSet::new();
 
             for result in results {
                 let verified = match result {
@@ -1435,6 +1499,10 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 let clean = verified.changes.is_empty() && verified.links.is_empty();
                 let state = if clean { "ok" } else { "changed" };
                 out.push_str(&format!("{} {}: {state}\n", install.name, install.version));
+
+                if !verified.changes.is_empty() {
+                    changed.insert(install.name.clone());
+                }
 
                 for (path, change) in &verified.changes {
                     out.push_str(&format!("  {:<9}{}\n", change.as_str(), sanitize(path)));
@@ -1455,6 +1523,19 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
             }
 
             ui.print(&out);
+
+            let name = match changed.len() {
+                0 => None,
+                1 => changed.first().map(String::as_str),
+                _ => Some("<package>"),
+            };
+
+            if let Some(name) = name {
+                tracing::info!(
+                    "use `stuva files edit {name}` to choose what to keep or ignore out of what has changed"
+                );
+            }
+
             Ok(finish(ui, errors) && ok)
         }
         Command::Outdated { packages, pre } => {
