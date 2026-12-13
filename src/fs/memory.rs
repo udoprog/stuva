@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsString;
 use std::io::{self, Cursor, ErrorKind, Write};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -92,12 +92,29 @@ fn next_id() -> u64 {
 }
 
 /// The time in nanoseconds since the Unix epoch.
+///
+/// Always moves forward, since `SystemTime::now` only has microsecond
+/// resolution on macOS and consecutive in-memory operations can otherwise share
+/// a timestamp.
 pub(super) fn now() -> i64 {
-    SystemTime::now()
+    static LAST: AtomicI64 = AtomicI64::new(0);
+
+    let time = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()
         .and_then(|time| i64::try_from(time.as_nanos()).ok())
-        .unwrap_or_default()
+        .unwrap_or_default();
+
+    let mut last = LAST.load(Ordering::Relaxed);
+
+    loop {
+        let next = time.max(last.saturating_add(1));
+
+        match LAST.compare_exchange_weak(last, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return next,
+            Err(current) => last = current,
+        }
+    }
 }
 
 pub(super) fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

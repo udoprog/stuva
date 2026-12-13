@@ -573,3 +573,14 @@ fn fails() {
 
     fs.remove_file(Path::new("/b")).unwrap();
 }
+
+#[test]
+fn clock_moves_forward() {
+    let fs = MemoryFs::new();
+    fs.put("/a", b"a").unwrap();
+    fs.put("/b", b"b").unwrap();
+
+    let a = fs.metadata(Path::new("/a")).unwrap().changed;
+    let b = fs.metadata(Path::new("/b")).unwrap().changed;
+    assert!(b > a);
+}
