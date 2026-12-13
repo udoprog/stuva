@@ -21,6 +21,8 @@ const VERB: u16 = 12;
 const BAR: u16 = 32;
 /// The width of what is written after progress bars.
 const STATS: u16 = 34;
+/// How long something goes on for before telling how long that has been.
+const SLOW: Duration = Duration::from_secs(3);
 
 impl Tone {
     fn symbol(self) -> &'static str {
@@ -207,8 +209,27 @@ fn task(frame: &mut Frame<'_>, task: &State, area: Rect, elapsed: Duration, colo
     frame.render_widget(Paragraph::new(Span::styled(spinner, accent)), spin_area);
     frame.render_widget(Paragraph::new(Span::styled(verb, bold)), verb_area);
 
+    let note = if counts {
+        String::new()
+    } else if total > 0 {
+        format!("  {done} of {total}")
+    } else if spent >= SLOW {
+        format!("  {}s", spent.as_secs())
+    } else {
+        String::new()
+    };
+
+    // There is no point in a number without knowing what it is about.
     let room = usize::from(subject_area.width.saturating_sub(1));
-    frame.render_widget(Paragraph::new(shorten(&subject, room)), subject_area);
+    let left = room.checked_sub(note.len()).filter(|left| *left >= 8);
+    let (room, note) = left.map_or((room, String::new()), |left| (left, note));
+
+    let text = Text::from(vec![
+        Span::raw(shorten(&subject, room)),
+        Span::styled(note, dim),
+    ]);
+
+    frame.render_widget(Paragraph::new(text), subject_area);
 
     if bar_area.width > 0 {
         let ratio = (done as f64 / total as f64).clamp(0.0, 1.0);
@@ -326,6 +347,28 @@ mod tests {
                 "⠋ Inspecting   fd",
             ]
         );
+    }
+
+    #[test]
+    fn items() {
+        let list = [
+            state("Checking", "for updates", 1, 4, false),
+            state("Requesting", "fd", 0, 0, false),
+        ];
+
+        if let Some(at) = Instant::now().checked_sub(Duration::from_secs(12)) {
+            super::lock(&list[1].phase).started = at;
+        }
+
+        assert_eq!(
+            draw(80, 2, &list),
+            [
+                "⠋ Checking     for updates  1 of 4               25% ━━━━━━─────────────────────",
+                "⠋ Requesting   fd  12s",
+            ]
+        );
+
+        assert_eq!(draw(24, 1, &list[..1]), ["⠋ Checking     for upd…"]);
     }
 
     #[test]

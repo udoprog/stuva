@@ -1129,8 +1129,13 @@ impl App {
                         bail!("--pick-release requires an interactive terminal");
                     }
 
-                    let releases = self.github.releases(&repo).await?;
-                    let latest_tag = self.github.latest(&repo).await.ok().map(|r| r.tag_name);
+                    let releases = self.github.releases(&repo, task).await?;
+                    let latest_tag = self
+                        .github
+                        .latest(&repo, task)
+                        .await
+                        .ok()
+                        .map(|r| r.tag_name);
                     let current = options.previous.as_ref().and_then(|i| i.tag.as_deref());
 
                     let Some((picked, pattern)) = self
@@ -1149,9 +1154,9 @@ impl App {
 
                     (picked, Some(pattern))
                 } else if let Some(tag) = &tag {
-                    (self.github.tagged(&repo, tag).await?, None)
+                    (self.github.tagged(&repo, tag, task).await?, None)
                 } else if let Some(pattern) = &options.release {
-                    let releases = self.github.releases(&repo).await?;
+                    let releases = self.github.releases(&repo, task).await?;
                     let picked =
                         github::pick_release(&releases, &repo, pattern, options.prereleases)?
                             .clone();
@@ -1164,10 +1169,11 @@ impl App {
                     };
                     (picked, remembered)
                 } else {
-                    match self.github.latest(&repo).await {
+                    match self.github.latest(&repo, task).await {
                         Ok(release) => (release, None),
                         Err(err) => {
-                            let releases = self.github.releases(&repo).await.unwrap_or_default();
+                            let releases =
+                                self.github.releases(&repo, task).await.unwrap_or_default();
                             let available =
                                 releases.iter().filter(|r| !r.draft).collect::<Vec<_>>();
 
@@ -1558,10 +1564,14 @@ impl App {
 
         let task = self.ui.task("Resolving", package);
 
-        let release = match self.github.latest(repo).await {
+        let release = match self.github.latest(repo, &task).await {
             Ok(release) => release,
             Err(err) => match install.tag.as_deref() {
-                Some(tag) => self.github.tagged(repo, tag).await.map_err(|_| err)?,
+                Some(tag) => self
+                    .github
+                    .tagged(repo, tag, &task)
+                    .await
+                    .map_err(|_| err)?,
                 None => return Err(err),
             },
         };
@@ -1743,7 +1753,7 @@ impl App {
         }
 
         let task = self.ui.task("Resolving", package);
-        let releases = self.github.releases(repo).await?;
+        let releases = self.github.releases(repo, &task).await?;
 
         let (chosen_pattern, matched_tag) = if let Some(pattern) = pattern {
             let trimmed = pattern.trim().to_owned();
@@ -1769,7 +1779,12 @@ impl App {
                 );
             }
 
-            let latest_tag = self.github.latest(repo).await.ok().map(|r| r.tag_name);
+            let latest_tag = self
+                .github
+                .latest(repo, &task)
+                .await
+                .ok()
+                .map(|r| r.tag_name);
 
             let Some((release, pattern)) = self
                 .pick_release_interactive(
@@ -4634,19 +4649,48 @@ impl App {
             }
         }
 
+        // Not all of them are looked for at the same time, so this is what tells
+        // how many there are left.
+        let all = (newest.len() > 1).then(|| {
+            let all = self.ui.task("Checking", "for updates");
+            all.items("Checking", newest.len());
+            all
+        });
+
         let results = self
-            .parallel(newest.into_values().collect(), |app, install| async move {
-                let task = app.ui.task("Looking up", install.name.as_str());
-                let result = app.outdated_one(&install, prereleases).await;
-                drop(task);
-                result.with_context(|| format!("could not look for updates to {}", install.name))
+            .parallel(newest.into_values().collect(), |app, install| {
+                let all = all.as_ref().map(Task::counter);
+
+                async move {
+                    let mut what = format!("{} {}", install.name, install.version);
+
+                    if let Some(repo) = &install.repo {
+                        what.push_str(&format!(" from {repo}"));
+                    }
+
+                    let task = app.ui.task("Looking up", what);
+                    let result = app.outdated_one(&install, prereleases, &task).await;
+                    drop(task);
+
+                    if let Some(all) = all {
+                        all.advance(1);
+                    }
+
+                    result
+                        .with_context(|| format!("could not look for updates to {}", install.name))
+                }
             })
             .await?;
 
         Ok(results.into_iter().filter_map(Result::transpose).collect())
     }
 
-    async fn outdated_one(&self, install: &Install, prereleases: bool) -> Result<Option<Update>> {
+    async fn outdated_one(
+        &self,
+        install: &Install,
+        prereleases: bool,
+        task: &Task,
+    ) -> Result<Option<Update>> {
         let (Some(repo), Some(tag)) = (&install.repo, &install.tag) else {
             tracing::debug!("{} is not from GitHub", install.name);
             return Ok(None);
@@ -4661,7 +4705,7 @@ impl App {
             return Ok(None);
         }
 
-        let releases = self.github.releases(repo).await?;
+        let releases = self.github.releases(repo, task).await?;
 
         let policy = self.db.policy(&install.name).await?;
 

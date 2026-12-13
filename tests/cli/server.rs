@@ -6,6 +6,8 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -40,6 +42,8 @@ struct State {
     downloads: usize,
     /// Accepted Bearer tokens (if set, other tokens receive 401).
     valid_tokens: Vec<String>,
+    /// Whether the API compresses what it responds with, if asked to.
+    compress: bool,
     /// Bearer tokens seen on incoming API requests.
     seen_auth: Vec<Option<String>>,
 }
@@ -90,6 +94,11 @@ impl Server {
         self.state.lock().unwrap().seen_auth.clone()
     }
 
+    /// Compress what the API responds with, for those that ask for it.
+    pub fn compress(&self) {
+        self.state.lock().unwrap().compress = true;
+    }
+
     pub fn file(&self, name: &str, data: Vec<u8>) {
         let mut state = self.state.lock().unwrap();
         state.files.insert(name.to_owned(), data);
@@ -131,6 +140,7 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
 
     let mut matches = None;
     let mut auth = None;
+    let mut gzip = false;
 
     loop {
         let mut line = String::new();
@@ -145,6 +155,8 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
                 matches = Some(value.trim().to_owned());
             } else if name.eq_ignore_ascii_case("authorization") {
                 auth = value.trim().strip_prefix("Bearer ").map(str::to_owned);
+            } else if name.eq_ignore_ascii_case("accept-encoding") {
+                gzip = value.contains("gzip");
             }
         }
     }
@@ -190,6 +202,9 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
         }
     };
 
+    // Files are sent as they are, which clients must not have to ask for.
+    assert!(!gzip || path.starts_with("/api/"), "{path}");
+    gzip &= state.compress;
     drop(state);
 
     let (status, body) = match found {
@@ -199,9 +214,17 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
         None => ("404 Not Found", Vec::new()),
     };
 
+    let (encoding, body) = if gzip {
+        let mut out = GzEncoder::new(Vec::new(), Compression::fast());
+        out.write_all(&body).unwrap();
+        ("Content-Encoding: gzip\r\n", out.finish().unwrap())
+    } else {
+        ("", body)
+    };
+
     write!(
         stream,
-        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nETag: \"{etag}\"\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status}\r\n{encoding}Content-Length: {}\r\nETag: \"{etag}\"\r\nConnection: close\r\n\r\n",
         body.len()
     )
     .unwrap();

@@ -647,6 +647,11 @@ impl Task {
         self.enter(verb, 0, false);
     }
 
+    /// Move on to something that deals with a number of things.
+    pub fn items(&self, verb: &'static str, total: usize) {
+        self.enter(verb, total as u64, false);
+    }
+
     /// Move on to something that deals with a number of bytes, which is zero
     /// if it is not known.
     pub fn bytes(&self, verb: &'static str, total: u64) {

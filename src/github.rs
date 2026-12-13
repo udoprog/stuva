@@ -1,12 +1,14 @@
 //! Reading releases from GitHub, and picking what to download from them.
 
 use core::cmp::Ordering;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 use anyhow::{Context, Result, bail};
+use flate2::read::GzDecoder;
 use glob::{MatchOptions, Pattern};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
+use reqwest::header::{ACCEPT_ENCODING, CONTENT_ENCODING};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 
@@ -16,6 +18,7 @@ use crate::fs::Filesystem;
 use crate::identify::{self, Parsed, Tag};
 use crate::platform::{Host, Libc, Platform};
 use crate::system::Env;
+use crate::ui::Task;
 use crate::version;
 
 /// The environment variables which might have a token, in order of preference.
@@ -189,7 +192,7 @@ impl Github {
         };
 
         let response: RateLimitResponse = self
-            .get_with("rate_limit", auth)
+            .get_with("rate_limit", auth, None)
             .await?
             .context("GitHub did not return rate limit information")?;
 
@@ -200,29 +203,29 @@ impl Github {
     }
 
     /// The release which is marked as the latest one.
-    pub async fn latest(&self, repo: &str) -> Result<Release> {
-        self.get(&format!("repos/{repo}/releases/latest"))
+    pub async fn latest(&self, repo: &str, task: &Task) -> Result<Release> {
+        self.get(&format!("repos/{repo}/releases/latest"), task)
             .await?
             .with_context(|| format!("{repo} does not exist or has no releases"))
     }
 
     /// The release of a tag.
-    pub async fn tagged(&self, repo: &str, tag: &str) -> Result<Release> {
+    pub async fn tagged(&self, repo: &str, tag: &str, task: &Task) -> Result<Release> {
         let encoded = utf8_percent_encode(tag, NON_ALPHANUMERIC);
-        self.get(&format!("repos/{repo}/releases/tags/{encoded}"))
+        self.get(&format!("repos/{repo}/releases/tags/{encoded}"), task)
             .await?
             .with_context(|| format!("{repo} has no release tagged {tag}"))
     }
 
     /// The most recent releases.
-    pub async fn releases(&self, repo: &str) -> Result<Vec<Release>> {
-        self.get(&format!("repos/{repo}/releases?per_page=100"))
+    pub async fn releases(&self, repo: &str, task: &Task) -> Result<Vec<Release>> {
+        self.get(&format!("repos/{repo}/releases?per_page=100"), task)
             .await?
             .with_context(|| format!("{repo} does not exist"))
     }
 
     /// Request something, with `None` being that it does not exist.
-    async fn get<T>(&self, path: &str) -> Result<Option<T>>
+    async fn get<T>(&self, path: &str, task: &Task) -> Result<Option<T>>
     where
         T: for<'de> Deserialize<'de>,
     {
@@ -230,13 +233,14 @@ impl Github {
             .token
             .as_ref()
             .map(|(token, source)| (token.as_str(), Some(*source)));
-        self.get_with(path, auth).await
+        self.get_with(path, auth, Some(task)).await
     }
 
     async fn get_with<T>(
         &self,
         path: &str,
         auth: Option<(&str, Option<TokenSource>)>,
+        task: Option<&Task>,
     ) -> Result<Option<T>>
     where
         T: for<'de> Deserialize<'de>,
@@ -244,17 +248,24 @@ impl Github {
         let url = format!("{}/{path}", self.api);
         tracing::debug!("requesting {url}");
 
+        if let Some(task) = task {
+            task.phase("Requesting");
+        }
+
         let mut request = self
             .client
             .get(&url)
             .header("Accept", "application/vnd.github+json")
+            // Releases are a tenth of the size like this. The client does not do
+            // it for us, since it would for what is downloaded as well.
+            .header(ACCEPT_ENCODING, "gzip")
             .header("X-GitHub-Api-Version", "2022-11-28");
 
         if let Some((token, _)) = auth {
             request = request.bearer_auth(token);
         }
 
-        let response = request
+        let mut response = request
             .send()
             .await
             .with_context(|| format!("requesting {url}"))?;
@@ -299,10 +310,38 @@ impl Github {
             _ => {}
         }
 
-        let body = response
-            .bytes()
+        if let Some(task) = task {
+            task.bytes("Reading", response.content_length().unwrap_or_default());
+        }
+
+        let is_compressed = response
+            .headers()
+            .get(CONTENT_ENCODING)
+            .is_some_and(|encoding| encoding == "gzip");
+
+        let mut body = Vec::new();
+
+        while let Some(chunk) = response
+            .chunk()
             .await
-            .with_context(|| format!("requesting {url}"))?;
+            .with_context(|| format!("requesting {url}"))?
+        {
+            body.extend_from_slice(&chunk);
+
+            if let Some(task) = task {
+                task.advance(chunk.len() as u64);
+            }
+        }
+
+        if is_compressed {
+            let mut text = Vec::new();
+
+            GzDecoder::new(&*body)
+                .read_to_end(&mut text)
+                .with_context(|| format!("reading the response from {url}"))?;
+
+            body = text;
+        }
 
         serde_json::from_slice(&body)
             .map(Some)

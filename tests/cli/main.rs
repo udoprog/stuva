@@ -1832,3 +1832,15 @@ async fn menu_entries_do_not_replace_others() {
     assert!(env.bin().is_empty());
     assert_eq!(env.ok(&["list"]).await.stdout, "");
 }
+
+#[tokio::test]
+async fn reads_compressed_responses() {
+    let env = Env::new().await;
+    env.server.compress();
+    env.release("tool", "1.0");
+    env.ok(&["install", "owner/tool"]).await;
+    env.release("tool", "2.0");
+    assert!(env.ok(&["outdated"]).await.stdout.contains("2.0"));
+    env.ok(&["update"]).await;
+    assert_eq!(env.read(env.path("bin/tool")), program("2.0"));
+}
