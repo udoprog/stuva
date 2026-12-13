@@ -95,6 +95,9 @@
 //!   can add it to your menu of applications, and remembers what you decided.
 //!   `stuva wine list` shows every Wine and Proton that you have, and you can
 //!   choose which one to run each program with, and where it keeps its saves.
+//! * **Programs don't have to run as root.** If one needs to do some of what only
+//!   root can, such as capturing network traffic, stuva can give it the
+//!   [capabilities] for that. It asks you first.
 //! * **It shows what it changes.** When you change how something is run, you see which
 //!   files were created or removed, and a diff of the scripts and desktop entries
 //!   that are different. With `--dry-run` you see it without anything being changed.
@@ -114,6 +117,7 @@
 //! it can be replaced with one that is in memory. There are no promises of it
 //! being stable.
 //!
+//! [capabilities]: https://udoprog.github.io/stuva/#/manual/entrypoints
 //! [installing]: https://udoprog.github.io/stuva/#/manual/installing
 //! [manual]: https://udoprog.github.io/stuva/#/manual/
 //! [site]: https://udoprog.github.io/stuva/

@@ -5,10 +5,12 @@ files in it are called. `chrome-sandbox` is not something that you want to run,
 and `completions/rg.fish` is for `rg` in fish. What stuva knows about names like
 that is in its recipes.
 
-A recipe is never about a specific package. It applies to everything that you
+A recipe goes by what files are called, and applies to everything that you
 install, so you can tell stuva about something once instead of [for each
-package](strategies.md#what-each-file-is-for). You can add your own, and change
-or disable those that are built in.
+package](strategies.md#what-each-file-is-for). Some of the names are of specific
+programs, since nothing else tells [which capabilities a program
+needs](#programs-that-need-capabilities). You can add your own recipes, and
+change or disable those that are built in.
 
 ## Seeing what there is
 

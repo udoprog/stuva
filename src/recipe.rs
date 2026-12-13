@@ -1,8 +1,11 @@
 //! Recipes, which tell what files are by what they are called.
 //!
-//! A recipe is a TOML file with a description, and is never about a specific
-//! project. Those in the `recipes` directory are built in. The user can add to
-//! them, change them and disable them, all of which is files in a directory:
+//! A recipe is a TOML file with a description. It goes by what files are called,
+//! and applies to everything that is installed. Some of those names are of
+//! specific programs, since nothing else tells which capabilities a program needs.
+//!
+//! Those in the `recipes` directory are built in. The user can add to them, change
+//! them and disable them, all of which is files in a directory:
 //!
 //! * `<name>.toml` is a recipe of their own.
 //! * `<name>.patch` is what they have changed in one that is built in, see

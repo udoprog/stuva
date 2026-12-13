@@ -30,7 +30,8 @@ This is all it takes:
 4. [Programs for Windows](windows.md): installing what is only published for
    Windows, and running it through Wine or Proton.
 5. [Choosing what to run](entrypoints.md): naming what to run in a package
-   yourself, for when stuva can't tell or you want something else.
+   yourself, for when stuva can't tell or you want something else, and giving
+   programs capabilities, so that they can do some of what only root can.
 
 ## Getting to know it
 
