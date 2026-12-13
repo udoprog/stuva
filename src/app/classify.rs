@@ -91,7 +91,7 @@ impl App {
         };
 
         let edits = self
-            .change_entrypoints(&install, &exposure, changes, None, force)
+            .change_entrypoints(&install, &exposure, changes, None, force.into())
             .await?;
 
         let done = match after.classified.get(&path) {

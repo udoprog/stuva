@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 
-use super::{App, Changes, STAGING};
+use super::{App, Changes, Force, STAGING};
 use crate::blocking::run_blocking;
 use crate::current::{self, Base, CURRENT, How, Merge, Snapshot, Switch, Tree};
 use crate::db::{FileRow, Install, InstallId};
@@ -715,7 +715,9 @@ impl App {
             let entrypoints = self.db.entrypoints(name).await?;
             let exposure = self.exposure(&active, entrypoints).await?;
 
-            self.change(&active, &exposure, Changes::default(), None, false)
+            let force = Force::with_use(&active);
+
+            self.change(&active, &exposure, Changes::default(), None, force)
                 .await
                 .map(drop)
         };

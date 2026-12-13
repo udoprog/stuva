@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 
-use super::App;
 use super::icon::in_current_dir;
+use super::{App, Force};
 use crate::assets::{self, Address, Asset, Kind, clean_name};
 use crate::blocking::run_blocking;
 use crate::db::{Changes, Db};
@@ -315,9 +315,15 @@ impl App {
         let entrypoints = self.db.entrypoints(package).await?;
         let exposure = self.exposure(install, entrypoints).await?;
 
-        self.change_entrypoints(install, &exposure, Changes::default(), None, false)
-            .await
-            .map(Some)
+        self.change_entrypoints(
+            install,
+            &exposure,
+            Changes::default(),
+            None,
+            Force::with_use(install),
+        )
+        .await
+        .map(Some)
     }
 }
 

@@ -705,6 +705,7 @@ impl ChoiceArgs {
         app: &App,
         system: &System,
         package: &str,
+        is_new: bool,
     ) -> Result<(Choices, Option<Picked>)> {
         let picked = match self.icon {
             Some(path) => Some(app.choose_icon(&system.env, package, path).await?),
@@ -717,7 +718,7 @@ impl ChoiceArgs {
         };
 
         let prefix = match self.prefix {
-            Some(prefix) => Some(app.choose_prefix(&system.env, prefix).await?),
+            Some(prefix) => Some(app.choose_prefix(&system.env, prefix, is_new).await?),
             None => None,
         };
 
@@ -1125,6 +1126,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 let options = Options {
                     ask: true,
                     pick: true,
+                    bare: true,
                     ..Options::default()
                 };
 
@@ -1170,6 +1172,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                     ask: true,
                     pick_release: true,
                     prereleases: pre,
+                    bare: true,
                     ..Options::default()
                 };
 
@@ -1256,7 +1259,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 dry: _,
             } => {
                 let _lock = app.lock().await?;
-                let (choices, icon) = choices.choices(&app, system, &package).await?;
+                let (choices, icon) = choices.choices(&app, system, &package, true).await?;
 
                 let options = AddOptions {
                     name,
@@ -1283,7 +1286,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 dry: _,
             } => {
                 let _lock = app.lock().await?;
-                let (choices, icon) = choices.choices(&app, system, &package).await?;
+                let (choices, icon) = choices.choices(&app, system, &package, false).await?;
 
                 let options = EditOptions {
                     reset,

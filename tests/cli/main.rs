@@ -12,6 +12,7 @@ mod edits;
 mod entrypoints;
 mod files;
 mod fixtures;
+mod hints;
 mod icons;
 mod info;
 mod inspect;
@@ -1520,7 +1521,7 @@ async fn warnings_show_what_can_be_done() {
             "tool 1.0 has changed since it was installed:   notes.txt (added)",
             "Hint: use `stuva files keep tool notes.txt` to keep what was added or changed in the version that is in use, or `stuva files ignore tool notes.txt` if it does not matter",
             "Hint: use `stuva files edit tool` to choose for each of them",
-            "Hint: use --force to remove it anyway",
+            "Hint: use `stuva prune tool --force` to remove it anyway",
             "Hint: use `stuva prune` to try again",
         ]
     );

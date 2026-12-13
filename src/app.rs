@@ -46,8 +46,8 @@ use crate::entry::{
     self, Choices, Entrypoint, Entrypoints, Exposure, File, Missing, Modified, Names, Origin,
     Wanted,
 };
-use crate::error::{self, Error, Message, fail};
-use crate::expose::{self, Occupant, Ready};
+use crate::error::{self, Command, Error, Message, fail};
+use crate::expose::{self, Occupant, Ready, argument};
 use crate::fs::{Filesystem, Kind, Lock, StagedFs, optional};
 use crate::github::{self, Github, Pick};
 use crate::hint::{self, hint};
@@ -111,6 +111,8 @@ pub struct Options {
     pub allow_missing: Vec<String>,
     /// Replace what is in the way.
     pub force: bool,
+    /// Whether the command that is run has no options for any of this.
+    pub bare: bool,
     /// Ask about what has not been decided yet.
     pub ask: bool,
     /// The install that is being updated.
@@ -135,6 +137,46 @@ impl Options {
         Pick {
             filter: self.asset.as_deref(),
             previous: previous.and_then(|i| Some((i.asset.as_deref()?, i.version.as_str()))),
+            instead: None,
+        }
+    }
+
+    /// What has the options of `stuva install`, which is `command` unless that
+    /// is what is run.
+    fn command(&self, command: impl FnOnce() -> String) -> Command {
+        match self.bare || self.previous.is_some() {
+            true => Command::Other(command().into()),
+            false => Command::This,
+        }
+    }
+}
+
+/// Whether to replace what is in the way.
+#[derive(Debug, Clone)]
+enum Force {
+    Yes,
+    /// What to run to have it replaced.
+    No(Command),
+}
+
+impl Force {
+    /// For what has no such option, but that only exposes an install which is in
+    /// use or about to be, like `stuva use` does.
+    fn with_use(install: &Install) -> Self {
+        let Install { name, version, .. } = install;
+        let spec = format!("{name}@{version}");
+        Self::No(Command::Other(
+            format!("stuva use {}", argument(&spec)).into(),
+        ))
+    }
+}
+
+/// For what does have the option.
+impl From<bool> for Force {
+    fn from(force: bool) -> Self {
+        match force {
+            true => Self::Yes,
+            false => Self::No(Command::This),
         }
     }
 }
@@ -585,6 +627,45 @@ impl App {
         self.install_resolved(resolved, options, task).await
     }
 
+    /// The command which installs what is being installed, for options to be added
+    /// to.
+    fn install_command(
+        &self,
+        resolved: &Resolved,
+        identity: &Identity,
+        cached: &Cached,
+        options: &Options,
+    ) -> String {
+        let mut command = match (&identity.name, &identity.version) {
+            (Some(name), Some(version)) => {
+                let origin = hint::Origin {
+                    name: &name.value,
+                    version: &version.value,
+                    url: &cached.row.url,
+                    repo: resolved.repo.as_deref(),
+                    tag: resolved.tag.as_deref(),
+                    asset: resolved.asset.as_deref(),
+                };
+
+                hint::install(origin, &self.host, true)
+            }
+            _ => match (&resolved.repo, &resolved.tag) {
+                (Some(repo), Some(tag)) => install_release(repo, tag),
+                _ => format!("stuva install {}", argument(&cached.row.url)),
+            },
+        };
+
+        // What was picked does not have to be what would be.
+        if options.pick
+            && let Some(pattern) = &resolved.asset_pattern
+            && !command.contains(" --asset ")
+        {
+            command.push_str(&format!(" --asset {}", argument(pattern)));
+        }
+
+        command
+    }
+
     async fn install_resolved(
         &self,
         resolved: Resolved,
@@ -602,9 +683,16 @@ impl App {
             coming,
         } = inspected;
 
+        let command = options
+            .command(|| self.install_command(&resolved, &inspection.identity, &cached, options));
+
         if !inspection.is_installable() {
             let (description, hints) = inspection.describe(&self.dirs);
-            fail!(Message::UnknownArchive { description, hints });
+            fail!(Message::UnknownArchive {
+                description,
+                hints,
+                command
+            });
         }
 
         let Inspection {
@@ -656,7 +744,8 @@ impl App {
             fail!(Message::OtherSource {
                 other: from(&other.repo),
                 this: from(&resolved.repo),
-                name
+                name,
+                command
             });
         }
 
@@ -665,7 +754,11 @@ impl App {
             .find(|i| i.version == version && !options.force);
 
         if same.is_some_and(|same| same.sha256 != cached.row.sha256) {
-            fail!(Message::OtherArchive { name, version });
+            fail!(Message::OtherArchive {
+                name,
+                version,
+                command
+            });
         }
 
         // Another one out of the same bundle has the same name and version.
@@ -685,9 +778,19 @@ impl App {
             tree = scanned;
 
             if !is_same {
-                fail!(Message::OtherInBundle { name, version });
+                fail!(Message::OtherInBundle {
+                    name,
+                    version,
+                    command
+                });
             }
         }
+
+        // An update does have the option for this.
+        let allows = match options.previous {
+            Some(..) => Command::This,
+            None => command.clone(),
+        };
 
         let place = Place {
             name: &name,
@@ -719,8 +822,8 @@ impl App {
                 .collect::<Vec<_>>();
 
             if policy != before || !added.is_empty() {
-                let mut changes =
-                    agreed(&name, &version, &exposure.missing, &options.allow_missing)?;
+                let missing = &exposure.missing;
+                let mut changes = agreed(&name, &version, missing, &options.allow_missing, allows)?;
                 changes.add = added;
 
                 let done = if policy != before {
@@ -754,7 +857,7 @@ impl App {
                 };
 
                 let _guard = self.commit.lock().await;
-                let edits = self.expose_again(same, install, &exposure).await?;
+                let edits = self.expose_again(same, install, &exposure, command).await?;
                 forgotten(&name, &exposure.missing);
                 unused(&name, &version, &exposure.automatic);
                 task.done_with(done, edits.describe());
@@ -768,7 +871,14 @@ impl App {
             }
 
             let _guard = self.commit.lock().await;
-            let edits = self.switch(same, false, &options.allow_missing).await?;
+
+            let force = match &command {
+                Command::This => Force::No(command),
+                Command::Other(..) => Force::with_use(same),
+            };
+
+            let allowed = &options.allow_missing;
+            let edits = self.switch(same, force, allowed, allows).await?;
             task.done_with(
                 format!("Switched to {name} {version}, which was already installed"),
                 edits.describe(),
@@ -776,7 +886,8 @@ impl App {
             return Ok(());
         }
 
-        let mut changes = agreed(&name, &version, &exposure.missing, &options.allow_missing)?;
+        let missing = &exposure.missing;
+        let mut changes = agreed(&name, &version, missing, &options.allow_missing, allows)?;
         changes.add = added;
 
         let n = self.stage();
@@ -839,7 +950,12 @@ impl App {
             .await?;
 
         // Find out about conflicts before anything is changed.
-        self.check(&name, &ready, options.force).await?;
+        let force = match options.force {
+            true => Force::Yes,
+            false => Force::No(command),
+        };
+
+        self.check(&name, &ready, force).await?;
 
         let exposed_before = self.placed(&name).await?;
 
@@ -1051,6 +1167,8 @@ impl App {
             place.version,
             &exposure.missing,
             &options.allow_missing,
+            // Only `stuva install` can name any.
+            Command::This,
         )?;
 
         let mut entrypoints = self.db.entrypoints(place.name).await?;
@@ -1207,9 +1325,11 @@ impl App {
                                     .take(10)
                                     .map(|r| format!("\n  {}", r.tag_name))
                                     .collect::<String>();
+                                let command = options.command(|| format!("stuva install {repo}"));
                                 fail!(Message::NoLatest {
                                     repo: repo.to_string(),
-                                    tags
+                                    tags,
+                                    command
                                 });
                             } else {
                                 return Err(err.into());
@@ -1928,7 +2048,7 @@ impl App {
     ) -> Result<(github::Asset, Option<Platform>, Option<String>)> {
         let pick = Pick {
             filter: options.asset.as_deref(),
-            previous: None,
+            ..Pick::default()
         };
 
         let windows_only = github::only_for_windows(release, &self.host, pick);
@@ -1938,7 +2058,17 @@ impl App {
             platform = self.ask_for_windows(&what, task).await?;
         }
 
-        match self.pick(release, options, platform) {
+        let instead = match options.command(|| install_release(repo, &release.tag_name)) {
+            Command::Other(command) => Some(command),
+            Command::This => None,
+        };
+
+        let pick = Pick {
+            instead: instead.as_deref(),
+            ..options.pick()
+        };
+
+        match github::pick(release, &self.target(platform), pick) {
             Ok(asset) => Ok((asset.clone(), platform, None)),
             Err(_)
                 if options.ask
@@ -1955,7 +2085,7 @@ impl App {
                     None => bail!("asset selection cancelled"),
                 }
             }
-            Err(err) => Err(err),
+            Err(err) => Err(err.into()),
         }
     }
 
@@ -2821,7 +2951,13 @@ impl App {
             }
 
             let edits = self
-                .change_entrypoints(install, &exposure, Changes::default(), None, false)
+                .change_entrypoints(
+                    install,
+                    &exposure,
+                    Changes::default(),
+                    None,
+                    Force::with_use(install),
+                )
                 .await?;
 
             anyhow::Ok(edits.files)
@@ -2955,7 +3091,7 @@ impl App {
         install: &Install,
         links: &[Link],
         names: &Names,
-        force: bool,
+        force: Force,
     ) -> Result<(Arc<[Ready]>, Before)> {
         let name = &install.name;
         let dir = self.live(install).await?;
@@ -2971,7 +3107,7 @@ impl App {
     }
 
     /// Make sure that nothing is in the way.
-    async fn check(&self, name: &str, ready: &[Ready], force: bool) -> Result<()> {
+    async fn check(&self, name: &str, ready: &[Ready], force: Force) -> Result<()> {
         let occupants = {
             let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
             let name = name.to_owned();
@@ -2987,7 +3123,7 @@ impl App {
         };
 
         let mut conflicts = Vec::new();
-        let mut replaceable = false;
+        let mut replaceable = None;
 
         for (ready, occupant) in ready.iter().zip(occupants) {
             let text = path_text(&ready.path)?;
@@ -3002,10 +3138,11 @@ impl App {
             match occupant {
                 Occupant::Nothing | Occupant::Ours => {}
                 Occupant::Directory => conflicts.push(format!("{text} is a directory")),
-                Occupant::Other if force => {}
                 Occupant::Other => {
-                    conflicts.push(format!("{text} exists"));
-                    replaceable = true;
+                    if let Force::No(command) = &force {
+                        conflicts.push(format!("{text} exists"));
+                        replaceable = Some(command.clone());
+                    }
                 }
             }
         }
@@ -3148,6 +3285,7 @@ impl App {
         same: &Install,
         mut install: NewInstall,
         exposure: &Exposure,
+        command: Command,
     ) -> Result<Edits> {
         let name = install.name.clone();
         let version = install.version.clone();
@@ -3158,7 +3296,7 @@ impl App {
             exposure,
             changes: &install.changes,
             policy: &install.policy,
-            force: false,
+            force: Force::No(command),
         };
 
         let Prepared {
@@ -3317,19 +3455,21 @@ impl App {
         Ok(())
     }
 
-    /// Switch to another install. Returns what is different because of it.
+    /// Switch to another install. What has `--allow-missing` is `allows`. Returns
+    /// what is different because of it.
     async fn switch(
         &self,
         install: &Install,
-        force: bool,
+        force: Force,
         allow_missing: &[String],
+        allows: Command,
     ) -> Result<Edits> {
         let Install { name, version, .. } = install;
         self.check_there(name, version).await?;
 
         let entrypoints = self.db.entrypoints(name).await?;
         let exposure = self.exposure(install, entrypoints).await?;
-        let changes = agreed(name, version, &exposure.missing, allow_missing)?;
+        let changes = agreed(name, version, &exposure.missing, allow_missing, allows)?;
 
         let edits = self
             .change(install, &exposure, changes, None, force)
@@ -3406,7 +3546,7 @@ impl App {
         exposure: &Exposure,
         changes: Changes,
         picked: Option<Picked>,
-        force: bool,
+        force: Force,
     ) -> Result<Edits> {
         let result = self
             .change_exposed(install, exposure, changes, picked, force)
@@ -3423,7 +3563,7 @@ impl App {
         exposure: &Exposure,
         changes: Changes,
         picked: Option<Picked>,
-        force: bool,
+        force: Force,
     ) -> Result<Edits> {
         let Install { name, version, .. } = install;
         let policy = self.db.policy(name).await?;
@@ -3515,7 +3655,7 @@ impl App {
         exposure: &Exposure,
         changes: Changes,
         picked: Option<Picked>,
-        force: bool,
+        force: Force,
     ) -> Result<Edits> {
         let edits = self
             .change(install, exposure, changes, picked, force)
@@ -3763,7 +3903,13 @@ impl App {
         }
 
         let edits = self
-            .change_entrypoints(&install, &exposure, changes, options.icon, options.force)
+            .change_entrypoints(
+                &install,
+                &exposure,
+                changes,
+                options.icon,
+                options.force.into(),
+            )
             .await?;
 
         if let Some(link) = link {
@@ -3950,7 +4096,13 @@ impl App {
         }
 
         let edits = self
-            .change_entrypoints(&install, &exposure, changes, options.icon, options.force)
+            .change_entrypoints(
+                &install,
+                &exposure,
+                changes,
+                options.icon,
+                options.force.into(),
+            )
             .await?;
 
         if let Some(link) = link {
@@ -4167,7 +4319,13 @@ impl App {
 
         let exposure = self.exposure(&install, entrypoints).await?;
         let edits = self
-            .change_entrypoints(&install, &exposure, changes, None, false)
+            .change_entrypoints(
+                &install,
+                &exposure,
+                changes,
+                None,
+                Force::with_use(&install),
+            )
             .await?;
 
         // What it was used instead of.
@@ -4299,7 +4457,9 @@ impl App {
         let Install { name, version, .. } = install;
         let task = self.ui.task("Switching", format!("{name} {version}"));
         let _guard = self.commit.lock().await;
-        let edits = self.switch(install, force, allow_missing).await?;
+        let edits = self
+            .switch(install, force.into(), allow_missing, Command::This)
+            .await?;
         task.done_with(format!("Using {name} {version}"), edits.describe());
         Ok(())
     }
@@ -4307,6 +4467,7 @@ impl App {
     /// Remove installs of one package. Nothing is removed if any of them is
     /// refused.
     pub async fn remove(&self, installs: &[Install], force: bool) -> Vec<Result<()>> {
+        let force = Force::from(force);
         let _guard = self.commit.lock().await;
 
         let mut removable = Vec::new();
@@ -4314,7 +4475,7 @@ impl App {
         let mut errors = Vec::new();
 
         for install in installs {
-            match self.check_removable(install, installs, force).await {
+            match self.check_removable(install, installs, &force).await {
                 Ok(task) => removable.push((install, task)),
                 Err(e) => {
                     refused.push(install.version.as_str());
@@ -4443,14 +4604,14 @@ impl App {
         &self,
         install: &Install,
         removing: &[Install],
-        force: bool,
+        force: &Force,
     ) -> Result<Task> {
         let Install { name, version, .. } = install;
         let task = self.ui.task("Checking", format!("{name} {version}"));
 
-        if force {
+        let Force::No(command) = force else {
             return Ok(task);
-        }
+        };
 
         let rules = self.db.rules(name).await?;
         let (files, differences) = self.compare(install, rules, &task).await?;
@@ -4544,10 +4705,11 @@ impl App {
 
         fail!(Message::HasChanged {
             name: name.clone(),
-            version: version.clone(),
+            version: version.as_str().into(),
             changes: list.into(),
             undecided: undecided.map(String::into_boxed_str),
-            other: moved.map(String::into_boxed_str)
+            other: moved.map(String::into_boxed_str),
+            command: command.clone()
         });
     }
 
@@ -4568,10 +4730,18 @@ impl App {
     /// Remove all but the last few installs of each package, followed by the
     /// archives which there is no longer any reason to keep.
     pub async fn prune(&self, installs: Vec<Install>, force: bool) -> Pruned {
+        self.prune_with(installs, |_| force.into()).await
+    }
+
+    async fn prune_with(
+        &self,
+        installs: Vec<Install>,
+        force: impl Fn(&Install) -> Force,
+    ) -> Pruned {
         let mut pruned = Pruned::default();
 
         for install in superseded(installs, self.config.keep_versions) {
-            match self.remove_old(&install, force).await {
+            match self.remove_old(&install, &force(&install)).await {
                 Ok(size) => {
                     pruned.installs += 1;
                     pruned.unpacked = pruned.unpacked.saturating_add(size);
@@ -4589,7 +4759,7 @@ impl App {
     }
 
     /// Remove an old install, regardless of if others can be.
-    async fn remove_old(&self, install: &Install, force: bool) -> Result<u64> {
+    async fn remove_old(&self, install: &Install, force: &Force) -> Result<u64> {
         let _guard = self.commit.lock().await;
 
         let task = self
@@ -4607,7 +4777,13 @@ impl App {
         match self.db.installs().await {
             Ok(mut installs) => {
                 installs.retain(|i| names.contains(&i.name));
-                let pruned = self.prune(installs, false).await;
+
+                let force = |install: &Install| {
+                    let command = format!("stuva prune {}", argument(&install.name));
+                    Force::No(Command::Other(command.into()))
+                };
+
+                let pruned = self.prune_with(installs, force).await;
 
                 if pruned.installs > 0 {
                     tracing::info!("{}", pruned.freed());
@@ -5127,6 +5303,11 @@ fn parse_url(asset: &github::Asset) -> Result<Url> {
         .with_context(|| format!("GitHub has an invalid URL for {}", asset.name))
 }
 
+/// The command which installs something from a release.
+fn install_release(repo: &str, tag: &str) -> String {
+    format!("stuva install {}", argument(&format!("{repo}@{tag}")))
+}
+
 /// Whether everything that is needed regardless of the strategy is known, so
 /// that there is a point in asking about the rest.
 fn is_complete(identity: &Identity, tree: &Tree) -> bool {
@@ -5180,8 +5361,15 @@ fn is_automatic(entrypoints: &Entrypoints, policy: &Policy, planned: &[Link], na
 }
 
 /// Make sure that the user has agreed to losing everything they have decided
-/// on that is missing. Returns what to forget about because of it.
-fn agreed(name: &str, version: &str, missing: &[Missing], allowed: &[String]) -> Result<Changes> {
+/// on that is missing, which `command` has an option for. Returns what to forget
+/// about because of it.
+fn agreed(
+    name: &str,
+    version: &str,
+    missing: &[Missing],
+    allowed: &[String],
+    command: Command,
+) -> Result<Changes> {
     if !missing.iter().all(|m| allowed.contains(&m.name)) {
         let list = missing
             .iter()
@@ -5190,14 +5378,16 @@ fn agreed(name: &str, version: &str, missing: &[Missing], allowed: &[String]) ->
 
         let options = missing
             .iter()
-            .map(|missing| format!(" --allow-missing {}", missing.name))
-            .collect::<String>();
+            .map(|missing| format!("--allow-missing {}", missing.name))
+            .collect::<Vec<_>>()
+            .join(" ");
 
         fail!(Message::WouldDisappear {
             name: name.to_owned(),
             version: version.to_owned(),
-            list,
+            list: list.into(),
             options,
+            command,
         });
     }
 

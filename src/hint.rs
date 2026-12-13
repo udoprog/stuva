@@ -189,15 +189,40 @@ pub fn is_bundle(install: &Install) -> bool {
     Archive::split_name(file).is_some_and(|(_, archive)| archive == Archive::MsixBundle)
 }
 
+/// What an install is of, and where it came from.
+pub struct Origin<'a> {
+    pub name: &'a str,
+    pub version: &'a str,
+    pub url: &'a str,
+    pub repo: Option<&'a str>,
+    pub tag: Option<&'a str>,
+    pub asset: Option<&'a str>,
+}
+
+impl<'a> From<&'a Install> for Origin<'a> {
+    fn from(install: &'a Install) -> Self {
+        Self {
+            name: &install.name,
+            version: &install.version,
+            url: &install.url,
+            repo: install.repo.as_deref(),
+            tag: install.tag.as_deref(),
+            asset: install.asset.as_deref(),
+        }
+    }
+}
+
 /// The command which installs the same thing again, for options to be added to.
 /// With `same_file`, it is sure to be from the same file of a release.
-pub fn install(install: &Install, host: &Host, same_file: bool) -> String {
-    let mut segments = Url::parse(&install.url)
+pub fn install<'a>(install: impl Into<Origin<'a>>, host: &Host, same_file: bool) -> String {
+    let install = install.into();
+
+    let mut segments = Url::parse(install.url)
         .map(|url| source::segments(&url))
         .unwrap_or_default();
 
     let last = segments.pop().unwrap_or_default();
-    let file = install.asset.as_deref().unwrap_or(&last);
+    let file = install.asset.unwrap_or(&last);
 
     let package = Archive::split_name(file).is_some_and(|(_, archive)| archive.is_package());
 
@@ -206,10 +231,10 @@ pub fn install(install: &Install, host: &Host, same_file: bool) -> String {
         .iter()
         .any(|host| github::is_for(file, host));
 
-    let source = match (&install.repo, &install.tag) {
-        _ if package && same_file && !picked => install.url.clone(),
+    let source = match (install.repo, install.tag) {
+        _ if package && same_file && !picked => install.url.to_owned(),
         (Some(repo), Some(tag)) => format!("{repo}@{tag}"),
-        _ => install.url.clone(),
+        _ => install.url.to_owned(),
     };
 
     let mut out = format!("stuva install {}", argument(&source));
@@ -218,8 +243,8 @@ pub fn install(install: &Install, host: &Host, same_file: bool) -> String {
 
     let identity = Identity::determine(&Evidence {
         file,
-        repo: install.repo.as_deref(),
-        tag: install.tag.as_deref(),
+        repo: install.repo,
+        tag: install.tag,
         segments: &segments,
         ..Evidence::default()
     });
@@ -242,7 +267,7 @@ pub fn install(install: &Install, host: &Host, same_file: bool) -> String {
     if same_file
         && (variant || package)
         && (picked || !package)
-        && let Some(asset) = &install.asset
+        && let Some(asset) = install.asset
     {
         out.push_str(&format!(" --asset {}", argument(asset)));
     }

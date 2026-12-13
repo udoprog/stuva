@@ -32,9 +32,12 @@ impl App {
     }
 
     /// Make sure that a directory can be used as the Wine prefix of something.
-    pub async fn choose_prefix(&self, env: &Env, path: PathBuf) -> Result<String> {
+    /// `is_new` is whether that is only now being added.
+    pub async fn choose_prefix(&self, env: &Env, path: PathBuf, is_new: bool) -> Result<String> {
         let (fs, dirs, env) = (self.fs.clone(), self.dirs.clone(), env.clone());
-        run_blocking(move || path_text(&wine::check_prefix(&*fs, &env, &dirs, &path)?)).await
+
+        run_blocking(move || path_text(&wine::check_prefix(&*fs, &env, &dirs, &path, is_new)?))
+            .await
     }
 
     /// What something is run with at the moment, for each of what can have been

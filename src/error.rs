@@ -72,6 +72,24 @@ pub(crate) fn log_hints(error: &anyhow::Error) {
     }
 }
 
+/// What takes the options that a hint tells to use.
+#[derive(Debug, Clone)]
+pub(crate) enum Command {
+    /// The one that was run.
+    This,
+    /// Another one, since the one that was run does not have them.
+    Other(Box<str>),
+}
+
+impl Command {
+    fn with(&self, options: &str) -> String {
+        match self {
+            Self::This => options.to_owned(),
+            Self::Other(command) => format!("`{command} {options}`"),
+        }
+    }
+}
+
 /// Fail with a [`Message`].
 macro_rules! fail {
     ($message:expr $(,)?) => {
@@ -344,11 +362,20 @@ pub(crate) enum Message {
         name: String,
         other: String,
         this: String,
+        command: Command,
     },
     #[message("{name} {version} is already installed from a different archive")]
-    OtherArchive { name: String, version: String },
+    OtherArchive {
+        name: String,
+        version: String,
+        command: Command,
+    },
     #[message("{name} {version} is already installed from another package in the same bundle")]
-    OtherInBundle { name: String, version: String },
+    OtherInBundle {
+        name: String,
+        version: String,
+        command: Command,
+    },
     #[message("both {a} and {b} would be run by {name}")]
     SameName {
         a: RelativePathBuf,
@@ -356,15 +383,20 @@ pub(crate) enum Message {
         name: String,
     },
     #[message("{repo} has no release marked as latest, but there are:{tags}")]
-    NoLatest { repo: String, tags: String },
+    NoLatest {
+        repo: String,
+        tags: String,
+        command: Command,
+    },
     #[message("{name} has several versions: {versions}")]
     SeveralVersions { name: String, versions: String },
     #[message("these entrypoints would disappear with {name} {version}:{list}")]
     WouldDisappear {
         name: String,
         version: String,
-        list: String,
+        list: Box<str>,
         options: String,
+        command: Command,
     },
     #[message("could not read token interactively")]
     NoToken,
@@ -378,7 +410,8 @@ pub(crate) enum Message {
     InConflict {
         name: String,
         conflicts: Vec<String>,
-        replaceable: bool,
+        /// What takes `--force`, if that would help.
+        replaceable: Option<Command>,
     },
     #[message("no version of {name} is in use, only installed: {versions}")]
     NotInUse { name: String, versions: String },
@@ -411,10 +444,11 @@ pub(crate) enum Message {
     #[message("{name} {version} has changed since it was installed:{changes}")]
     HasChanged {
         name: String,
-        version: String,
+        version: Box<str>,
         changes: Box<str>,
         undecided: Option<Box<str>>,
         other: Option<Box<str>>,
+        command: Command,
     },
     #[message("{name} can't be the name of a program")]
     BadProgramName { name: String, option: &'static str },
@@ -424,6 +458,7 @@ pub(crate) enum Message {
     UnknownArchive {
         description: String,
         hints: Vec<String>,
+        command: Command,
     },
     #[message("{text} can't be the name of an asset")]
     BadAssetName { text: String },
@@ -533,27 +568,31 @@ pub(crate) enum Message {
         tag: String,
         filter: String,
         files: String,
+        command: Command,
     },
     #[message("several files in {tag} have {filter:?} in their name{files}")]
     SeveralNamed {
         tag: String,
         filter: String,
         files: String,
+        command: Command,
     },
     #[message("none of the files in {tag} are a .tar, .tar.gz, .zip, .tar.xz, .tar.zst, .deb, .rpm, .msi, .msix or .msixbundle for {host}{filter}{files}{note}", note = .left_out.as_ref().map_or("", |_| "\nan archive is not updated to a package"))]
     NoFile {
         tag: String,
         host: Box<Host>,
-        filter: String,
+        filter: Box<str>,
         files: Box<str>,
-        left_out: Option<String>,
+        left_out: Option<Box<str>>,
         for_windows: bool,
+        command: Command,
     },
     #[message("several files in {tag} could be the one for {host}{files}")]
     SeveralFiles {
         tag: String,
-        host: Host,
+        host: Box<Host>,
         files: String,
+        command: Command,
     },
     #[message("there is no entrypoint called {name}")]
     NoEntrypoint { name: String, of: Option<String> },
@@ -636,7 +675,7 @@ pub(crate) enum Message {
     #[message("{path} is a directory")]
     WineDirectory { path: PathBuf },
     #[message("{path} is in the directory of stuva, where things are removed along with packages")]
-    PrefixInside { path: PathBuf },
+    PrefixInside { path: PathBuf, is_new: bool },
 }
 
 impl Message {
@@ -646,14 +685,21 @@ impl Message {
         let hint = |text: &str| vec![text.to_owned()];
 
         match self {
-            Self::OtherSource { .. } => {
-                hint("use --as to install it under another name, or --force if they are the same")
+            Self::OtherSource { command, .. } => vec![format!(
+                "use {} to install it under another name, or {} if they are the same",
+                match command {
+                    Command::This => String::from("--as"),
+                    Command::Other(..) => command.with("--as <NAME>"),
+                },
+                command.with("--force")
+            )],
+            Self::OtherArchive { command, .. } | Self::OtherInBundle { command, .. } => {
+                vec![format!("use {} to replace it", command.with("--force"))]
             }
-            Self::OtherArchive { .. } => hint("use --force to replace it"),
-            Self::OtherInBundle { .. } => hint("use --force to replace it"),
             Self::SameName { .. } => hint("use --entry <name>=<path> to tell them apart"),
-            Self::NoLatest { repo, .. } => vec![format!(
-                "use --release <pattern> or `stuva release {repo}` to pick one"
+            Self::NoLatest { repo, command, .. } => vec![format!(
+                "use {} or `stuva release {repo}` to pick one",
+                command.with("--release <pattern>")
             )],
             Self::SeveralVersions { name, .. } => {
                 vec![format!(
@@ -661,8 +707,11 @@ impl Message {
                     argument(name)
                 )]
             }
-            Self::WouldDisappear { options, .. } => vec![format!(
-                "use{options} to go on without them, and add them again if they are somewhere else"
+            Self::WouldDisappear {
+                options, command, ..
+            } => vec![format!(
+                "use {} to go on without them, and add them again if they are somewhere else",
+                command.with(options)
             )],
             Self::NoToken => hint("use `stuva login --with-token` to pipe one"),
             Self::PickingAsset { package } => vec![format!(
@@ -676,10 +725,13 @@ impl Message {
             Self::NotDecided { name, .. } => {
                 vec![format!("see `stuva info {}` for what is", argument(name))]
             }
-            Self::InConflict { replaceable, .. } => match replaceable {
-                true => hint("use --force to replace what exists"),
-                false => Vec::new(),
-            },
+            Self::InConflict { replaceable, .. } => {
+                let command = replaceable.iter();
+                let hints = command.map(|command| {
+                    format!("use {} to replace what exists", command.with("--force"))
+                });
+                hints.collect()
+            }
             Self::NotInUse { name, .. } => vec![format!(
                 "use one of them first with `stuva use {}@<version>`",
                 argument(name)
@@ -708,6 +760,7 @@ impl Message {
                 name,
                 undecided,
                 other,
+                command,
                 ..
             } => {
                 let name = argument(name);
@@ -726,12 +779,24 @@ impl Message {
                     ));
                 }
 
-                out.push(String::from("use --force to remove it anyway"));
+                out.push(format!(
+                    "use {} to remove it anyway",
+                    command.with("--force")
+                ));
                 out
             }
             Self::BadProgramName { option, .. } => vec![format!("use {option} with another one")],
             Self::SeveralPackages { .. } => hint("use the name of one of them instead"),
-            Self::UnknownArchive { hints, .. } => hints.clone(),
+            Self::UnknownArchive { hints, command, .. } => {
+                let options = match command {
+                    Command::Other(command) if !hints.is_empty() => {
+                        Some(format!("these are options of `{command}`"))
+                    }
+                    _ => None,
+                };
+
+                hints.iter().cloned().chain(options).collect()
+            }
             Self::BadAssetName { .. } => hint("use that or its URI"),
             Self::NoAsset { .. } => hint("see `stuva asset list` for what there is"),
             Self::NamelessAsset => hint("use --as to tell what to call it"),
@@ -800,26 +865,47 @@ impl Message {
                 only_prereleases: true,
                 ..
             } => hint("pass --pre or use an exact tag"),
-            Self::SeveralMatch { .. } => hint("use --asset or --pick to tell which one"),
-            Self::SeveralNamed { .. } => hint("use --asset or --pick to tell which one"),
+            Self::SeveralMatch { command, .. } | Self::SeveralNamed { command, .. } => {
+                let asset = match command {
+                    Command::This => String::from("--asset"),
+                    Command::Other(..) => command.with("--asset <PATTERN>"),
+                };
+                vec![format!(
+                    "use {asset} or {} to tell which one",
+                    command.with("--pick")
+                )]
+            }
             Self::NoFile {
                 left_out,
                 for_windows,
+                command,
                 ..
             } => {
                 let package = left_out.as_ref();
                 let package = package.map(|name| {
+                    let option = format!("--asset {}", argument(name));
                     format!(
-                        "use --asset {} to install the package instead",
-                        argument(name)
+                        "use {} to install the package instead",
+                        command.with(&option)
                     )
                 });
 
-                let windows = for_windows.then(|| String::from("use --platform windows to install what is for Windows, and run it through Wine"));
+                let windows = for_windows.then(|| {
+                    format!(
+                        "use {} to install what is for Windows, and run it through Wine",
+                        command.with("--platform windows")
+                    )
+                });
 
                 package.into_iter().chain(windows).collect()
             }
-            Self::SeveralFiles { .. } => hint("use --asset to tell which one"),
+            Self::SeveralFiles { command, .. } => {
+                let asset = match command {
+                    Command::This => String::from("--asset"),
+                    Command::Other(..) => command.with("--asset <PATTERN>"),
+                };
+                vec![format!("use {asset} to tell which one")]
+            }
             Self::NoEntrypoint { of, .. } => vec![match of {
                 Some(package) => format!(
                     "see `stuva entry list {}` for what there is",
@@ -852,9 +938,14 @@ impl Message {
             Self::WineNameTaken { .. } => hint("use --as with another name"),
             Self::ReservedWineName { .. } => hint("use --as with another name"),
             Self::WineDirectory { .. } => hint("use the `wine` or `proton` in it instead"),
-            Self::PrefixInside { .. } => hint(
-                "use one that is somewhere else, or --no-prefix for the one that belongs to the package",
-            ),
+            Self::PrefixInside { is_new, .. } => hint(match is_new {
+                true => {
+                    "use one that is somewhere else, or leave out --prefix for the one that belongs to the package"
+                }
+                false => {
+                    "use one that is somewhere else, or --no-prefix for the one that belongs to the package"
+                }
+            }),
             // Most only tell what is wrong.
             _ => Vec::new(),
         }

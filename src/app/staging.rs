@@ -17,7 +17,7 @@ use anyhow::{Context as _, Result};
 use tracing::instrument::WithSubscriber;
 use tracing::subscriber::NoSubscriber;
 
-use super::{App, Before, Changes, Decided, path_text};
+use super::{App, Before, Changes, Decided, Force, path_text};
 use crate::assets::{self, Picked};
 use crate::blocking::run_blocking;
 use crate::db::{Install, Placed, Policy};
@@ -32,8 +32,8 @@ pub(super) struct Changing<'a> {
     pub exposure: &'a Exposure,
     pub changes: &'a Changes,
     pub policy: &'a Policy,
-    /// Replace what is in the way.
-    pub force: bool,
+    /// Whether to replace what is in the way.
+    pub force: Force,
 }
 
 /// What there is to apply, with nothing in conflict with it.

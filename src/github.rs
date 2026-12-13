@@ -14,7 +14,7 @@ use serde::Deserialize;
 
 use crate::archive::Archive;
 use crate::db::Sha256;
-use crate::error::{Message, Result, fail};
+use crate::error::{Command, Message, Result, fail};
 use crate::fs::Filesystem;
 use crate::identify::{self, Parsed, Tag};
 use crate::platform::{Host, Libc, Platform};
@@ -365,9 +365,16 @@ pub struct Pick<'a> {
     pub filter: Option<&'a str>,
     /// The asset of another version that was used, and that version.
     pub previous: Option<(&'a str, &'a str)>,
+    /// What to run to pick something else, unless it is what is being run.
+    pub instead: Option<&'a str>,
 }
 
 impl Pick<'_> {
+    fn command(&self) -> Command {
+        self.instead
+            .map_or(Command::This, |command| Command::Other(command.into()))
+    }
+
     /// Whether packages are left out, since what is updated is an archive.
     ///
     /// The files of a release are often uploaded one at a time, so the archive
@@ -521,7 +528,8 @@ pub fn pick<'a>(release: &'a Release, host: &Host, pick: Pick<'_>) -> Result<&'a
                 fail!(Message::SeveralMatch {
                     tag: release.tag_name.clone(),
                     filter: filter.to_owned(),
-                    files: list(matched.iter().map(|asset| asset.name.as_str()))
+                    files: list(matched.iter().map(|asset| asset.name.as_str())),
+                    command: pick.command()
                 });
             }
         }
@@ -546,7 +554,8 @@ pub fn pick<'a>(release: &'a Release, host: &Host, pick: Pick<'_>) -> Result<&'a
                     many if many.len() > 1 => fail!(Message::SeveralNamed {
                         tag: release.tag_name.clone(),
                         filter: filter.to_owned(),
-                        files: list(many.iter().map(|asset| asset.name.as_str()))
+                        files: list(many.iter().map(|asset| asset.name.as_str())),
+                        command: pick.command()
                     }),
                     _ => {}
                 }
@@ -619,22 +628,25 @@ fn pick_scored<'a>(
             filter: pick
                 .filter
                 .map(|filter| format!(" with {filter:?} in its name"))
-                .unwrap_or_default(),
+                .unwrap_or_default()
+                .into(),
             files: list(release.assets.iter().map(|asset| asset.name.as_str())).into(),
-            left_out: left_out.map(|(_, asset)| asset.name.clone()),
+            left_out: left_out.map(|(_, asset)| asset.name.as_str().into()),
             for_windows: only_for_windows(release, host, pick),
+            command: pick.command(),
         }),
         [(_, asset)] => Ok(asset),
         [(first, asset), (second, _), ..] if first.distance < second.distance => Ok(asset),
         [(first, _), ..] => fail!(Message::SeveralFiles {
             tag: release.tag_name.clone(),
-            host: *host,
+            host: Box::new(*host),
             files: list(
                 candidates
                     .iter()
                     .take_while(|(score, _)| score.distance == first.distance)
                     .map(|(_, asset)| asset.name.as_str())
             ),
+            command: pick.command(),
         }),
     }
 }
@@ -1482,6 +1494,38 @@ pub(crate) mod tests {
         };
         let error = picked(&HOST, "1.4.4", &assets, pick).unwrap_err();
         assert!(error.contains("match"), "{error}");
+    }
+
+    /// The options that are hinted at are those of what is run, or else along
+    /// with the command that has them.
+    #[test]
+    fn hints_at_what_has_the_options() {
+        let instead = Some("stuva install owner/fd@v1.0");
+
+        for (assets, filter, this, other) in [
+            (
+                &["a.txt", "b.txt"][..],
+                Some("*.txt"),
+                "use --asset or --pick to",
+                "use `stuva install owner/fd@v1.0 --asset <PATTERN>` or `stuva install owner/fd@v1.0 --pick` to",
+            ),
+            (
+                &["fd-windows-x64.zip"],
+                None,
+                "use --platform windows to",
+                "use `stuva install owner/fd@v1.0 --platform windows` to",
+            ),
+        ] {
+            for (instead, expected) in [(None, this), (instead, other)] {
+                let pick = Pick {
+                    filter,
+                    instead,
+                    ..Pick::default()
+                };
+                let error = picked(&HOST, "v1.0", assets, pick).unwrap_err();
+                assert!(error.contains(expected), "{error}");
+            }
+        }
     }
 
     #[test]

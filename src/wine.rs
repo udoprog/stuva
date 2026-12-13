@@ -504,8 +504,15 @@ pub fn check(fs: &dyn Filesystem, env: &Env, path: &Path) -> Result<PathBuf> {
 /// its full path.
 ///
 /// It does not have to be there. What is in the directory of stuva is removed
-/// along with packages, so that is refused.
-pub fn check_prefix(fs: &dyn Filesystem, env: &Env, dirs: &Dirs, path: &Path) -> Result<PathBuf> {
+/// along with packages, so that is refused. `is_new` is whether what it is for
+/// has no other one to go back from.
+pub fn check_prefix(
+    fs: &dyn Filesystem,
+    env: &Env,
+    dirs: &Dirs,
+    path: &Path,
+    is_new: bool,
+) -> Result<PathBuf> {
     let mut path = absolute(env, path);
 
     if !path.is_absolute() {
@@ -515,7 +522,7 @@ pub fn check_prefix(fs: &dyn Filesystem, env: &Env, dirs: &Dirs, path: &Path) ->
     let resolved = resolve(fs, &path);
 
     if resolved.starts_with(resolve(fs, &dirs.own)) {
-        fail!(Message::PrefixInside { path });
+        fail!(Message::PrefixInside { path, is_new });
     }
 
     // This is what it means now, while what leads up to it can change.
