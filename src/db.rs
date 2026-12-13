@@ -672,11 +672,12 @@ fn is_unconverted(version: &mut TypedStatement<(), (i64,)>) -> Result<bool, Erro
 }
 
 /// What to store for the choices about any entrypoint.
-fn chosen(choices: &Choices) -> [Setting; 6] {
+fn chosen(choices: &Choices) -> [Setting; 7] {
     let Choices {
         kind,
         desktop,
         title,
+        description,
         icon,
         wine,
         prefix,
@@ -686,6 +687,7 @@ fn chosen(choices: &Choices) -> [Setting; 6] {
         config::KIND.set(kind.as_ref()),
         config::DESKTOP.set(desktop.as_ref()),
         config::TITLE.set(title.as_ref()),
+        config::DESCRIPTION.set(description.as_ref()),
         config::ICON.set(icon.as_ref()),
         config::WINE.set(wine.as_ref()),
         config::PREFIX.set(prefix.as_ref()),
@@ -973,6 +975,7 @@ impl Db {
                 kind: config.get(config::KIND)?,
                 desktop: config.get(config::DESKTOP)?,
                 title: config.get(config::TITLE)?,
+                description: config.get(config::DESCRIPTION)?,
                 icon: config.get(config::ICON)?,
                 wine: config.get(config::WINE)?,
                 prefix: config.get(config::PREFIX)?,
@@ -1556,6 +1559,7 @@ mod tests {
                 kind,
                 desktop: kind.map(|_| true),
                 title: kind.map(|_| String::from("C \n%")),
+                description: kind.map(|_| String::from("D \n%")),
                 icon: kind.and_then(|_| Icon::from_text("00112233445566778899aabbccddeeff.svg")),
                 wine: kind.and_then(|_| Runner::from_text("/a 'b/proton")),
                 prefix: kind.map(|_| String::from("/c d")),
@@ -2699,6 +2703,7 @@ mod tests {
             ("kind", r#""flatpak""#),
             ("icon", r#""../a.svg""#),
             ("title", "true"),
+            ("description", "1"),
             ("wine", r#""bottles""#),
             ("prefix", "1"),
         ] {

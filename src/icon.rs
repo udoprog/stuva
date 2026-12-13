@@ -5,16 +5,17 @@ pub mod find;
 
 use std::fmt;
 use std::io::{Cursor, Read};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use ico::{IconDir, IconImage};
 use roxmltree::{Document, ParsingOptions};
 
 use crate::db::Checksum;
-use crate::fs::Filesystem;
+use crate::exe;
+use crate::fs::{Filesystem, Kind};
 use crate::hex;
-use crate::ui::bytes;
+use crate::ui::{bytes, sanitize};
 use crate::unpack::checksum;
 
 /// The icon for what has none, which is also that of the site.
@@ -30,6 +31,9 @@ pub const MAX_SIZE: u64 = 2 * 1024 * 1024;
 /// The widest icon there is any use for. Others claim to be larger in order to
 /// use up memory.
 const MAX_WIDTH: u32 = 1024;
+
+/// How many of the icons in a program are named if there is no such icon.
+const MAX_NAMES: usize = 20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Format {
@@ -111,6 +115,73 @@ impl Image {
         Self::parse(data).with_context(|| format!("{} can't be used as an icon", path.display()))
     }
 
+    /// Read an icon that the user has chosen from the first of `places` that
+    /// there is something at. This can also be a program for Windows, perhaps
+    /// followed by `#` and what one of the icons in it goes by.
+    pub fn choose(fs: &dyn Filesystem, places: &[PathBuf]) -> Result<Self> {
+        let first = places.first().context("there is nowhere to look")?;
+        let found = places.iter().find_map(|place| locate(fs, place));
+        // Whatever is wrong with it is found out by reading it.
+        let (path, name) = found.unwrap_or((first, None));
+
+        let mut data = Vec::new();
+
+        let mut read = || {
+            let mut file = fs.open(path)?;
+            (&mut file).take(MAX_SIZE + 1).read_to_end(&mut data)?;
+
+            // There is a lot more than icons in these.
+            if data.starts_with(exe::MAGIC) {
+                file.read_to_end(&mut data)?;
+            }
+
+            Ok::<_, std::io::Error>(())
+        };
+
+        read().with_context(|| format!("reading the icon {}", path.display()))?;
+
+        let image = match name {
+            _ if data.starts_with(exe::MAGIC) => Self::from_program(&data, name),
+            Some(name) => Err(anyhow!(
+                "it is not a program for Windows, so there is no icon {name} in it"
+            )),
+            None => Self::parse(data),
+        };
+
+        image.with_context(|| format!("{} can't be used as an icon", path.display()))
+    }
+
+    /// One of the icons in a program for Windows.
+    fn from_program(data: &[u8], name: Option<&str>) -> Result<Self> {
+        if let Some(image) = exe::image(data, name).and_then(|image| png(&image, None)) {
+            return Ok(Self::new(Format::Png, image));
+        }
+
+        let names = exe::names(data);
+
+        if names.is_empty() {
+            bail!("there are no icons in it");
+        }
+
+        let is_there = |name: &str| names.iter().any(|n| n.eq_ignore_ascii_case(name));
+
+        let what = match name {
+            Some(name) if !is_there(name) => format!("there is no icon {name} in it"),
+            Some(name) => format!("the icon {name} in it is damaged"),
+            None => String::from("the icon of it is damaged"),
+        };
+
+        let shown = names.iter().take(MAX_NAMES).map(|name| sanitize(name));
+        let shown = shown.collect::<Vec<_>>().join(", ");
+
+        let more = match names.len().checked_sub(MAX_NAMES) {
+            Some(more @ 1..) => format!(" and {more} more"),
+            _ => String::new(),
+        };
+
+        bail!("{what}, the ones that it has are {shown}{more}")
+    }
+
     pub fn parse(data: Vec<u8>) -> Result<Self> {
         if data.len() as u64 > MAX_SIZE {
             bail!("it is larger than {}", bytes(MAX_SIZE));
@@ -142,6 +213,27 @@ impl Image {
             _ => bail!("it is not a PNG, SVG or .ico file"),
         }
     }
+}
+
+/// Tell the path of a file apart from which icon in it is meant. Both can have a
+/// `#` in them, so this goes by what is there. `None` if there is no such file.
+fn locate<'a>(fs: &dyn Filesystem, place: &'a Path) -> Option<(&'a Path, Option<&'a str>)> {
+    let is_file = |path: &Path| {
+        let metadata = fs.canonicalize(path).and_then(|path| fs.metadata(&path));
+        metadata.is_ok_and(|metadata| metadata.kind == Kind::File)
+    };
+
+    if is_file(place) {
+        return Some((place, None));
+    }
+
+    let text = place.to_str()?;
+
+    text.match_indices('#').find_map(|(at, separator)| {
+        let path = Path::new(text.get(..at)?);
+        let name = text.get(at + separator.len()..)?;
+        is_file(path).then_some((path, Some(name)))
+    })
 }
 
 /// The icon for what has none, as an SVG with `comment` in it.

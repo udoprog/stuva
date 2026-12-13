@@ -11,7 +11,7 @@
 pub mod chosen;
 
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 use std::path::Path;
 
@@ -30,6 +30,7 @@ use crate::format::Format;
 use crate::fs::Filesystem;
 use crate::icon::find::{self, CLASSIFIED, Wanted, is_image};
 use crate::icon::{self, Image};
+use crate::platform::Os;
 use crate::strategy::extras::{Extra, recognize};
 use crate::strategy::{self, Area, Link, LinkKind, Runnable, is_chore, is_helper, is_vendored};
 use crate::tree::{NodeKind, Tree};
@@ -44,6 +45,10 @@ const LEFT_OUT: u32 = 50;
 const SCRIPT: u32 = 40;
 const CHORE: u32 = 20;
 const INTERNAL: u32 = 10;
+
+/// How large a program can be for it to be looked through for icons that are only
+/// listed, since all of it has to be read.
+const MAX_PROGRAM: u64 = 256 * 1024 * 1024;
 
 const FOUND: &str = "found by stuva";
 
@@ -102,6 +107,8 @@ impl Kind {
 pub struct Class {
     pub path: RelativePathBuf,
     pub kind: Kind,
+    /// Which one of the icons in the file it is, if that is a program.
+    pub icon: Option<String>,
     /// What the program that it is for is run by, if it is for one.
     pub program: Option<String>,
     /// The highest is used where there only can be one.
@@ -177,6 +184,7 @@ impl Classes {
         self.all.push(Class {
             path: path.to_owned(),
             kind,
+            icon: None,
             program: program.map(str::to_owned),
             priority,
             why: why.to_owned(),
@@ -352,6 +360,19 @@ impl Classes {
             .map(|link| link.source.clone())
             .collect::<BTreeSet<_>>();
 
+        // The icons in other programs can be chosen as well.
+        let others = tree.iter().filter(|(path, node)| {
+            matches!(node.kind, NodeKind::File(Format::Program(Os::Windows, _)))
+                && node.size <= MAX_PROGRAM
+                && !is_vendored(path)
+                && !exposure.automatic.pictures.none.contains(*path)
+        });
+
+        let windows = others
+            .map(|(path, _)| path.to_owned())
+            .chain(windows)
+            .collect::<BTreeSet<_>>();
+
         let entries = exposure
             .links
             .iter()
@@ -363,7 +384,7 @@ impl Classes {
         paths.extend(windows.iter().chain(&entries).cloned());
 
         let mut heads = HashMap::new();
-        let mut bundled = BTreeSet::new();
+        let mut bundled = BTreeMap::new();
 
         files.read(fs, tree, &paths, &mut |path, data| {
             if images.contains(path) {
@@ -373,18 +394,37 @@ impl Classes {
                     heads.insert(path.to_owned(), head);
                 }
             } else if windows.contains(path) {
-                if exe::read(&data, "").icon.is_some() {
-                    bundled.insert(path.to_owned());
-                }
+                bundled.insert(path.to_owned(), exe::icons(&data));
             } else if has_icon(&String::from_utf8_lossy(&data)) {
                 self.with_icon.insert(path.to_owned());
             }
         })?;
 
-        for link in programs.iter().filter(|link| link.kind == LinkKind::Wine) {
-            if bundled.contains(&link.source) {
-                let (program, why) = (Some(link.dest.as_str()), "bundled with the program");
-                self.push(&link.source, Kind::Icon, program, find::BUNDLED, why);
+        for (path, icons) in bundled {
+            let programs = programs
+                .iter()
+                .filter(|link| link.kind == LinkKind::Wine && link.source == path)
+                .map(|link| link.dest.as_str())
+                .collect::<Vec<_>>();
+
+            for icon in icons {
+                let mut push = |program, priority, why: &str| {
+                    self.push(&path, Kind::Icon, program, priority, why);
+
+                    if let Some(class) = self.all.last_mut() {
+                        class.icon = Some(icon.name.clone());
+                    }
+                };
+
+                if icon.is_main && !programs.is_empty() {
+                    for program in &programs {
+                        push(Some(program), find::BUNDLED, "bundled with the program");
+                    }
+                } else {
+                    // Not for any program, so that it is never picked.
+                    let why = format!("{}x{}, for --icon to pick", icon.width, icon.height);
+                    push(None, LEFT_OUT, &why);
+                }
             }
         }
 

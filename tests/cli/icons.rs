@@ -8,7 +8,7 @@ use xxhash_rust::xxh3::xxh3_128;
 
 use crate::fixtures::{Item, program, tar_gz, target};
 use crate::server::Asset;
-use crate::{DESKTOP, Env, ICON, icon, release_vodka};
+use crate::{DESKTOP, Env, ICON, game_zip, icon, release_vodka};
 
 const SVG: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M0 0\"/></svg>\n";
 
@@ -399,6 +399,76 @@ async fn what_can_not_be_used() {
         assert_eq!(env.text(PLAIN), before);
         assert!(env.assets().is_empty());
     }
+}
+
+#[tokio::test]
+async fn from_a_program() {
+    let env = Env::new().await;
+    env.apps("1.0");
+    env.ok(&["install", "owner/apps"]).await;
+
+    let path = env.path("game-1.0.zip");
+    env.put(&path, game_zip());
+    let path = path.to_str().unwrap();
+    let options = ["--platform", "windows", "--entry", "game.exe", "--desktop"];
+    env.ok(&[&["install", path], &options[..]].concat()).await;
+
+    let game = env.read(env.unpacked("game/current/game.exe"));
+    env.put(env.path("pictures/#1 game.exe"), &game);
+
+    let shows = |entry: &str, package: &str, color| {
+        let [asset] = env
+            .fs
+            .list(env.path("share/stuva/assets").join(package))
+            .try_into()
+            .unwrap();
+        let image = ico::IconImage::read_png(Cursor::new(env.shown(entry, asset))).unwrap();
+        assert_eq!(image.rgba_data(), icon(color).0);
+    };
+
+    // Something else with a # in it does not get in the way.
+    for (icon, color) in [
+        ("pictures/#1 game.exe", 1),
+        ("pictures/#1 game.exe#2", 2),
+        ("pictures/#1 game.exe#main", 1),
+        ("pictures/#1 game.exe#40", 3),
+    ] {
+        env.ok(&["entry", "edit", "apps", "app", "--icon", icon])
+            .await;
+        shows(PLAIN, "apps", color);
+    }
+
+    // As it is written when inspecting the package.
+    let edit = ["entry", "edit", "game", "game", "--icon"];
+    env.ok(&[&edit[..], &["game.exe#2"]].concat()).await;
+    shows("share/applications/game.desktop", "game", 2);
+    env.verifies().await;
+
+    // What is there goes before what is in the package, and before an icon.
+    env.put(env.path("game.exe#2"), icon(7).1);
+    env.ok(&[&edit[..], &["game.exe#2"]].concat()).await;
+    shows("share/applications/game.desktop", "game", 7);
+
+    env.put(env.path("a.svg"), SVG);
+    let none = crate::windows_program(true, None, &[]);
+    env.put(env.path("none.exe"), &none);
+
+    for (icon, expected) in [
+        (
+            "game.exe#9",
+            "can't be used as an icon: there is no icon 9 in it, the ones that it has are MAIN, 2, 3, 40",
+        ),
+        ("game.exe#3", "the icon 3 in it is damaged"),
+        ("none.exe", "there are no icons in it"),
+        ("none.exe#1", "there are no icons in it"),
+        ("a.svg#1", "it is not a program for Windows"),
+        ("gone.exe#1", "reading the icon /root/gone.exe#1: "),
+        ("../game.exe#1", "reading the icon /root/../game.exe#1: "),
+    ] {
+        env.fails(&[&edit[..], &[icon]].concat(), expected).await;
+    }
+
+    shows("share/applications/game.desktop", "game", 7);
 }
 
 /// For the program called `ed`, once it is in the menu.

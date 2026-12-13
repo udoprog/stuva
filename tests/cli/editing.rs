@@ -165,9 +165,11 @@ async fn what_can_not_be_done() {
         .await;
     assert_eq!(env.commands(), ["mine", "run", "tool"]);
 
-    for title in ["", " \n"] {
-        let args = ["stuva", "entry", "edit", "a", "b", "--title", title];
-        assert!(<stuva::Opts as clap::Parser>::try_parse_from(args).is_err());
+    for option in ["--title", "--description"] {
+        for text in ["", " \n"] {
+            let args = ["stuva", "entry", "edit", "a", "b", option, text];
+            assert!(<stuva::Opts as clap::Parser>::try_parse_from(args).is_err());
+        }
     }
 }
 
@@ -381,6 +383,45 @@ async fn menu_for_any_program() {
 
     env.ok(&["remove", "tool"]).await;
     assert!(env.menu().is_empty());
+}
+
+#[tokio::test]
+async fn descriptions() {
+    let env = Env::new().await;
+    env.tool("1.0", &["tool"]);
+    env.ok(&["install", "owner/tool"]).await;
+
+    let option = ["--description", "Does things"];
+    let text = edit(&env, "tool tool", &option).await;
+    let expected = "which is where its description is used; add it with --desktop";
+    assert!(text.contains(expected), "{text}");
+    assert!(
+        text.contains("description of tool: default -> Does things"),
+        "{text}"
+    );
+
+    let info = env.ok(&["entry", "info", "tool"]).await.stdout;
+    assert!(
+        info.contains("  about     Does things, as chosen\n"),
+        "{info}"
+    );
+
+    edit(&env, "tool tool", &["--desktop"]).await;
+    assert!(
+        env.entry("tool")
+            .contains("\nName=tool\nComment=Does things\n")
+    );
+
+    // It is used for every version, until it is reset.
+    env.tool("2.0", &["tool"]);
+    env.ok(&["update"]).await;
+    assert!(env.entry("tool").contains("\nComment=Does things\n"));
+    edit(&env, "tool tool", &["--reset", "--desktop"]).await;
+    assert!(!env.entry("tool").contains("Comment"));
+
+    let args = ["entry", "add", "tool", "tool", "--as", "b", "--desktop"];
+    env.ok(&[&args[..], &option].concat()).await;
+    assert!(env.entry("b").contains("\nComment=Does things\n"));
 }
 
 #[tokio::test]

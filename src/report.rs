@@ -366,8 +366,8 @@ fn write_classes(out: &mut String, classes: &Classes) -> core::fmt::Result {
     writeln!(out, "\nclasses with their priorities, where * is used:")?;
 
     let same = |a: &Class, b: &Class| {
-        (a.kind, a.used, a.priority, &a.path, &a.why)
-            == (b.kind, b.used, b.priority, &b.path, &b.why)
+        (a.kind, a.used, a.priority, &a.path, &a.icon, &a.why)
+            == (b.kind, b.used, b.priority, &b.path, &b.icon, &b.why)
     };
 
     for kind in classes.all.chunk_by(|a, b| a.kind == b.kind) {
@@ -396,6 +396,10 @@ fn write_classes(out: &mut String, classes: &Classes) -> core::fmt::Result {
                 class.kind.as_str(),
                 sanitize(class.path.as_str()),
             )?;
+
+            if let Some(icon) = &class.icon {
+                write!(out, "#{}", sanitize(icon))?;
+            }
 
             if !programs.is_empty() {
                 let shown = programs.iter().take(MAX_PROGRAMS).copied();

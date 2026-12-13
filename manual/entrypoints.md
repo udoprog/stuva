@@ -79,7 +79,8 @@ Something that does not look like it can be run is refused. If you know better,
 use `--kind` to tell how to run it, which is also remembered.
 
 Use `--desktop` to add it to the menu of applications, `--title` to choose what
-it is called there, and `--icon` to give it [an icon](#icons). Graphical programs for Windows are added if that is what
+it is called there, `--description` for what it is described as, and `--icon` to
+give it [an icon](#icons). Graphical programs for Windows are added if that is what
 you [decided for the package](windows.md#the-menu-of-applications), and you are
 asked if you have not decided. `--no-desktop` leaves it out.
 
@@ -149,6 +150,7 @@ vodka-launcher
     kind      stuva entry edit vodka vodka-launcher --kind <link|script|wine>
     menu      stuva entry edit vodka vodka-launcher --no-desktop
     title     stuva entry edit vodka vodka-launcher --title <TEXT>
+    about     stuva entry edit vodka vodka-launcher --description <TEXT>
     icon      stuva entry edit vodka vodka-launcher --icon <PATH>
     wine      stuva entry edit vodka vodka-launcher --wine <wine|proton|NAME|PATH>
     prefix    stuva entry edit vodka vodka-launcher --prefix <DIR>
@@ -237,6 +239,9 @@ next version, `vi` runs it from there, unless you have changed the path as well.
   window of its own, since it is not started in a terminal. If the package has a
   desktop entry for the program, a copy of that one is changed. What you choose
   here goes before `--desktop` and `--no-desktop` for the whole package.
+* **The description** in the menu is set with `--description`, and is that of the
+  desktop entry in the package if there is one otherwise. `stuva entry info` shows
+  it next to `about`.
 * **Programs for Windows** can be run with [another Wine or
   Proton](windows.md#choosing-another-one) with `--wine`, and keep their files in
   [another prefix](windows.md#using-another-prefix) with `--prefix`. Use
@@ -244,8 +249,8 @@ next version, `vi` runs it from there, unless you have changed the path as well.
 
 ### Icons
 
-`--icon` takes the path of a PNG, SVG or `.ico` file to show in the menu of
-applications:
+`--icon` takes the path of a PNG, SVG or `.ico` file, or of a [program for
+Windows](#icons-in-programs-for-windows), to show in the menu of applications:
 
 ```text
 > stuva -q entry edit nvim nvim --icon ~/Pictures/editor.svg
@@ -290,6 +295,35 @@ of them is better, `stuva classify <package> <path> --as icon` picks that.
 
 What was added to the menu by a version of stuva from before there was a house
 gets one the next time that the package is changed or updated.
+
+### Icons in programs for Windows
+
+Programs for Windows can have any number of icons in them, which go by a number or
+a name. `stuva inspect` lists them after a `#`, both for an archive and for what is
+installed:
+
+```text
+> stuva inspect wtools
+...
+    icon       1000000  taskmgr.exe#136 for taskmgr, bundled with the program
+    icon            50  taskmgr.exe#137, 32x32, for --icon to pick
+    icon            50  taskmgr.exe#138, 16x16, for --icon to pick
+...
+```
+
+Put the same thing after the path to use that icon:
+
+```sh
+stuva entry edit wtools taskmgr --icon taskmgr.exe#137
+```
+
+Without a `#` it is the main icon of the program, which is the one that Windows
+shows for it. The largest image in the icon is used, and turned into a PNG. This
+works for any `.exe` or `.dll` file, and not only for those in a package. If there
+is no such icon, you are told which ones there are.
+
+A path is relative to the current directory. If there is nothing there, it is
+relative to the directory of the install, which is how `stuva inspect` shows it.
 
 ### Going back
 

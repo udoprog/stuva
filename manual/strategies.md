@@ -176,7 +176,9 @@ The classes are:
 - **icon**, what could be [the icon](entrypoints.md#icons) of a program in the
   menu of applications. It is only used if the program is in the menu, and neither
   you nor its desktop entry has chosen another one. One that the desktop entry
-  names is listed with that as its path.
+  names is listed with that as its path. Those [in programs for
+  Windows](entrypoints.md#icons-in-programs-for-windows) have what they go by after
+  a `#`.
 - **desktop**, a desktop entry.
 - **theme**, a part of an icon theme, which is where desktop entries look for the
   icon that they name.
@@ -186,8 +188,9 @@ The classes are:
 A file can be in several of them. The priority tells how good it is compared to
 others of the same class, and means nothing between different ones. If there are
 several icons for a program, the one with the highest is used. What has less than
-100 in any other class was recognized, but is not exposed on its own. If that is a
-program, you can [name it yourself](entrypoints.md).
+100 was recognized, but is not used on its own. If that is a program, you can [name
+it yourself](entrypoints.md), and if it is an icon in one, [pick it with
+`--icon`](entrypoints.md#icons-in-programs-for-windows).
 
 ## Telling what a file is
 

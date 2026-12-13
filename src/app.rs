@@ -2,6 +2,7 @@
 
 mod classify;
 mod current;
+mod icon;
 mod inspect;
 mod moved;
 mod staging;
@@ -4292,11 +4293,21 @@ impl App {
             );
         }
 
-        let unused = match (&choices.title, &choices.icon) {
-            (Some(..), Some(..)) => Some("its title and icon are"),
-            (Some(..), None) => Some("its title is"),
-            (None, Some(..)) => Some("its icon is"),
-            (None, None) => None,
+        let unused = [
+            ("title", choices.title.is_some()),
+            ("description", choices.description.is_some()),
+            ("icon", choices.icon.is_some()),
+        ];
+
+        let unused = unused
+            .into_iter()
+            .filter_map(|(what, is_chosen)| is_chosen.then_some(what))
+            .collect::<Vec<_>>();
+
+        let unused = match unused.as_slice() {
+            [] => None,
+            [what] => Some(format!("its {what} is")),
+            [rest @ .., last] => Some(format!("its {} and {last} are", rest.join(", "))),
         };
 
         let menu = match (exposure.menu.contains(name), &choices.title) {

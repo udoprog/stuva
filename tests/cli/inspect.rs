@@ -2,7 +2,7 @@
 
 use crate::fixtures::{Item, program, tar_gz, target};
 use crate::packages::{deb_of, linux_program};
-use crate::{Env, icon, vodka_zip};
+use crate::{Env, game_zip, icon, vodka_zip};
 
 const SVG: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
 
@@ -225,13 +225,51 @@ async fn bundled_icon() {
     env.put(&path, vodka_zip(1));
     let options = ["--platform", "windows", "--desktop"];
     let source = [path.to_str().unwrap()];
-    let icon = "* icon 1000000 vodka-launcher.exe for vodka-launcher, bundled with the program";
+    let icon = "* icon 1000000 vodka-launcher.exe#1 for vodka-launcher, bundled with the program";
 
     let classes = env.classes(&[&source[..], &options].concat()).await;
     assert!(classes.iter().any(|line| line == icon), "{classes:#?}");
     env.ok(&[&["install"], &source[..], &options].concat())
         .await;
     assert_eq!(env.classes(&["vodka"]).await, classes);
+}
+
+/// Those which are not used are listed as well, also for what is not run.
+#[tokio::test]
+async fn several_bundled_icons() {
+    let env = Env::new().await;
+    let path = env.path("game-1.0.zip");
+    env.put(&path, game_zip());
+    let source = [path.to_str().unwrap()];
+    let options = ["--platform", "windows", "--desktop"];
+
+    let expected = [
+        "* icon 1000000 game.exe#MAIN for game, bundled with the program",
+        "icon 50 extra/tool.dat.exe#1, 32x32, for --icon to pick",
+        "icon 50 game.exe#2, 32x32, for --icon to pick",
+        "icon 50 game.exe#40, 32x32, for --icon to pick",
+    ];
+
+    let icons = |classes: Vec<String>| {
+        let icons = classes.into_iter().filter(|line| line.contains("icon "));
+        icons.collect::<Vec<_>>()
+    };
+
+    let found = env.classes(&[&source[..], &options].concat()).await;
+    assert_eq!(icons(found), expected);
+    env.ok(&[
+        &["install"],
+        &source[..],
+        &options,
+        &["--entry", "game.exe"],
+    ]
+    .concat())
+        .await;
+    assert_eq!(icons(env.classes(&["game"]).await), expected);
+
+    let output = env.ok(&["classify", "game", "game.exe"]).await;
+    let shown = classes(&output.stdout);
+    assert_eq!(icons(shown).len(), 3, "{output:#?}");
 }
 
 /// Without a strategy, what there is can still be told.

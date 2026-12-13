@@ -587,9 +587,18 @@ struct ChoiceArgs {
     /// What to call it in the menu of applications.
     #[arg(long, value_name = "TEXT", value_parser = title)]
     title: Option<String>,
+    /// What to describe it as in the menu of applications.
+    #[arg(long, value_name = "TEXT", value_parser = description)]
+    description: Option<String>,
     /// The icon to have in the menu of applications, which is a PNG, SVG or
-    /// .ico file. It is copied, so the file is not needed after that.
-    #[arg(long, value_name = "PATH")]
+    /// .ico file, or a program for Windows. It is copied, so the file is not
+    /// needed after that.
+    ///
+    /// Put `#` and the number or name of an icon after a program to use another
+    /// one than its main icon, such as `app.exe#2`. `stuva inspect` lists those
+    /// in a package. The path can also be relative to the directory of the
+    /// install.
+    #[arg(long, value_name = "PATH[#ICON]")]
     icon: Option<PathBuf>,
     /// What to run it with if it is for Windows, instead of what is found first.
     ///
@@ -608,17 +617,14 @@ struct ChoiceArgs {
 
 impl ChoiceArgs {
     /// The icon still has to be stored if there is one.
-    async fn choices(self, app: &App, system: &System) -> Result<(Choices, Option<Image>)> {
+    async fn choices(
+        self,
+        app: &App,
+        system: &System,
+        package: &str,
+    ) -> Result<(Choices, Option<Image>)> {
         let image = match self.icon {
-            Some(path) => {
-                let path = match &system.env.current_dir {
-                    Some(dir) => dir.join(path),
-                    None => path,
-                };
-
-                let fs = system.fs.clone();
-                Some(run_blocking(move || Image::read(&*fs, &path)).await?)
-            }
+            Some(path) => Some(app.choose_icon(&system.env, package, path).await?),
             None => None,
         };
 
@@ -638,6 +644,7 @@ impl ChoiceArgs {
             kind: self.kind,
             desktop: (self.desktop || self.no_desktop).then_some(self.desktop),
             title: self.title,
+            description: self.description,
             icon: image.as_ref().map(|image| image.icon),
         };
 
@@ -648,6 +655,13 @@ impl ChoiceArgs {
 fn title(text: &str) -> Result<String, &'static str> {
     match text.trim() {
         "" => Err("expected something to call it"),
+        text => Ok(text.to_owned()),
+    }
+}
+
+fn description(text: &str) -> Result<String, &'static str> {
+    match text.trim() {
+        "" => Err("expected something to describe it as"),
         text => Ok(text.to_owned()),
     }
 }
@@ -1036,7 +1050,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 force,
                 dry: _,
             } => {
-                let (choices, image) = choices.choices(&app, system).await?;
+                let (choices, image) = choices.choices(&app, system, &package).await?;
 
                 let options = AddOptions {
                     name,
@@ -1063,7 +1077,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 force,
                 dry: _,
             } => {
-                let (choices, image) = choices.choices(&app, system).await?;
+                let (choices, image) = choices.choices(&app, system, &package).await?;
 
                 let options = EditOptions {
                     reset,

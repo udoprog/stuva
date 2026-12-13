@@ -11,7 +11,7 @@ use crate::blocking::run_blocking;
 use crate::current::How;
 use crate::db::{FileRow, Install, Placed, Policy};
 use crate::entry::{Choices, Entrypoints, Exposure, Kind, Origin};
-use crate::expose::{argument, title_and_icon};
+use crate::expose::{argument, shown_in_menu};
 use crate::hex;
 use crate::hint::{self, Hints};
 use crate::kept::{self, Group};
@@ -607,14 +607,14 @@ pub async fn describe_entry(
         .iter()
         .find(|placed| matches!(placed.link.kind, LinkKind::Desktop | LinkKind::Launcher));
 
-    let [title, icon] = match menu {
+    let [title, description, icon] = match menu {
         Some(placed) => {
             let (fs, path) = (app.fs.clone(), PathBuf::from(&placed.path));
             let text = run_blocking(move || Ok(fs.read(&path)?)).await;
-            text.map(|text| title_and_icon(&String::from_utf8_lossy(&text)))
+            text.map(|text| shown_in_menu(&String::from_utf8_lossy(&text)))
                 .unwrap_or_default()
         }
-        None => [None, None],
+        None => [None, None, None],
     };
 
     let chosen = |chosen: bool| if chosen { ", as chosen" } else { "" };
@@ -660,6 +660,11 @@ pub async fn describe_entry(
     if let Some(title) = choices.title.as_ref().or(title.as_ref()) {
         let chosen = chosen(choices.title.is_some());
         put("title", &format!("{title}{chosen}"))?;
+    }
+
+    if let Some(description) = choices.description.as_ref().or(description.as_ref()) {
+        let chosen = chosen(choices.description.is_some());
+        put("about", &format!("{description}{chosen}"))?;
     }
 
     let own_icon = choices
@@ -726,6 +731,7 @@ pub async fn describe_entry(
             hints.add("kind", edit("--kind <link|script|wine>"));
             hints.add("menu", edit(menu_option(menu.is_some())));
             hints.add("title", edit("--title <TEXT>"));
+            hints.add("about", edit("--description <TEXT>"));
             hints.add("icon", edit("--icon <PATH>"));
             hints.wine(of, program);
         }

@@ -90,8 +90,10 @@ update or clean up after others. Their title and icon are taken from the program
 itself. One without an icon gets [one from the package, or that of
 stuva](entrypoints.md#icons).
 
-To decide about a single program instead, or to give it another title or
-[icon](entrypoints.md#icons) in the menu, [edit it](entrypoints.md#changing-how-something-is-run):
+To decide about a single program instead, or to give it another title,
+description or [icon](entrypoints.md#icons) in the menu, [edit
+it](entrypoints.md#changing-how-something-is-run). The icon can be [another one in the
+program](entrypoints.md#icons-in-programs-for-windows):
 
 ```sh
 stuva entry edit vodka vodka-launcher --title Vodka

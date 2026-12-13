@@ -413,6 +413,7 @@ async fn entries() {
     kind      stuva entry edit vodka vodka-launcher --kind <link|script|wine>
     menu      stuva entry edit vodka vodka-launcher --no-desktop
     title     stuva entry edit vodka vodka-launcher --title <TEXT>
+    about     stuva entry edit vodka vodka-launcher --description <TEXT>
     icon      stuva entry edit vodka vodka-launcher --icon <PATH>
     wine      stuva entry edit vodka vodka-launcher --wine <wine|proton|NAME|PATH>
     prefix    stuva entry edit vodka vodka-launcher --prefix <DIR>

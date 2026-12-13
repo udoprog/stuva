@@ -400,8 +400,6 @@ pub fn prepare(
 
                 let commands = commands(&text);
                 let command = commands.first().map(|command| names.exposed(command));
-                let title = command.and_then(|command| names.title(command));
-
                 let run = command.and_then(run_by);
                 let chosen = run.and_then(|run| icons.chosen(run));
 
@@ -420,7 +418,13 @@ pub fn prepare(
                 let packaged =
                     |key: &str, value: &str| packaged(fs, dir, install, links, link, key, value);
 
-                let Some(text) = desktop(name, &text, &program, &packaged, title, icon)? else {
+                let shown = Shown {
+                    title: command.and_then(|command| names.title(command)),
+                    description: command.and_then(|command| names.description(command)),
+                    icon,
+                };
+
+                let Some(text) = desktop(name, &text, &program, &packaged, shown)? else {
                     tracing::warn!(
                         "leaving out {}, since it does not run any of the programs in {name}",
                         link.source
@@ -457,6 +461,7 @@ pub fn prepare(
                 let text = launcher(
                     name,
                     title.unwrap_or(command),
+                    names.description(command),
                     &run.dest.to_path(&dirs.bin),
                     &icon,
                     (run.kind == LinkKind::Wine).then_some(source.as_path()),
@@ -721,10 +726,11 @@ pub fn argument(text: &str) -> String {
     if plain { text } else { quote_shell(&text) }
 }
 
-/// The title and icon that a desktop entry has in the menu of applications.
-pub fn title_and_icon(text: &str) -> [Option<String>; 2] {
+/// The title, description and icon that a desktop entry has in the menu of
+/// applications.
+pub fn shown_in_menu(text: &str) -> [Option<String>; 3] {
     let mut group = None;
-    let mut found = [None, None];
+    let mut found = [None, None, None];
 
     for line in text.lines() {
         if let Some(header) = header(line) {
@@ -735,10 +741,11 @@ pub fn title_and_icon(text: &str) -> [Option<String>; 2] {
             continue;
         }
 
-        let [title, icon] = &mut found;
+        let [title, description, icon] = &mut found;
 
         match key_value(line) {
             Some(("Name", value)) => *title = Some(unescape(value)),
+            Some(("Comment", value)) => *description = Some(unescape(value)),
             Some(("Icon", value)) => *icon = Some(unescape(value)),
             _ => {}
         }
@@ -879,22 +886,30 @@ fn packaged(
         .find_map(|ext| find(pixmaps.join(format!("{value}{ext}"))))
 }
 
+/// What the user has chosen to show in the menu instead of what is in a desktop
+/// entry.
+#[derive(Default, Clone, Copy)]
+struct Shown<'a> {
+    title: Option<&'a str>,
+    description: Option<&'a str>,
+    icon: Option<&'a Path>,
+}
+
 /// Rewrite a desktop entry to run the exposed programs by their full path,
 /// since `~/.local/bin` is not always in the `PATH` of desktops. `None` if what
 /// it runs is not one of them. What else it names is replaced by where it is
-/// `packaged`. A `title` and an `icon` replace those that it has, in every
-/// language.
+/// `packaged`. What is `shown` replaces what it has, in every language.
 fn desktop<'a>(
     name: &str,
     text: &str,
     program: &dyn Fn(&str) -> Option<&'a Path>,
     packaged: &dyn Fn(&str, &str) -> Option<PathBuf>,
-    title: Option<&str>,
-    icon: Option<&Path>,
+    shown: Shown<'_>,
 ) -> Result<Option<String>> {
     let replaced = [
-        ("Name", title.map(escape)),
-        ("Icon", icon.map(escape_path).transpose()?),
+        ("Name", shown.title.map(escape)),
+        ("Comment", shown.description.map(escape)),
+        ("Icon", shown.icon.map(escape_path).transpose()?),
     ];
 
     let is_replaced = |key: &str| {
@@ -969,6 +984,7 @@ fn desktop<'a>(
 fn launcher(
     name: &str,
     title: &str,
+    description: Option<&str>,
     program: &Path,
     icon: &Path,
     windows: Option<&Path>,
@@ -978,8 +994,12 @@ fn launcher(
         .map(quote_exec)
         .ok_or_else(|| anyhow!("{} is not valid unicode", program.display()))?;
 
+    let comment = description
+        .map(|text| format!("Comment={}\n", escape(text)))
+        .unwrap_or_default();
+
     let mut out = format!(
-        "{MARKER}{name}\n[Desktop Entry]\nType=Application\nName={}\nExec={exec}\nIcon={}\n",
+        "{MARKER}{name}\n[Desktop Entry]\nType=Application\nName={}\n{comment}Exec={exec}\nIcon={}\n",
         escape(title),
         escape_path(icon)?
     );
@@ -1090,7 +1110,7 @@ mod tests {
 
     use super::links::Links;
     use super::script::Finder;
-    use super::{With, commands, desktop, has_icon, launcher, quote_exec};
+    use super::{Shown, With, commands, desktop, has_icon, launcher, quote_exec, shown_in_menu};
     use crate::config::Config;
     use crate::dirs::{Dirs, Prefix};
     use crate::fs::RealFs;
@@ -1698,12 +1718,15 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
         let text = "[Desktop Entry]\nIcon=/opt/a/a.png\nPath=/opt/a\nExec=a\n[Desktop Action x]\nIcon=a\nExec=a\n[Desktop Action y]\nIcon=b\nPath=/b\nExec=a\n";
         let expected = "# stuva-package: p\n[Desktop Entry]\nIcon=/p/opt/a/a.png\nPath=/p/opt/a\nExec=/h/a\n[Desktop Action x]\nIcon=/p/a\nExec=/h/a\n[Desktop Action y]\nIcon=b\nPath=/b\nExec=/h/a\n";
 
-        let out = desktop("p", text, &program, &packaged, None, None).unwrap();
+        let out = desktop("p", text, &program, &packaged, Shown::default()).unwrap();
         assert_eq!(out.as_deref(), Some(expected));
 
         // What the user has chosen goes first.
-        let icon = Some(Path::new("/h/i.png"));
-        let out = desktop("p", text, &program, &packaged, None, icon).unwrap();
+        let shown = Shown {
+            icon: Some(Path::new("/h/i.png")),
+            ..Shown::default()
+        };
+        let out = desktop("p", text, &program, &packaged, shown).unwrap();
         let expected = expected.replace("/p/opt/a/a.png", "/h/i.png");
         assert_eq!(out, Some(expected));
     }
@@ -1715,7 +1738,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
         let text = "[Desktop Entry]\nName=Neovim\nTryExec=nvim\nExec=/usr/bin/nvim --x %F\nDBusActivatable=true\n\n[Desktop Action new]\nExec=\"nvim\" new\n";
 
         assert_eq!(
-            desktop("nvim", text, &program, &nowhere, None, None)
+            desktop("nvim", text, &program, &nowhere, Shown::default())
                 .unwrap()
                 .as_deref(),
             Some(
@@ -1728,36 +1751,47 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             "[Desktop Entry]\nName=a\n",
             "[Other]\nExec=nvim\n",
         ] {
-            let out = desktop("nvim", text, &program, &nowhere, None, None).unwrap();
+            let out = desktop("nvim", text, &program, &nowhere, Shown::default()).unwrap();
             assert_eq!(out, None, "{text}");
         }
     }
 
     #[test]
-    fn titles_in_desktop_entries() {
+    fn text_in_desktop_entries() {
         let program = |name: &str| (name == "a").then_some(Path::new("/h/a"));
-        let text = "[Desktop Entry]\nName=A\nName[sv]=Ä\nGenericName=B\nExec=a\n[Desktop Action x]\nName=X\nExec=a x\n";
+        let text = "[Desktop Entry]\nName=A\nName[sv]=Ä\nGenericName=B\nComment=C\nComment[sv]=D\nExec=a\n[Desktop Action x]\nName=X\nExec=a x\n";
 
         for (title, expected) in [
             ("It's \"100%\"", "It's \"100%\""),
             (r"C:\new", r"C:\\new"),
             ("a\nExec=b\r\n[c]", r"a\nExec=b\r\n[c]"),
         ] {
+            let shown = Shown {
+                title: Some(title),
+                description: Some(title),
+                icon: None,
+            };
+
+            let text = desktop("p", text, &program, &nowhere, shown);
+            let text = text.unwrap().unwrap();
+            let [title_shown, description, icon] = shown_in_menu(&text);
+            assert_eq!(title_shown.as_deref(), Some(title));
+            assert_eq!(description.as_deref(), Some(title));
+            assert_eq!(icon, None);
             assert_eq!(
-                desktop("p", text, &program, &nowhere, Some(title), None)
-                    .unwrap()
-                    .unwrap(),
+                text,
                 format!(
-                    "# stuva-package: p\n[Desktop Entry]\nName={expected}\nGenericName=B\nExec=/h/a\n[Desktop Action x]\nName=X\nExec=/h/a x\n"
+                    "# stuva-package: p\n[Desktop Entry]\nName={expected}\nComment={expected}\nGenericName=B\nExec=/h/a\n[Desktop Action x]\nName=X\nExec=/h/a x\n"
                 )
             );
 
             let icon = Path::new("/h/i");
-            let text = launcher("p", title, Path::new("/h/a"), icon, None).unwrap();
+            let description = Some(title);
+            let text = launcher("p", title, description, Path::new("/h/a"), icon, None).unwrap();
             assert_eq!(
                 text,
                 format!(
-                    "# stuva-package: p\n[Desktop Entry]\nType=Application\nName={expected}\nExec=/h/a\nIcon=/h/i\n"
+                    "# stuva-package: p\n[Desktop Entry]\nType=Application\nName={expected}\nComment={expected}\nExec=/h/a\nIcon=/h/i\n"
                 )
             );
         }
@@ -1778,8 +1812,11 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             let text = with(icon);
             assert_eq!(has_icon(&text), expected, "{text}");
 
-            let path = Some(Path::new("/h/i\nExec=b.png"));
-            let out = desktop("p", &text, &program, &nowhere, None, path);
+            let shown = Shown {
+                icon: Some(Path::new("/h/i\nExec=b.png")),
+                ..Shown::default()
+            };
+            let out = desktop("p", &text, &program, &nowhere, shown);
             let out = out.unwrap().unwrap();
             let expected = with("Icon=/h/i\\nExec=b.png\n").replace("Exec=a", "Exec=/h/a");
             assert_eq!(out, format!("# stuva-package: p\n{expected}"));
@@ -1801,6 +1838,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
         let text = launcher(
             "a",
             r"A \ B",
+            None,
             Path::new("/h/my bin/a"),
             Path::new("/h/a.png"),
             Some(Path::new("/p/a/1.0/A.exe")),
@@ -1815,6 +1853,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
         let text = launcher(
             "a",
             "A",
+            None,
             Path::new("/h/a\nExec=b"),
             Path::new("/h/a\nExec=b.png"),
             Some(Path::new("/p/a\r\nExec=b/A\nExec=b.exe")),

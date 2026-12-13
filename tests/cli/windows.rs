@@ -5,27 +5,52 @@
 const OFFSET: u32 = 0x200;
 const ADDRESS: u32 = 0x1000;
 
+/// What a resource goes by.
+#[derive(Clone, Copy)]
+pub enum Id<'a> {
+    Number(u16),
+    Text(&'a str),
+}
+
+/// The images of an icon by their width.
+pub type Images<'a> = &'a [(u8, &'a [u8])];
+
 /// A program for Windows on x86-64, with a title and the images of its icon by
 /// their width.
-pub fn windows_program(graphical: bool, title: Option<&str>, images: &[(u8, &[u8])]) -> Vec<u8> {
-    let mut resources = Vec::new();
+pub fn windows_program(graphical: bool, title: Option<&str>, images: Images<'_>) -> Vec<u8> {
+    let icon = [(Id::Number(1), images)];
+    let icons = if images.is_empty() { &[] } else { &icon[..] };
+    windows_program_with(graphical, title, icons)
+}
 
-    if !images.is_empty() {
+/// The same with any number of icons, where those with text come first.
+pub fn windows_program_with(
+    graphical: bool,
+    title: Option<&str>,
+    icons: &[(Id<'_>, Images<'_>)],
+) -> Vec<u8> {
+    let mut resources = Vec::new();
+    let mut groups = Vec::new();
+
+    for (name, images) in icons {
         let mut group = words(&[0, 1, images.len() as u16]);
 
-        for (id, (width, data)) in (1..).zip(images) {
+        for (width, data) in *images {
+            let id = resources.len() as u16 + 1;
             group.extend([*width, *width, 0, 0]);
             group.extend(words(&[1, 32]));
             group.extend((data.len() as u32).to_le_bytes());
             group.extend(words(&[id]));
-            resources.push((3, id, data.to_vec()));
+            resources.push((3, Id::Number(id), data.to_vec()));
         }
 
-        resources.push((14, 1, group));
+        groups.push((14, *name, group));
     }
 
+    resources.extend(groups);
+
     if let Some(title) = title {
-        resources.push((16, 1, version(title)));
+        resources.push((16, Id::Number(1), version(title)));
     }
 
     let section = directory(&resources);
@@ -89,15 +114,17 @@ fn version(title: &str) -> Vec<u8> {
 }
 
 /// Lay out resources, which are sorted by their type and id.
-fn directory(resources: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
+fn directory(resources: &[(u16, Id<'_>, Vec<u8>)]) -> Vec<u8> {
+    /// Set for what leads to another table, and for ids which lead to text.
     const NESTED: u32 = 1 << 31;
 
-    let table = |entries: &[(u16, u32)]| {
+    let table = |entries: &[(u32, u32)]| {
+        let texts = entries.iter().filter(|(id, _)| id & NESTED != 0).count();
         let mut out = vec![0; 12];
-        out.extend(words(&[0, entries.len() as u16]));
+        out.extend(words(&[texts as u16, (entries.len() - texts) as u16]));
 
         for (id, at) in entries {
-            out.extend(u32::from(*id).to_le_bytes());
+            out.extend(id.to_le_bytes());
             out.extend(at.to_le_bytes());
         }
 
@@ -107,24 +134,38 @@ fn directory(resources: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
     let mut kinds = resources.iter().map(|r| r.0).collect::<Vec<_>>();
     kinds.dedup();
 
-    // Tables of every type, then of languages, then what those lead to, and
-    // at last the data.
+    // Tables of every type, then of languages, then what those lead to, then
+    // the data and at last the text of ids.
     let mut kind_at = 16 + 8 * kinds.len() as u32;
     let languages = kind_at + 16 * kinds.len() as u32 + 8 * resources.len() as u32;
     let entries = languages + 24 * resources.len() as u32;
     let mut data_at = entries + 16 * resources.len() as u32;
+    let texts_at = data_at + resources.iter().map(|r| r.2.len() as u32).sum::<u32>();
+    let mut texts = Vec::new();
+
+    let ids = resources.iter().map(|r| match r.1 {
+        Id::Number(id) => u32::from(id),
+        Id::Text(text) => {
+            let at = texts_at + texts.len() as u32;
+            let text = text.encode_utf16().collect::<Vec<_>>();
+            texts.extend(words(&[text.len() as u16]));
+            texts.extend(words(&text));
+            NESTED | at
+        }
+    });
+    let ids = ids.collect::<Vec<_>>();
 
     let mut root = Vec::new();
     let mut tables = Vec::new();
 
     for kind in &kinds {
         let ids = (0..)
-            .zip(resources)
-            .filter(|(_, r)| r.0 == *kind)
-            .map(|(i, r)| (r.1, NESTED | (languages + 24 * i)))
+            .zip(resources.iter().zip(&ids))
+            .filter(|(_, (r, _))| r.0 == *kind)
+            .map(|(i, (_, id))| (*id, NESTED | (languages + 24 * i)))
             .collect::<Vec<_>>();
 
-        root.push((*kind, NESTED | kind_at));
+        root.push((u32::from(*kind), NESTED | kind_at));
         kind_at += 16 + 8 * ids.len() as u32;
         tables.extend(table(&ids));
     }
@@ -145,5 +186,6 @@ fn directory(resources: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
     }
 
     out.extend(resources.iter().flat_map(|r| r.2.clone()));
+    out.extend(texts);
     out
 }

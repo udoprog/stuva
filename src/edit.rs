@@ -345,6 +345,12 @@ fn entry(
 
     out.choice(of("title"), from.title.as_deref(), to.title.as_deref());
 
+    out.choice(
+        of("description"),
+        from.description.as_deref(),
+        to.description.as_deref(),
+    );
+
     let icons = [from, to].map(|choices| choices.icon.map(|icon| icon.to_string()));
     let [old_icon, new_icon] = icons.each_ref().map(Option::as_deref);
     out.choice(of("icon"), old_icon, new_icon);

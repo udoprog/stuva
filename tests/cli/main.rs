@@ -37,7 +37,7 @@ use tracing::instrument::WithSubscriber;
 
 use crate::fixtures::{Item, program, tar_gz, tar_xz, tar_zst, target, zip};
 use crate::server::{Asset, Server};
-use crate::windows::windows_program;
+use crate::windows::{Id, windows_program, windows_program_with};
 
 /// Where everything is.
 const ROOT: &str = "/root";
@@ -1464,6 +1464,32 @@ fn vodka_zip(color: u8) -> Vec<u8> {
         Item::File("README.md", b"readme"),
         Item::File("scripts/get-runtimes.ps1", b"param()"),
         Item::File("shader-replace/002e93a6cc2aa355.compute.dxil", b"DXBC"),
+    ])
+}
+
+/// A program with several icons, where the third one is damaged, along with
+/// another one that has an icon.
+fn game_zip() -> Vec<u8> {
+    let [(_, a), (_, b), (_, c)] = [icon(1), icon(2), icon(3)];
+
+    let game = windows_program_with(
+        true,
+        Some("Game"),
+        &[
+            (Id::Text("MAIN"), &[(32, &a)]),
+            (Id::Number(2), &[(32, &b)]),
+            (Id::Number(3), &[(32, b"damaged")]),
+            (Id::Number(40), &[(32, &c)]),
+        ],
+    );
+
+    zip(&[
+        Item::File("game.exe", &game),
+        Item::File(
+            "extra/tool.dat.exe",
+            &windows_program(false, None, &[(32, &a)]),
+        ),
+        Item::File("README.md", b"readme"),
     ])
 }
 

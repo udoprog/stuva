@@ -86,6 +86,8 @@ pub struct Choices {
     pub desktop: Option<bool>,
     /// What it is called there.
     pub title: Option<String>,
+    /// What it is described as there.
+    pub description: Option<String>,
     /// Its icon there.
     pub icon: Option<Icon>,
     /// What to run it with, if it is for Windows.
@@ -100,6 +102,7 @@ impl Choices {
         self.kind = other.kind.or(self.kind);
         self.desktop = other.desktop.or(self.desktop);
         self.title = other.title.or(self.title.take());
+        self.description = other.description.or(self.description.take());
         self.icon = other.icon.or(self.icon);
         self.wine = other.wine.or(self.wine.take());
         self.prefix = other.prefix.or(self.prefix.take());
@@ -273,6 +276,8 @@ pub struct Names {
     commands: BTreeMap<String, String>,
     /// Titles in the menu, by what is exposed.
     titles: BTreeMap<String, String>,
+    /// Descriptions in the menu, by what is exposed.
+    descriptions: BTreeMap<String, String>,
     /// Icons in the menu, by what is exposed.
     icons: BTreeMap<String, Icon>,
     /// What to run those for Windows with, by what is exposed.
@@ -296,6 +301,11 @@ impl Names {
     /// The title that the user has chosen for what is exposed as `name`.
     pub fn title(&self, name: &str) -> Option<&str> {
         self.titles.get(name).map(String::as_str)
+    }
+
+    /// The description that the user has chosen for what is exposed as `name`.
+    pub fn description(&self, name: &str) -> Option<&str> {
+        self.descriptions.get(name).map(String::as_str)
     }
 
     /// The icon that the user has chosen for what is exposed as `name`.
@@ -601,6 +611,7 @@ impl Entrypoints {
 
             let Choices {
                 title,
+                description,
                 icon,
                 wine,
                 prefix,
@@ -609,6 +620,11 @@ impl Entrypoints {
 
             if let Some(title) = title {
                 names.titles.insert(name.to_owned(), title.clone());
+            }
+
+            if let Some(description) = description {
+                let description = description.clone();
+                names.descriptions.insert(name.to_owned(), description);
             }
 
             if let Some(icon) = icon {

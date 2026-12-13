@@ -86,6 +86,8 @@ pub const THROUGH_CURRENT: ConfigKey<bool> = key("through_current");
 pub const KIND: ConfigKey<Kind> = key("kind");
 /// What an entrypoint is called in the menu.
 pub const TITLE: ConfigKey<String> = key("title");
+/// What an entrypoint is described as in the menu.
+pub const DESCRIPTION: ConfigKey<String> = key("description");
 /// The icon of an entrypoint in the menu, as the name of a file among the
 /// assets of the package.
 pub const ICON: ConfigKey<Icon> = key("icon");
