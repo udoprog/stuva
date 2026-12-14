@@ -146,17 +146,28 @@ vodka-launcher
     /home/you/.local/share/applications/vodka-launcher.desktop starts vodka-launcher.exe
     /home/you/.local/share/stuva/icons/vodka-launcher.png is the icon of vodka-launcher.exe
 
-  to change
-    runs      stuva entry edit vodka vodka-launcher --path <PATH>
-    name      stuva entry edit vodka vodka-launcher --as <NAME>
-    kind      stuva entry edit vodka vodka-launcher --kind <link|script|wine|wine-script>
-    menu      stuva entry edit vodka vodka-launcher --no-desktop
-    title     stuva entry edit vodka vodka-launcher --title <TEXT>
-    about     stuva entry edit vodka vodka-launcher --description <TEXT>
-    icon      stuva entry edit vodka vodka-launcher --icon <PATH|NAME>
-    wine      stuva entry edit vodka vodka-launcher --wine <wine|proton|NAME|PATH>
-    prefix    stuva entry edit vodka vodka-launcher --prefix <DIR>
-    remove    stuva entry remove vodka vodka-launcher
+  what you can do
+
+    run another file
+      stuva entry edit vodka vodka-launcher --path <PATH>
+    call it something else
+      stuva entry edit vodka vodka-launcher --as <NAME>
+    choose whether it is linked to, or run by a script or with Wine
+      stuva entry edit vodka vodka-launcher --kind <link|script|wine|wine-script>
+    take it out of the menu of applications
+      stuva entry edit vodka vodka-launcher --no-desktop
+    change its title in the menu
+      stuva entry edit vodka vodka-launcher --title <TEXT>
+    change its description in the menu
+      stuva entry edit vodka vodka-launcher --description <TEXT>
+    change its icon in the menu
+      stuva entry edit vodka vodka-launcher --icon <PATH|NAME>
+    choose which Wine or Proton it is run with
+      stuva entry edit vodka vodka-launcher --wine <wine|proton|NAME|PATH>
+    choose where it keeps its files, which is its Wine prefix
+      stuva entry edit vodka vodka-launcher --prefix <DIR>
+    remove it, but not the package
+      stuva entry remove vodka vodka-launcher
 ```
 
 The name is enough, unless several packages have something by that name. You are

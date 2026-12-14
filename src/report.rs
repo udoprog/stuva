@@ -223,7 +223,7 @@ pub fn installed(
         write_structure(&mut out, tree)?;
 
         let mut hints = Hints::default();
-        hints.classify(name, "<PATH>");
+        hints.classify(name, None);
         hints.reset_classes(name, classified);
         hints.write(&mut out, theme)
     };
@@ -274,7 +274,7 @@ pub fn classes_at(
         write_classes(&mut out, classes)?;
 
         let mut hints = Hints::default();
-        hints.classify(name, path);
+        hints.classify(name, Some(path));
 
         if classified.get(path).is_some() {
             hints.reset_class(name, path);

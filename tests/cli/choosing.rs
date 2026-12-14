@@ -152,10 +152,10 @@ async fn is_shown() {
     assert!(output.contains(&expected), "{output}");
 
     for hint in [
-        "    wine      stuva entry edit vodka <NAME> --wine <wine|proton|NAME|PATH>\n",
-        "              stuva entry edit vodka vodka --no-wine\n",
-        "    prefix    stuva entry edit vodka <NAME> --prefix <DIR>\n",
-        "              stuva entry edit vodka vodka --no-prefix\n",
+        "    choose which Wine or Proton a program is run with\n      stuva entry edit vodka <NAME> --wine <wine|proton|NAME|PATH>\n",
+        "    stop running a program with the Wine or Proton that you chose\n      stuva entry edit vodka vodka --no-wine\n",
+        "    choose where a program keeps its files, which is its Wine prefix\n      stuva entry edit vodka <NAME> --prefix <DIR>\n",
+        "    stop using the Wine prefix that you chose for a program\n      stuva entry edit vodka vodka --no-prefix\n",
     ] {
         assert!(output.contains(hint), "{output}");
     }

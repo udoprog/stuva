@@ -50,21 +50,39 @@ pub fn painted(text: impl Into<String>, theme: Theme) -> String {
 /// any of them.
 pub const EACH: usize = 4;
 
-/// What can be changed, and the commands which do so.
+/// The name of a program, how it is exposed, and what has been chosen for it.
+pub type Program<'a> = (&'a str, LinkKind, Choices);
+
+/// What can be done, in words, and the commands which do so.
 #[derive(Default)]
 pub struct Hints {
-    rows: Vec<(&'static str, String)>,
+    rows: Vec<(String, Vec<String>)>,
+    compact: bool,
 }
 
 impl Hints {
-    pub fn add(&mut self, what: &'static str, command: impl Into<String>) {
-        self.rows.push((what, command.into()));
+    /// Without empty lines in between, for when there are many of them.
+    pub fn compact() -> Self {
+        Self {
+            compact: true,
+            ..Self::default()
+        }
+    }
+
+    /// Add a command. Those which achieve the same thing go together.
+    pub fn add(&mut self, what: impl Into<String>, command: impl Into<String>) {
+        let (what, command) = (what.into(), command.into());
+
+        match self.rows.iter_mut().find(|(other, _)| *other == what) {
+            Some((_, commands)) => commands.push(command),
+            None => self.rows.push((what, vec![command])),
+        }
     }
 
     /// Add a command for each of `names`, or a single one if there are many.
     pub fn each<'a>(
         &mut self,
-        what: &'static str,
+        what: &str,
         names: impl IntoIterator<Item = &'a str>,
         placeholder: &str,
         command: impl Fn(&str) -> String,
@@ -79,78 +97,126 @@ impl Hints {
     }
 
     /// Add how to choose what a program is allowed to do, if there is anything to
-    /// tell about that.
-    pub fn allowed(&mut self, package: &str, program: &Capable) {
+    /// tell about that. The program is called `it` in what is written.
+    pub fn allowed(&mut self, package: &str, program: &Capable, it: &str) {
         if program.describe().is_none() {
             return;
         }
 
+        let has_chosen = program.chosen.is_some_and(|chosen| !chosen.is_empty());
+
         if let Some(choice) = program.choice() {
-            let option = format!("--capabilities {choice}");
-            self.add("allowed", choose(package, &program.name, &option));
+            let why = match has_chosen {
+                true => "that you chose",
+                false => "that are recommended",
+            };
+
+            self.add(
+                format!("give {it} the special permissions (capabilities) {why}"),
+                choose(package, &program.name, &format!("--capabilities {choice}")),
+            );
         }
 
-        if program.chosen.is_none_or(|chosen| !chosen.is_empty()) {
-            self.add(
-                "allowed",
-                choose(package, &program.name, "--no-capabilities"),
-            );
+        if has_chosen || program.chosen.is_none() {
+            let what = match has_chosen {
+                true => {
+                    format!("take back the special permissions (capabilities) that you gave {it}")
+                }
+                false => format!("have {it} do without special permissions (capabilities)"),
+            };
+
+            self.add(what, choose(package, &program.name, "--no-capabilities"));
         }
     }
 
     /// Add how to choose what programs of a package are run with, which are those
-    /// that use Wine in some way.
-    pub fn wine(&mut self, package: &str, programs: &[(&str, LinkKind, Choices)]) {
-        type Program<'a> = (&'a str, LinkKind, Choices);
-
-        let mut add = |what, option: &str, is_for: fn(&Program<'_>) -> bool| {
-            let mut names = programs.iter().filter(|p| is_for(p)).map(|p| p.0);
-
-            if let Some(first) = names.next() {
-                let name = only(iter::once(first).chain(names));
-                let package = argument(package);
-                self.add(what, format!("stuva entry edit {package} {name} {option}"));
-            }
-        };
-
+    /// that use Wine in some way. One of them is called `it` in what is written.
+    pub fn wine(&mut self, package: &str, programs: &[Program<'_>], it: &str) {
         // Scripts choose on their own.
-        let wine = format!("--wine {RUNNERS}");
-        add("wine", &wine, |(_, kind, _)| *kind == LinkKind::Wine);
-        add("wine", "--no-wine", |(.., choices)| choices.wine.is_some());
-        add("prefix", "--prefix <DIR>", |_| true);
-        add("prefix", "--no-prefix", |(.., choices)| {
-            choices.prefix.is_some()
-        });
+        self.edit(
+            format!("choose which Wine or Proton {it} is run with"),
+            package,
+            programs.iter().filter(|p| p.1 == LinkKind::Wine),
+            &format!("--wine {RUNNERS}"),
+        );
+
+        self.edit(
+            format!("choose where {it} keeps its files, which is its Wine prefix"),
+            package,
+            programs,
+            "--prefix <DIR>",
+        );
     }
 
-    /// Add how to tell what files in a package are.
-    pub fn classify(&mut self, package: &str, path: &str) {
-        let path = match path {
-            "<PATH>" => path.to_owned(),
-            path => argument(path),
+    /// Add how to go back on what has been chosen to run programs with.
+    pub fn reset_wine(&mut self, package: &str, programs: &[Program<'_>], it: &str) {
+        self.edit(
+            format!("stop running {it} with the Wine or Proton that you chose"),
+            package,
+            programs.iter().filter(|p| p.2.wine.is_some()),
+            "--no-wine",
+        );
+
+        self.edit(
+            format!("stop using the Wine prefix that you chose for {it}"),
+            package,
+            programs.iter().filter(|p| p.2.prefix.is_some()),
+            "--no-prefix",
+        );
+    }
+
+    /// Add how to edit one of `programs`, if there are any.
+    fn edit<'a>(
+        &mut self,
+        what: String,
+        package: &str,
+        programs: impl IntoIterator<Item = &'a Program<'a>>,
+        option: &str,
+    ) {
+        let mut names = programs.into_iter().map(|p| p.0);
+
+        if let Some(first) = names.next() {
+            let name = only(iter::once(first).chain(names));
+            let package = argument(package);
+            self.add(what, format!("stuva entry edit {package} {name} {option}"));
+        }
+    }
+
+    /// Add how to tell what files in a package are, which is any of them without
+    /// a `path`.
+    pub fn classify(&mut self, package: &str, path: Option<&str>) {
+        let (what, path) = match path {
+            Some(path) => ("choose what it is used as", argument(path)),
+            None => ("choose what a file is used as", String::from("<PATH>")),
         };
 
         let kinds = Kind::value_variants();
         let kinds = kinds.iter().map(|kind| kind.as_str()).collect::<Vec<_>>();
         let (package, kinds) = (argument(package), kinds.join("|"));
         let command = format!("stuva classify {package} {path} --as <{kinds}>");
-        self.add("classes", command);
+        self.add(what, command);
     }
 
     /// Add how to go back to what stuva comes up with for a path.
     pub fn reset_class(&mut self, package: &str, path: &str) {
-        self.each("classes", [path], "<PATH>", |path| {
-            format!("stuva classify {} {path} --reset", argument(package))
-        });
+        let (package, path) = (argument(package), argument(path));
+
+        self.add(
+            "forget what you chose to use it as",
+            format!("stuva classify {package} {path} --reset"),
+        );
     }
 
     /// The same for everything that has been classified in a package.
     pub fn reset_classes(&mut self, package: &str, classified: &Classified) {
         let paths = classified.iter().map(|c| c.path.as_str());
 
-        self.each("classes", paths, "<PATH>", |path| {
-            format!("stuva classify {} {path} --reset", argument(package))
-        });
+        self.each(
+            "forget what you chose to use a file as",
+            paths,
+            "<PATH>",
+            |path| format!("stuva classify {} {path} --reset", argument(package)),
+        );
     }
 
     /// Write all of them below everything else.
@@ -159,14 +225,23 @@ impl Hints {
             return Ok(());
         }
 
-        writeln!(out, "\n  {}", theme.paint_mark(Role::Hint, "to change"))?;
-        let mut last = None;
+        writeln!(
+            out,
+            "\n  {}",
+            theme.paint_mark(Role::Hint, "what you can do")
+        )?;
 
-        for (what, command) in &self.rows {
-            let label = if last == Some(what) { "" } else { what };
-            let command = theme.paint(Role::Hint, &sanitize(command));
-            writeln!(out, "    {label:<10}{command}")?;
-            last = Some(what);
+        for (at, (what, commands)) in self.rows.iter().enumerate() {
+            if at == 0 || !self.compact {
+                writeln!(out)?;
+            }
+
+            writeln!(out, "    {}", sanitize(what))?;
+
+            for command in commands {
+                let command = theme.paint(Role::Hint, &sanitize(command));
+                writeln!(out, "      {command}")?;
+            }
         }
 
         Ok(())

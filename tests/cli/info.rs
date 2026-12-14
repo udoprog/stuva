@@ -33,15 +33,24 @@ async fn versions_and_where_they_are_from() {
     let change = |others: &str| {
         format!(
             "
-  to change
-    platform  stuva install owner/tool@v2.0 --platform <PLATFORM> --force
-    menu      stuva entry edit tool tool --desktop
-    current   stuva install owner/tool@v2.0 --current <hardlink|copy|symlink>
-    entries   stuva entry info tool tool
-{others}"
+  what you can do
+
+    see and change how a program is run
+      stuva entry info tool tool
+
+    put a program in the menu of applications
+      stuva entry edit tool tool --desktop
+{others}
+    install it for another platform
+      stuva install owner/tool@v2.0 --platform <PLATFORM> --force
+
+    change how current, the directory that it is run from, is made
+      stuva install owner/tool@v2.0 --current <hardlink|copy|symlink>
+"
         )
     };
-    let switch = change("    in use    stuva use tool@1.0\n");
+    let switch =
+        change("\n    switch to another version that is installed\n      stuva use tool@1.0\n");
 
     let output = env.ok(&["info", "tool"]).await;
     assert_eq!(
@@ -123,23 +132,22 @@ async fn from_a_file() {
     assert!(!output.stdout.contains(" tag "), "{output:#?}");
 }
 
-/// The commands which are shown for changing something, by what that is.
+/// The commands which are shown, by what they are said to do.
 pub(crate) fn hints(stdout: &str) -> Vec<(String, String)> {
-    let (_, hints) = stdout.split_once("\n  to change\n").unwrap();
-    let mut last = "";
+    let (_, hints) = stdout.split_once("\n  what you can do\n").unwrap();
+    let mut last = None;
+    let mut out = Vec::new();
 
-    hints
-        .lines()
-        .map(|line| {
-            let (what, command) = line.strip_prefix("    ").unwrap().split_at(10);
+    for line in hints.lines().filter(|line| !line.is_empty()) {
+        let line = line.strip_prefix("    ").unwrap();
 
-            if !what.trim().is_empty() {
-                last = what.trim();
-            }
+        match line.strip_prefix("  ") {
+            Some(command) => out.push((String::from(last.unwrap()), command.to_owned())),
+            None => last = Some(line),
+        }
+    }
 
-            (last.to_owned(), command.to_owned())
-        })
-        .collect()
+    out
 }
 
 /// Split a command like a shell does, without the name of the program.
@@ -204,15 +212,20 @@ async fn what_is_hinted_at_works() {
             assert!(output.contains(option), "{output}");
         }
 
-        let classes = hints.iter().filter(|(what, _)| what == "classes");
+        let classes = hints.iter().filter(|(_, c)| c.contains(" classify "));
         assert_eq!(classes.count(), usize::from(show[0] == "info"), "{output}");
 
         for (what, command) in hints {
-            let path = match what.as_str() {
-                "runs" => "vodka-launcher.exe",
-                "icon" => "icon.svg",
-                "ignores" => "logs",
-                _ => "saves",
+            let is_platform = command.contains(" --platform ");
+
+            let path = if command.contains(" --path ") {
+                "vodka-launcher.exe"
+            } else if command.contains(" --icon ") {
+                "icon.svg"
+            } else if what == "stop ignoring files that you chose to ignore" {
+                "logs"
+            } else {
+                "saves"
             };
 
             let filled = command
@@ -236,7 +249,7 @@ async fn what_is_hinted_at_works() {
             let args = args.iter().map(String::as_str).collect::<Vec<_>>();
 
             // Does not lose what has not been decided on.
-            if what == "platform" {
+            if is_platform {
                 assert!(!command.contains("--force"), "{command}");
             }
 
@@ -246,10 +259,10 @@ async fn what_is_hinted_at_works() {
 
             for already in ["already is like that", " is already installed"] {
                 let same = output.stderr.contains(already);
-                assert!(!same || what == "platform", "{command}: {output:#?}");
+                assert!(!same || is_platform, "{command}: {output:#?}");
             }
 
-            if what != "in use" {
+            if !command.starts_with("stuva use ") {
                 assert_eq!(env.ok(&["list"]).await.stdout, before, "{command}");
             }
         }
@@ -267,14 +280,18 @@ async fn what_is_hinted_at_after_deciding_works() {
     env.ok(&["install", "owner/vodka", "--stow"]).await;
 
     for (what, expected, gone) in [
-        ("entries", "stuva entry add vodka <PATH>", "entry add"),
         (
-            "stowed",
+            "choose a file in it to run as a program",
+            "stuva entry add vodka <PATH>",
+            "entry add",
+        ),
+        (
+            "set up what is in it, since you chose to only unpack it",
             "stuva install owner/vodka@v0.6.1 --no-stow",
             "  stowed ",
         ),
         (
-            "removed",
+            "bring back a program that you removed",
             "stuva entry edit vodka vodka --reset",
             "  removed ",
         ),
@@ -340,7 +357,7 @@ async fn installs_the_same_thing_again() {
         env.ok(&[&["install"], &args[..]].concat()).await;
         let output = env.ok(&["info", name]).await.stdout;
         let hints = hints(&output);
-        let (_, command) = hints.iter().find(|(what, _)| what == "current").unwrap();
+        let (_, command) = hints.iter().find(|(_, c)| c.ends_with(current)).unwrap();
         assert_eq!(*command, format!("{expected}{current}"));
 
         let command = command.replace(current, " --current copy");
@@ -368,8 +385,8 @@ async fn changes_the_platform() {
     env.ok(&["install", "owner/vodka"]).await;
 
     let output = env.ok(&["info", "vodka"]).await.stdout;
-    let (what, command) = hints(&output).remove(0);
-    assert_eq!(what, "platform");
+    let mut hints = hints(&output).into_iter();
+    let (_, command) = hints.find(|(_, c)| c.contains(" --platform ")).unwrap();
 
     let args = split(&command.replace("<PLATFORM>", "windows"));
     env.ok(&args.iter().map(String::as_str).collect::<Vec<_>>())
@@ -403,17 +420,28 @@ async fn entries() {
     /root/share/applications/vodka-launcher.desktop starts vodka-launcher.exe
     /root/share/stuva/icons/vodka-launcher.png is the icon of vodka-launcher.exe
 
-  to change
-    runs      stuva entry edit vodka vodka-launcher --path <PATH>
-    name      stuva entry edit vodka vodka-launcher --as <NAME>
-    kind      stuva entry edit vodka vodka-launcher --kind <link|script|wine|wine-script>
-    menu      stuva entry edit vodka vodka-launcher --no-desktop
-    title     stuva entry edit vodka vodka-launcher --title <TEXT>
-    about     stuva entry edit vodka vodka-launcher --description <TEXT>
-    icon      stuva entry edit vodka vodka-launcher --icon <PATH|NAME>
-    wine      stuva entry edit vodka vodka-launcher --wine <wine|proton|NAME|PATH>
-    prefix    stuva entry edit vodka vodka-launcher --prefix <DIR>
-    remove    stuva entry remove vodka vodka-launcher
+  what you can do
+
+    run another file
+      stuva entry edit vodka vodka-launcher --path <PATH>
+    call it something else
+      stuva entry edit vodka vodka-launcher --as <NAME>
+    choose whether it is linked to, or run by a script or with Wine
+      stuva entry edit vodka vodka-launcher --kind <link|script|wine|wine-script>
+    take it out of the menu of applications
+      stuva entry edit vodka vodka-launcher --no-desktop
+    change its title in the menu
+      stuva entry edit vodka vodka-launcher --title <TEXT>
+    change its description in the menu
+      stuva entry edit vodka vodka-launcher --description <TEXT>
+    change its icon in the menu
+      stuva entry edit vodka vodka-launcher --icon <PATH|NAME>
+    choose which Wine or Proton it is run with
+      stuva entry edit vodka vodka-launcher --wine <wine|proton|NAME|PATH>
+    choose where it keeps its files, which is its Wine prefix
+      stuva entry edit vodka vodka-launcher --prefix <DIR>
+    remove it, but not the package
+      stuva entry remove vodka vodka-launcher
 ";
 
     for args in [&["vodka-launcher"][..], &["vodka", "vodka-launcher"]] {
@@ -428,8 +456,8 @@ async fn entries() {
 
     for expected in [
         "  origin    modified\n  menu      no, as chosen\n  title     A \\n b, as chosen\n",
-        "    menu      stuva entry edit vodka start --desktop\n",
-        "    reset     stuva entry edit vodka start --reset\n",
+        "    put it in the menu of applications\n      stuva entry edit vodka start --desktop\n",
+        "    undo everything that you changed about it\n      stuva entry edit vodka start --reset\n",
     ] {
         assert!(output.contains(expected), "{output}");
     }
@@ -494,7 +522,7 @@ async fn entries_that_are_not_exposed() {
         "{output}"
     );
     assert!(
-        output.ends_with("\n  to change\n    in use    stuva use kit@1.0\n"),
+        output.ends_with("\n  what you can do\n\n    use a version that is installed, since none of them is in use\n      stuva use kit@1.0\n"),
         "{output}"
     );
 

@@ -191,43 +191,7 @@ pub async fn describe(app: &App, env: &Env, installs: &[Install]) -> Result<Stri
         }
 
         let mut hints = Hints::default();
-
-        if let Some((install, exposed)) = &active {
-            // Replacing it would lose what has not been decided on.
-            let replaceable = if described.iter().any(|(other, _)| other.id == install.id) {
-                undecided_in_any.is_empty()
-            } else {
-                let [.., undecided] = app.grouped(install).await?;
-                undecided.is_empty()
-            };
-
-            let in_use = InUse {
-                install,
-                exposed,
-                policy: &policy,
-                entrypoints: &entrypoints,
-            };
-
-            in_use.hints(app, &mut hints, in_menu, replaceable).await?;
-
-            hints.wine(name, &programs);
-        }
-
-        for program in &allowed {
-            hints.allowed(name, program);
-        }
-
         let package = argument(name);
-
-        if !rules.keep.is_empty() {
-            hints.add("keeps", format!("stuva files forget {package} <PATH>"));
-        } else if rules.keeps() {
-            hints.add("keeps", format!("stuva files ignore {package} <PATH>"));
-        }
-
-        if !rules.ignore.is_empty() {
-            hints.add("ignores", format!("stuva files forget {package} <PATH>"));
-        }
 
         if !undecided_in_any.is_empty() {
             let paths = if undecided_in_any.len() > hint::EACH {
@@ -236,22 +200,87 @@ pub async fn describe(app: &App, env: &Env, installs: &[Install]) -> Result<Stri
                 kept::arguments(&undecided_in_any)
             };
 
-            hints.add("undecided", format!("stuva files edit {package}"));
+            hints.add(
+                "go through the files that were added or changed, and decide which to keep",
+                format!("stuva files edit {package}"),
+            );
 
-            for verb in ["keep", "ignore"] {
-                let command = format!("stuva files {verb} {package}{paths}");
-                hints.add("undecided", command);
+            for (what, verb) in [
+                (
+                    "keep files that were added or changed, and bring them along to other versions",
+                    "keep",
+                ),
+                (
+                    "ignore files that were added or changed, if they do not matter",
+                    "ignore",
+                ),
+            ] {
+                hints.add(what, format!("stuva files {verb} {package}{paths}"));
             }
         }
 
-        // There has to be a version in use to change it in.
-        if active.is_some() {
-            hints.reset_classes(name, &entrypoints.classified);
+        let in_use = active.as_ref().map(|(install, exposed)| InUse {
+            install,
+            exposed,
+            policy: &policy,
+            entrypoints: &entrypoints,
+        });
+
+        if let Some(in_use) = &in_use {
+            in_use.undo(app, &mut hints);
         }
 
-        hints.each("in use", others, "<VERSION>", |version| {
+        if rules.keeps() {
+            hints.add(
+                "stop keeping files that you chose to keep",
+                format!("stuva files forget {package} <PATH>"),
+            );
+        }
+
+        if !rules.ignore.is_empty() {
+            hints.add(
+                "stop ignoring files that you chose to ignore",
+                format!("stuva files forget {package} <PATH>"),
+            );
+        }
+
+        // There has to be a version in use to change it in.
+        if let Some(in_use) = &in_use {
+            hints.reset_classes(name, &entrypoints.classified);
+            hints.reset_wine(name, &programs, "a program");
+
+            for program in &allowed {
+                hints.allowed(name, program, "a program");
+            }
+
+            in_use.programs(app, &mut hints, in_menu).await?;
+            hints.wine(name, &programs, "a program");
+        }
+
+        let switch = match active {
+            Some(_) => "switch to another version that is installed",
+            None => NONE_IN_USE,
+        };
+
+        hints.each(switch, others, "<VERSION>", |version| {
             format!("stuva use {package}@{version}")
         });
+
+        if let Some(in_use) = &in_use {
+            // Replacing it would lose what has not been decided on.
+            let is_described = described
+                .iter()
+                .any(|(other, _)| other.id == in_use.install.id);
+
+            let replaceable = if is_described {
+                undecided_in_any.is_empty()
+            } else {
+                let [.., undecided] = app.grouped(in_use.install).await?;
+                undecided.is_empty()
+            };
+
+            in_use.rarely(app, &mut hints, replaceable).await?;
+        }
 
         hints.write(&mut out, app.ui.out_theme())?;
     }
@@ -268,6 +297,9 @@ fn programs(exposed: &[Placed]) -> Vec<&str> {
         .collect()
 }
 
+/// What to use a version for when there is none in use.
+const NONE_IN_USE: &str = "use a version that is installed, since none of them is in use";
+
 /// The install of a package that is in use, which is what changes when what has
 /// been decided about the package does.
 struct InUse<'a> {
@@ -278,58 +310,84 @@ struct InUse<'a> {
 }
 
 impl InUse<'_> {
-    async fn hints(
-        &self,
-        app: &App,
-        hints: &mut Hints,
-        in_menu: bool,
-        replaceable: bool,
-    ) -> Result<()> {
-        let again = hint::install(self.install, &app.host, true);
+    /// The command which installs the same thing again.
+    fn again(&self, app: &App) -> String {
+        hint::install(self.install, &app.host, true)
+    }
+
+    /// Add how to go back on what has been chosen about what is exposed.
+    fn undo(&self, app: &App, hints: &mut Hints) {
+        let package = argument(&self.install.name);
+        let removed = self.entrypoints.removed.iter().map(String::as_str);
+
+        hints.each(
+            "bring back a program that you removed",
+            removed,
+            "<NAME>",
+            |entry| format!("stuva entry edit {package} {entry} --reset"),
+        );
+
+        if self.policy.stow {
+            hints.add(
+                "set up what is in it, since you chose to only unpack it",
+                format!("{} --no-stow", self.again(app)),
+            );
+        }
+    }
+
+    /// Add what to do with its programs, and how to have them in the menu.
+    async fn programs(&self, app: &App, hints: &mut Hints, in_menu: bool) -> Result<()> {
         let package = argument(&self.install.name);
         let programs = programs(self.exposed);
 
+        if programs.is_empty() {
+            hints.add(
+                "choose a file in it to run as a program",
+                format!("stuva entry add {package} <PATH>"),
+            );
+        }
+
+        hints.each(
+            "see and change how a program is run",
+            programs.iter().copied(),
+            "<NAME>",
+            |entry| format!("stuva entry info {package} {entry}"),
+        );
+
+        let option = menu_option(in_menu);
+
+        if self.policy.desktop != Some(!in_menu) && self.is_graphical(app).await? {
+            let command = format!("{} {option}", self.again(app));
+            hints.add(menu_hint(in_menu, "its programs"), command);
+        } else if !programs.is_empty() {
+            let entry = hint::only(programs);
+            let command = format!("stuva entry edit {package} {entry} {option}");
+            hints.add(menu_hint(in_menu, "a program"), command);
+        }
+
+        Ok(())
+    }
+
+    /// Add what there seldom is a reason to change.
+    async fn rarely(&self, app: &App, hints: &mut Hints, replaceable: bool) -> Result<()> {
         // What is for another platform is another file of the same release, or in
         // the same bundle.
         let other = hint::install(self.install, &app.host, false);
         let is_other = self.install.repo.is_some() || hint::is_bundle(self.install);
         let force = is_other && replaceable;
         let force = if force { " --force" } else { "" };
-        hints.add("platform", format!("{other} --platform <PLATFORM>{force}"));
 
-        let option = menu_option(in_menu);
-
-        if self.policy.desktop != Some(!in_menu) && self.is_graphical(app).await? {
-            hints.add("menu", format!("{again} {option}"));
-        } else if !programs.is_empty() {
-            let entry = hint::only(programs.iter().copied());
-            hints.add(
-                "menu",
-                format!("stuva entry edit {package} {entry} {option}"),
-            );
-        }
-
-        if self.policy.stow {
-            hints.add("stowed", format!("{again} --no-stow"));
-        }
-
-        let removed = self.entrypoints.removed.iter().map(String::as_str);
-        hints.each("removed", removed, "<NAME>", |entry| {
-            format!("stuva entry edit {package} {entry} --reset")
-        });
+        hints.add(
+            "install it for another platform",
+            format!("{other} --platform <PLATFORM>{force}"),
+        );
 
         if app.current(self.install).await?.is_some() {
-            let command = format!("{again} --current <hardlink|copy|symlink>");
-            hints.add("current", command);
+            hints.add(
+                "change how current, the directory that it is run from, is made",
+                format!("{} --current <hardlink|copy|symlink>", self.again(app)),
+            );
         }
-
-        if programs.is_empty() {
-            hints.add("entries", format!("stuva entry add {package} <PATH>"));
-        }
-
-        hints.each("entries", programs, "<NAME>", |entry| {
-            format!("stuva entry info {package} {entry}")
-        });
 
         Ok(())
     }
@@ -356,6 +414,14 @@ impl InUse<'_> {
 
 fn menu_option(in_menu: bool) -> &'static str {
     if in_menu { "--no-desktop" } else { "--desktop" }
+}
+
+/// What [`menu_option`] does to `it`.
+fn menu_hint(in_menu: bool, it: &str) -> String {
+    match in_menu {
+        true => format!("take {it} out of the menu of applications"),
+        false => format!("put {it} in the menu of applications"),
+    }
 }
 
 /// Describe the Wine prefixes of a package, for what uses Wine and for its own
@@ -712,32 +778,42 @@ pub async fn describe_entry(
         exposes(&mut out, "    ", &path, link.kind, link.source.as_str())?;
     }
 
-    let mut hints = Hints::default();
+    let mut hints = Hints::compact();
     let of = package.as_str();
     let (package, entry) = (argument(of), argument(name));
 
     if install.is_none() {
         let versions = installs.iter().map(|install| install.version.as_str());
 
-        hints.each("in use", versions, "<VERSION>", |version| {
+        hints.each(NONE_IN_USE, versions, "<VERSION>", |version| {
             format!("stuva use {package}@{version}")
         });
     } else {
         let edit = |option: &str| format!("stuva entry edit {package} {entry} {option}");
-        hints.add("runs", edit("--path <PATH>"));
+        hints.add("run another file", edit("--path <PATH>"));
 
         // Nothing else can be changed until there is something to run.
         if missing.is_none() {
-            hints.add("name", edit("--as <NAME>"));
-            hints.add("kind", edit("--kind <link|script|wine|wine-script>"));
-            hints.add("menu", edit(menu_option(menu.is_some())));
-            hints.add("title", edit("--title <TEXT>"));
-            hints.add("about", edit("--description <TEXT>"));
-            hints.add("icon", edit("--icon <PATH|NAME>"));
-            hints.wine(of, program);
+            hints.add("call it something else", edit("--as <NAME>"));
+            hints.add(
+                "choose whether it is linked to, or run by a script or with Wine",
+                edit("--kind <link|script|wine|wine-script>"),
+            );
+            hints.add(
+                menu_hint(menu.is_some(), "it"),
+                edit(menu_option(menu.is_some())),
+            );
+            hints.add("change its title in the menu", edit("--title <TEXT>"));
+            hints.add(
+                "change its description in the menu",
+                edit("--description <TEXT>"),
+            );
+            hints.add("change its icon in the menu", edit("--icon <PATH|NAME>"));
+            hints.wine(of, program, "it");
+            hints.reset_wine(of, program, "it");
 
             if let Some(allowed) = allowed {
-                hints.allowed(of, allowed);
+                hints.allowed(of, allowed, "it");
             }
         }
 
@@ -745,10 +821,13 @@ pub async fn describe_entry(
             && (origin == Origin::Modified
                 || (origin == Origin::Explicit && choices != Choices::default()))
         {
-            hints.add("reset", edit("--reset"));
+            hints.add("undo everything that you changed about it", edit("--reset"));
         }
 
-        hints.add("remove", format!("stuva entry remove {package} {entry}"));
+        hints.add(
+            "remove it, but not the package",
+            format!("stuva entry remove {package} {entry}"),
+        );
     }
 
     hints.write(&mut out, app.ui.out_theme())?;
@@ -805,9 +884,15 @@ pub async fn describe_asset(app: &App, text: &str) -> Result<String> {
     )?;
 
     let mut hints = Hints::default();
-    hints.add("name", format!("stuva asset edit {asset} --as <NAME>"));
-    hints.add("image", format!("stuva asset edit {asset} --path <PATH>"));
-    hints.add("remove", format!("stuva asset rm {asset}"));
+    hints.add(
+        "call it something else",
+        format!("stuva asset edit {asset} --as <NAME>"),
+    );
+    hints.add(
+        "replace its image",
+        format!("stuva asset edit {asset} --path <PATH>"),
+    );
+    hints.add("remove it", format!("stuva asset rm {asset}"));
     hints.write(&mut out, app.ui.out_theme())?;
     Ok(out)
 }
@@ -873,18 +958,23 @@ pub fn describe_recipe(recipe: &Recipe, theme: Theme) -> Result<String> {
 
     let name = argument(&recipe.name);
     let mut hints = Hints::default();
-    hints.add("contents", format!("stuva recipe edit {name}"));
+    hints.add("change what is in it", format!("stuva recipe edit {name}"));
 
-    hints.add(
-        "used",
-        match recipe.disabled {
-            true => format!("stuva recipe enable {name}"),
-            false => format!("stuva recipe disable {name}"),
-        },
-    );
+    match recipe.disabled {
+        true => hints.add(
+            "use it again, since you disabled it",
+            format!("stuva recipe enable {name}"),
+        ),
+        false => hints.add("stop using it", format!("stuva recipe disable {name}")),
+    }
 
     if recipe.file.is_some() {
-        hints.add("from", format!("stuva recipe rm {name}"));
+        let what = match recipe.built_in {
+            Some(_) => "go back to the one that is built in, without what you changed",
+            None => "remove it",
+        };
+
+        hints.add(what, format!("stuva recipe rm {name}"));
     }
 
     hints.write(&mut out, theme)?;

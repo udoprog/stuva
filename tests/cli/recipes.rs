@@ -23,7 +23,7 @@ impl Env {
     async fn contents(&self, name: &str) -> String {
         let output = self.ok(&["recipe", "show", name]).await.stdout;
         let (_, text) = output.split_once("\ncontents:\n").unwrap();
-        let (text, _) = text.split_once("\n  to change\n").unwrap();
+        let (text, _) = text.split_once("\n  what you can do\n").unwrap();
         let lines = text.lines().map(|line| line.strip_prefix("  "));
         let lines = lines.map(|line| format!("{}\n", line.unwrap_or_default()));
         lines.collect::<String>().trim_end().to_owned() + "\n"

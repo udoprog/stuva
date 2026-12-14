@@ -512,7 +512,7 @@ async fn shows_what_was_chosen() {
     assert_eq!(
         output,
         format!(
-            "art/new.svg in ed 1.0\n\nit is not used as anything\n\n  to change\n    classes   {change}\n"
+            "art/new.svg in ed 1.0\n\nit is not used as anything\n\n  what you can do\n\n    choose what it is used as\n      {change}\n"
         )
     );
 
@@ -564,7 +564,7 @@ async fn what_is_hinted_at_works() {
             env.classify(&["art/new.svg", "--as", "icon"]).await;
             let output = env.ok(show).await.stdout;
             let hints = hints(&output).into_iter();
-            let hint = hints.filter(|(what, _)| what == "classes").nth(at);
+            let hint = hints.filter(|(_, c)| c.contains(" classify ")).nth(at);
 
             let Some((_, command)) = hint else {
                 break;
