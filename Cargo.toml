@@ -1,6 +1,6 @@
 [package]
 name = "stuva"
-version = "0.0.19"
+version = "0.0.20"
 authors = ["John-John Tedro <udoprog@tedro.se>"]
 edition = "2024"
 rust-version = "1.100"
