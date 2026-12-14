@@ -23,6 +23,7 @@ mod packages;
 mod paths;
 mod prefixes;
 mod recipes;
+mod rename;
 mod scripts;
 mod server;
 mod store;

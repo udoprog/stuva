@@ -10,6 +10,7 @@ mod icon;
 mod inspect;
 mod moved;
 mod recipes;
+mod rename;
 mod staging;
 mod wine;
 
@@ -3556,6 +3557,16 @@ impl App {
 
     /// Determine what an install exposes.
     pub async fn exposure(&self, install: &Install, entrypoints: Entrypoints) -> Result<Exposure> {
+        self.exposure_as(install, &install.name, entrypoints).await
+    }
+
+    /// Determine what an install exposes as if its package were called `name`.
+    pub(super) async fn exposure_as(
+        &self,
+        install: &Install,
+        name: &str,
+        entrypoints: Entrypoints,
+    ) -> Result<Exposure> {
         let policy = self.db.policy(&install.name).await?;
         let planned = self.db.links(install.id).await?;
         let dir = self.live(install).await?;
@@ -3577,7 +3588,7 @@ impl App {
 
         let coming = self.coming_to_installed(install, paths).await?;
         let heuristics = self.heuristics().await?.clone();
-        let name = install.name.clone();
+        let name = name.to_owned();
 
         run_blocking(move || {
             let target = entry::Target {

@@ -219,6 +219,23 @@ enum Command {
         #[command(flatten)]
         dry: DryRunArgs,
     },
+    /// Rename an installed package.
+    ///
+    /// Everything that the package exposes, along with anything else that
+    /// depends on where it is, is generated again.
+    #[command(visible_alias = "mv")]
+    Rename {
+        /// The name of the package.
+        package: String,
+        /// What to call it from now on.
+        #[arg(value_name = "NAME")]
+        name: String,
+        /// Replace files which are in the way.
+        #[arg(short, long)]
+        force: bool,
+        #[command(flatten)]
+        dry: DryRunArgs,
+    },
     /// Manage what packages are run by.
     ///
     /// What you name yourself is remembered for every version of a package, and
@@ -386,6 +403,7 @@ impl Command {
             | Self::Pick { dry, .. }
             | Self::Release { dry, .. }
             | Self::Use { dry, .. }
+            | Self::Rename { dry, .. }
             | Self::Entry {
                 command:
                     EntryCommand::Add { dry, .. }
@@ -1248,6 +1266,16 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
             let _lock = app.lock().await?;
             app.activate(&package, force, &missing.allow_missing)
                 .await?;
+            Ok(true)
+        }
+        Command::Rename {
+            package,
+            name,
+            force,
+            dry: _,
+        } => {
+            let _lock = app.lock().await?;
+            app.rename(&package, &name, force).await?;
             Ok(true)
         }
         Command::Entry { command } => match command {

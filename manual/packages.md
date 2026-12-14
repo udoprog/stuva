@@ -415,6 +415,19 @@ different, so they are listed without it being an error. `stuva files edit`
 What the files are compared to, such as their checksums, is shown by [`stuva
 files info`](files.md#what-is-stored-about-them).
 
+## Renaming
+
+To call an installed package something else:
+
+```sh
+stuva rename ripgrep rg
+```
+
+Every version of the package is moved along with its Wine prefix and icons, and
+anything that is exposed or depends on where the package is gets generated
+again. What is run in the package keeps its own names, which you change with
+`stuva entry edit`. Future updates stay with the new name.
+
 ## Removing
 
 ```sh

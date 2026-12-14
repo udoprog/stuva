@@ -866,6 +866,14 @@ pub(crate) enum Message {
     },
     #[message("{name} {version} was removed, but not its Wine prefix")]
     PrefixLeft { name: String, version: String },
+    #[message(
+        "{name} can't be the name of a package, which has letters, digits and any of `._+-` in it"
+    )]
+    BadPackageName { name: String },
+    #[message("{name} already is installed")]
+    PackageTaken { name: String },
+    #[message("{path} already exists")]
+    RenameExists { path: PathBuf },
 }
 
 impl Message {
@@ -1137,7 +1145,9 @@ impl Message {
                 }
             }),
             Self::NothingToEditAsset { .. } => hint("use --as or --path"),
-            Self::NotOurs { .. } => hint("move it somewhere else first"),
+            Self::NotOurs { .. } | Self::RenameExists { .. } => {
+                hint("move it somewhere else first")
+            }
             Self::EveryVersion { .. } => hint("leave out which one it is"),
             Self::NoneInUse { name, .. } => vec![format!(
                 "use {}@<version> to tell which one to look at",

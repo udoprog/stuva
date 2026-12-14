@@ -32,6 +32,7 @@ use crate::icon::Icon;
 use crate::kept::Rules;
 use crate::platform::Platform;
 use crate::strategy::{Area, Link, LinkKind};
+use crate::wine::Runner;
 
 /// The schema comes first, followed by the migrations that lead up to it. See
 /// the top of the first one for how to make a change.
@@ -303,6 +304,34 @@ pub struct NewInstall {
     pub changes: Changes,
 }
 
+/// An entrypoint whose path choices have to be updated along with a renamed
+/// package.
+#[derive(Debug, Clone)]
+pub struct RewrittenChoice {
+    /// The package that the entrypoint belongs to, already by its new name if
+    /// it belongs to the renamed package itself.
+    pub package: String,
+    pub explicit: bool,
+    pub name: String,
+    pub wine: Option<Runner>,
+    pub prefix: Option<String>,
+}
+
+/// Everything to update in the database when renaming a package.
+pub struct PackageRename {
+    pub from: String,
+    pub to: String,
+    /// What the active install of the renamed package exposes now, if there is
+    /// one.
+    pub active: Option<(InstallId, Vec<Placed>)>,
+    /// Added Wine or Proton entries whose paths changed, as `(name, path)`.
+    pub wines: Vec<(String, String)>,
+    /// Entrypoints whose `wine` or `prefix` paths changed.
+    pub choices: Vec<RewrittenChoice>,
+    /// Other packages whose exposed files changed along with this rename.
+    pub dependents: Vec<(String, InstallId, Vec<Placed>)>,
+}
+
 #[derive(Statements)]
 #[sql(read_only)]
 struct Read {
@@ -347,8 +376,22 @@ struct Write {
     history_taken: TypedStatement<(HistoryId,), (bool,)>,
     #[sql = "INSERT OR IGNORE INTO packages (name) VALUES (?)"]
     insert_package: TypedStatement<(String,), ()>,
+    #[sql = "INSERT INTO packages (name) VALUES (?)"]
+    create_package: TypedStatement<(String,), ()>,
+    #[sql = "DELETE FROM packages WHERE name = ?"]
+    delete_package: TypedStatement<(String,), ()>,
     #[sql = "DELETE FROM packages WHERE name NOT IN (SELECT package FROM installs)"]
     delete_packages: TypedStatement<(), ()>,
+    #[sql = "UPDATE package_config SET package = ? WHERE package = ?"]
+    rename_package_config: TypedStatement<(String, String), ()>,
+    #[sql = "UPDATE installs SET package = ? WHERE package = ?"]
+    rename_installs: TypedStatement<(String, String), ()>,
+    #[sql = "UPDATE entrypoints SET package = ? WHERE package = ?"]
+    rename_entrypoints: TypedStatement<(String, String), ()>,
+    #[sql = "UPDATE assets SET package = ? WHERE package = ?"]
+    rename_assets: TypedStatement<(String, String), ()>,
+    #[sql = "SELECT id FROM entrypoints WHERE package = ? AND explicit = ? AND name = ?"]
+    entrypoint_id: TypedStatement<(String, bool, String), (EntrypointId,)>,
     #[sql = "INSERT OR REPLACE INTO package_config (package, key, value) VALUES (?, ?, ?)"]
     put_package_config: TypedStatement<(String, String, String), ()>,
     #[sql = "DELETE FROM package_config WHERE package = ? AND key = ?"]
@@ -429,6 +472,8 @@ struct Write {
     delete_archive: TypedStatement<(String,), ()>,
     #[sql = "INSERT INTO wines (name, path) VALUES (?, ?)"]
     insert_wine: TypedStatement<(String, String), ()>,
+    #[sql = "UPDATE wines SET path = ? WHERE name = ?"]
+    update_wine: TypedStatement<(String, String), ()>,
     #[sql = "DELETE FROM wines WHERE name = ?"]
     delete_wine: TypedStatement<(String,), ()>,
     #[sql = "INSERT INTO assets (id, package, kind, name, file) VALUES (?, ?, ?, ?, ?)"]
@@ -1265,6 +1310,95 @@ impl Db {
         self.write(move |w| {
             w.unplace.execute((name,))?;
             w.place_all(id, &placed)
+        })
+        .await
+    }
+
+    /// Rename a package, updating its exposed files and anything else that
+    /// refers to it in a single transaction.
+    pub(crate) async fn rename_package(&self, rename: PackageRename) -> Result<()> {
+        let PackageRename {
+            from,
+            to,
+            active,
+            wines,
+            choices,
+            dependents,
+        } = rename;
+
+        let active = active.map(|(id, placed)| (id, self.paths.store_placed(placed)));
+
+        let wines = wines
+            .into_iter()
+            .map(|(name, path)| Ok((name, self.paths.store(&path)?)))
+            .collect::<Result<Vec<_>>>()?;
+
+        let choices = choices
+            .into_iter()
+            .map(|choice| {
+                let mut settings = Vec::new();
+
+                if let Some(wine) = choice.wine {
+                    let wine = match wine {
+                        Runner::Path(path) => Runner::Path(self.paths.store(&path)?),
+                        other => other,
+                    };
+                    settings.push(config::WINE.set(Some(&wine)));
+                }
+
+                if let Some(prefix) = choice.prefix {
+                    let stored = self.paths.store(&prefix)?;
+                    settings.push(config::PREFIX.set(Some(&stored)));
+                }
+
+                Ok((choice.package, choice.explicit, choice.name, settings))
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        let dependents = dependents
+            .into_iter()
+            .map(|(package, id, placed)| (package, id, self.paths.store_placed(placed)))
+            .collect::<Vec<_>>();
+
+        self.write(move |w| {
+            w.create_package.execute((&to,))?;
+            w.rename_package_config.execute((&to, &from))?;
+            w.rename_installs.execute((&to, &from))?;
+            w.rename_entrypoints.execute((&to, &from))?;
+            w.rename_assets.execute((&to, &from))?;
+            w.delete_package.execute((&from,))?;
+
+            if let Some((id, placed)) = &active {
+                w.unplace.execute((&to,))?;
+                w.place_all(*id, placed)?;
+            }
+
+            for (name, path) in &wines {
+                w.update_wine.execute((path, name))?;
+            }
+
+            for (package, explicit, name, settings) in &choices {
+                let id = w
+                    .entrypoint_id
+                    .bind((package, *explicit, name))?
+                    .next()
+                    .transpose()?;
+
+                if let Some((id,)) = id {
+                    for Setting { key, value } in settings {
+                        if let Some(value) = value {
+                            w.put_entrypoint_config.execute((id, key, value))?;
+                        }
+                    }
+                }
+            }
+
+            for (package, id, placed) in &dependents {
+                w.unplace.execute((package,))?;
+                w.place_all(*id, placed)?;
+            }
+
+            Ok(())
         })
         .await
     }
@@ -3158,6 +3292,194 @@ mod tests {
         assert_eq!(
             names(db.retained(4).await.unwrap()),
             ["a", "b", "c", "d", "e"]
+        );
+    }
+
+    #[tokio::test]
+    async fn renames_package_and_references() {
+        let mut env = Env::default();
+        env.home = Some(PathBuf::from("/h"));
+        let dirs = Dirs::new(&env, &crate::config::Config::default()).unwrap();
+        let db = Db::memory().await.unwrap().within(&dirs).await.unwrap();
+
+        let icon = Asset {
+            id: Db::asset_id().unwrap(),
+            address: Address::parse("stuva://asset/a/icon/logo").unwrap(),
+            file: Icon::from_text("07070707070707070707070707070707.png").unwrap(),
+        };
+
+        let policy = Policy {
+            platform: Some(Platform::WINDOWS),
+            desktop: Some(true),
+            asset: Some(String::from("a-*.zip")),
+            release: Some(String::from("v*")),
+            stow: false,
+            current: How::Copy,
+        };
+
+        let mut a1 = install("a", "1");
+        a1.policy = policy.clone();
+        a1.changes = Changes {
+            asset: Some(icon.clone()),
+            add: vec![Entrypoint {
+                name: String::from("run"),
+                path: RelativePathBuf::from("bin/run"),
+                choices: Choices {
+                    icon: Some(icon.clone()),
+                    ..Choices::default()
+                },
+            }],
+            remove: Some(String::from("a")),
+            ..Changes::default()
+        };
+
+        let a1_id = db.install(a1, vec![]).await.unwrap();
+        let mut a2 = install("a", "2");
+        a2.policy = policy;
+        let a2_id = db
+            .install(
+                a2,
+                vec![Placed {
+                    link: link(),
+                    path: String::from("/h/.local/bin/a"),
+                    checksum: Some([1; 16]),
+                }],
+            )
+            .await
+            .unwrap();
+
+        db.decide(
+            String::from("a"),
+            crate::kept::Rules {
+                keep: vec![String::from("save.dat")],
+                ignore: vec![String::from("cache/*")],
+            },
+        )
+        .await
+        .unwrap();
+
+        let old_wine = dirs
+            .current("a")
+            .join("bin/wine")
+            .to_str()
+            .unwrap()
+            .to_owned();
+        let new_wine = dirs
+            .current("c")
+            .join("bin/wine")
+            .to_str()
+            .unwrap()
+            .to_owned();
+        db.add_wine(String::from("custom"), old_wine.clone())
+            .await
+            .unwrap();
+
+        let mut b1 = install("b", "1");
+        b1.changes = Changes {
+            add: vec![Entrypoint {
+                name: String::from("game"),
+                path: RelativePathBuf::from("game.exe"),
+                choices: Choices {
+                    wine: Some(Runner::Path(old_wine)),
+                    ..Choices::default()
+                },
+            }],
+            ..Changes::default()
+        };
+        let b1_id = db
+            .install(
+                b1,
+                vec![Placed {
+                    link: link(),
+                    path: String::from("/h/.local/bin/game"),
+                    checksum: Some([2; 16]),
+                }],
+            )
+            .await
+            .unwrap();
+
+        db.rename_package(super::PackageRename {
+            from: String::from("a"),
+            to: String::from("c"),
+            active: Some((
+                a2_id,
+                vec![Placed {
+                    link: link(),
+                    path: String::from("/h/.local/bin/a"),
+                    checksum: Some([3; 16]),
+                }],
+            )),
+            wines: vec![(String::from("custom"), new_wine.clone())],
+            choices: vec![super::RewrittenChoice {
+                package: String::from("b"),
+                explicit: true,
+                name: String::from("game"),
+                wine: Some(Runner::Path(new_wine.clone())),
+                prefix: None,
+            }],
+            dependents: vec![(
+                String::from("b"),
+                b1_id,
+                vec![Placed {
+                    link: link(),
+                    path: String::from("/h/.local/bin/game"),
+                    checksum: Some([4; 16]),
+                }],
+            )],
+        })
+        .await
+        .unwrap();
+
+        assert!(db.installs_of("a").await.unwrap().is_empty());
+
+        let installs = db.installs_of("c").await.unwrap();
+        assert_eq!(installs.len(), 2);
+        assert_eq!(installs[0].id, a1_id);
+        assert!(!installs[0].active);
+        assert_eq!(installs[1].id, a2_id);
+        assert!(installs[1].active);
+
+        let policy = db.policy("c").await.unwrap();
+        assert_eq!(policy.platform, Some(Platform::WINDOWS));
+        assert_eq!(policy.desktop, Some(true));
+        assert_eq!(policy.asset.as_deref(), Some("a-*.zip"));
+        assert_eq!(policy.release.as_deref(), Some("v*"));
+        assert_eq!(policy.current, How::Copy);
+
+        let rules = db.rules("c").await.unwrap();
+        assert_eq!(rules.keep, ["save.dat"]);
+        assert_eq!(rules.ignore, ["cache/*"]);
+
+        let assets = db.assets().await.unwrap();
+        assert_eq!(assets.len(), 1);
+        assert_eq!(assets[0].id, icon.id);
+        assert_eq!(assets[0].to_string(), "stuva://asset/c/icon/logo");
+
+        let entrypoints = db.entrypoints("c").await.unwrap();
+        assert_eq!(entrypoints.explicit.len(), 1);
+        assert_eq!(
+            entrypoints.explicit[0]
+                .choices
+                .icon
+                .as_ref()
+                .map(Asset::to_string)
+                .as_deref(),
+            Some("stuva://asset/c/icon/logo")
+        );
+        assert!(entrypoints.removed.contains("a"));
+
+        assert_eq!(db.exposed(a2_id).await.unwrap()[0].checksum, Some([3; 16]));
+        assert_eq!(db.exposed(b1_id).await.unwrap()[0].checksum, Some([4; 16]));
+
+        assert_eq!(
+            db.wines().await.unwrap(),
+            vec![(String::from("custom"), new_wine.clone())]
+        );
+
+        let b_entries = db.entrypoints("b").await.unwrap();
+        assert_eq!(
+            b_entries.explicit[0].choices.wine,
+            Some(Runner::Path(new_wine))
         );
     }
 }
