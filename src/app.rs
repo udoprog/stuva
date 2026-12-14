@@ -308,6 +308,10 @@ pub struct EditOptions {
     pub no_wine: bool,
     /// Go back to the Wine prefix of the package.
     pub no_prefix: bool,
+    /// Environment variables to stop setting.
+    pub unset_env: Vec<String>,
+    /// Stop setting any environment variables.
+    pub no_env: bool,
     /// The icon that was chosen.
     pub icon: Option<Picked>,
     /// Replace what is in the way.
@@ -317,7 +321,8 @@ pub struct EditOptions {
 impl EditOptions {
     /// Whether there is nothing to change.
     pub fn is_empty(&self) -> bool {
-        !(self.reset || self.no_wine || self.no_prefix)
+        !(self.reset || self.no_wine || self.no_prefix || self.no_env)
+            && self.unset_env.is_empty()
             && self.name.is_none()
             && self.path.is_none()
             && self.choices == Choices::default()
@@ -331,6 +336,14 @@ impl EditOptions {
 
         if self.no_prefix {
             choices.prefix = None;
+        }
+
+        if self.no_env {
+            choices.env.clear();
+        }
+
+        for name in &self.unset_env {
+            choices.env.remove(name);
         }
 
         choices.apply(self.choices.clone());
@@ -3951,6 +3964,10 @@ impl App {
         task.phase("Adding");
         let name = entry.name.clone();
 
+        if entry.choices.kind == Some(entry::Kind::Link) && !entry.choices.env.is_empty() {
+            fail!(Message::EnvOnLink { name });
+        }
+
         let instead = self
             .db
             .exposed(install.id)
@@ -4147,6 +4164,10 @@ impl App {
                     package: package.to_owned()
                 });
             }
+        }
+
+        if choices.kind == Some(entry::Kind::Link) && !choices.env.is_empty() {
+            fail!(Message::EnvOnLink { name: target });
         }
 
         let exposure = self.exposure(&install, after).await?;

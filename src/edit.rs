@@ -360,6 +360,29 @@ fn entry(
     let given = [from, to].map(|choices| choices.capabilities.map(|all| all.to_string()));
     let [old_given, new_given] = given.each_ref().map(Option::as_deref);
     out.choice(of("capabilities"), old_given, new_given);
+
+    let env_keys = from
+        .env
+        .keys()
+        .chain(to.env.keys())
+        .collect::<BTreeSet<_>>();
+
+    for key in env_keys {
+        fn format_env(value: Option<&String>) -> &str {
+            match value.map(String::as_str) {
+                Some("") => "\"\"",
+                Some(text) => text,
+                None => NONE,
+            }
+        }
+
+        let old_val = format_env(from.env.get(key));
+        let new_val = format_env(to.env.get(key));
+
+        if from.env.get(key) != to.env.get(key) {
+            out.put(format!("env {key} of {}", new.name), old_val, new_val);
+        }
+    }
 }
 
 /// Determine what is different about what has been decided about `paths`.

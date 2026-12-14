@@ -10,7 +10,7 @@ pub mod moved;
 mod replace;
 mod script;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
@@ -366,6 +366,8 @@ pub fn prepare(
         bundled: HashMap::new(),
     };
 
+    let empty_env = BTreeMap::new();
+
     for link in links {
         let source = link.source.to_path(install);
         let path = link.dest.to_path(dirs.area(link.area));
@@ -382,15 +384,21 @@ pub fn prepare(
 
         let content = match link.kind {
             LinkKind::Symlink => Content::Symlink(to.target(&path, &source)),
-            LinkKind::Wrapper => script(wrapper(Finder::new(&to, &path), name, &source)?),
+            LinkKind::Wrapper => {
+                let env = names.env(link.dest.as_str()).unwrap_or(&empty_env);
+                script(wrapper(Finder::new(&to, &path), name, &source, env)?)
+            }
             LinkKind::WineWrapper => {
-                let chosen = names.prefix(link.dest.as_str());
+                let command = link.dest.as_str();
+                let chosen = names.prefix(command);
                 let prefix = dirs.prefix(name).chosen(chosen);
+                let env = names.env(command).unwrap_or(&empty_env);
                 script(wine_wrapper(
                     Finder::new(&to, &path),
                     name,
                     &source,
                     &prefix,
+                    env,
                 )?)
             }
             LinkKind::Wine => {
@@ -405,11 +413,13 @@ pub fn prepare(
 
                 let command = link.dest.as_str();
                 let prefix = dirs.prefix(name).chosen(names.prefix(command));
+                let env = names.env(command).unwrap_or(&empty_env);
 
                 let with = With {
                     command,
                     chosen: names.wine(command),
                     prefix: &prefix,
+                    env,
                 };
 
                 let finder = Finder::new(&to, &path);
@@ -653,11 +663,30 @@ pub fn intact(fs: &dyn Filesystem, dirs: &Dirs, install: &Path, placed: &Placed)
     }
 }
 
+/// Shell variable assignments preceding `exec`, each on its own line so they
+/// apply only to the executed process without clobbering internal variables of
+/// the wrapper script.
+fn env_assignments(env: &BTreeMap<String, String>, indent: &str) -> String {
+    let mut out = String::new();
+
+    for (key, value) in env {
+        out.push_str(&format!("{indent}{key}={} \\\n", quote_shell(value)));
+    }
+
+    out
+}
+
 /// A script which runs the program at `path` by that path, and not by that of a link.
-fn wrapper(mut finder: Finder<'_>, name: &str, path: &Path) -> Result<(String, Finds)> {
+fn wrapper(
+    mut finder: Finder<'_>,
+    name: &str,
+    path: &Path,
+    env: &BTreeMap<String, String>,
+) -> Result<(String, Finds)> {
     finder.set(PROGRAM, path)?;
     let (lines, finds) = finder.finish();
-    let text = format!("{}{lines}\nexec \"${PROGRAM}\" \"$@\"\n", script(name));
+    let env = env_assignments(env, "");
+    let text = format!("{}{lines}\n{env}exec \"${PROGRAM}\" \"$@\"\n", script(name));
     Ok((text, finds))
 }
 
@@ -668,13 +697,15 @@ fn wine_wrapper(
     name: &str,
     path: &Path,
     prefix: &Prefix,
+    env: &BTreeMap<String, String>,
 ) -> Result<(String, Finds)> {
     finder.set(PROGRAM, path)?;
     finder.set("wine_prefix", &prefix.scripts)?;
     let (lines, finds) = finder.finish();
+    let env = env_assignments(env, "");
 
     let text = format!(
-        "{}{lines}\n{WINE_WRAPPER}exec \"${PROGRAM}\" \"$@\"\n",
+        "{}{lines}\n{WINE_WRAPPER}{env}exec \"${PROGRAM}\" \"$@\"\n",
         script(name)
     );
 
@@ -688,6 +719,8 @@ struct With<'a> {
     /// What the user has chosen, or else it is up to what is found.
     chosen: Option<&'a Runner>,
     prefix: &'a Prefix,
+    /// Environment variables to set when running it.
+    env: &'a BTreeMap<String, String>,
 }
 
 /// A script which runs the program for Windows at `path` through Wine.
@@ -721,7 +754,20 @@ fn wine(
     finder.line(&format!("graphical={graphical}"));
     finder.line(&format!("edit={edit}"));
     let (lines, finds) = finder.finish();
-    let text = format!("{}{lines}\n{WINE}", script(name));
+
+    let body = if with.env.is_empty() {
+        WINE.to_owned()
+    } else {
+        let assignments = env_assignments(with.env, "    ");
+        let helper = format!("stuva_exec() {{\n{assignments}    exec \"$@\"\n}}\n\n");
+        format!(
+            "{helper}{}",
+            WINE.replace("\n    exec ", "\n    stuva_exec ")
+                .replace("\nexec ", "\nstuva_exec ")
+        )
+    };
+
+    let text = format!("{}{lines}\n{body}", script(name));
     Ok((text, finds))
 }
 
@@ -1137,6 +1183,7 @@ fn quote_exec(path: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
@@ -1257,10 +1304,12 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             chosen: Option<&Runner>,
             prefix: &Prefix,
         ) -> Command {
+            let empty = BTreeMap::new();
             let with = With {
                 command: "it's b",
                 chosen,
                 prefix,
+                env: &empty,
             };
 
             let system = self.path("system");
@@ -1668,7 +1717,8 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
         let dirs = scripts.dirs();
         let links = Links::new(&RealFs, &dirs);
         let finder = Finder::new(&links, &path);
-        let (text, _) = super::wine_wrapper(finder, "a", &target, &prefix).unwrap();
+        let (text, _) =
+            super::wine_wrapper(finder, "a", &target, &prefix, &BTreeMap::new()).unwrap();
         assert!(text.contains("\n# stuva-package: a\n"), "{text}");
         fs::write(&path, text).unwrap();
 
@@ -1907,5 +1957,151 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
         assert_eq!(quote_exec("/a/b-1.0"), "/a/b-1.0");
         assert_eq!(quote_exec("/a b/100%"), "\"/a b/100%%\"");
         assert_eq!(quote_exec("/a$b"), r#""/a\\$b""#);
+    }
+
+    #[test]
+    fn sets_environment_variables() {
+        let scripts = Scripts::new();
+        let prefix = scripts.prefix();
+        let dirs = scripts.dirs();
+
+        let env = BTreeMap::from([
+            (String::from("EMPTY"), String::new()),
+            (
+                String::from("FOO"),
+                String::from("a 'b' \"c\" $HOME `id`=1"),
+            ),
+            (String::from("stuva_program"), String::from("user-prog")),
+            (String::from("program"), String::from("user-program")),
+            (String::from("wine"), String::from("user-wine")),
+        ]);
+
+        let dump = concat!(
+            "printf 'EMPTY=%s|FOO=%s|SP=%s|P=%s|W=%s|ARGS=%s\\n' ",
+            "\"$EMPTY\" \"$FOO\" \"$stuva_program\" \"$program\" \"$wine\" \"$*\"\n"
+        );
+
+        let expected_line = "EMPTY=|FOO=a 'b' \"c\" $HOME `id`=1|SP=user-prog|P=user-program|W=user-wine|ARGS=1 2 3\n";
+
+        // 1. Wrapper script
+        let target = scripts.dirs().current("a").join("it's/bin");
+        fake_script(&target, dump);
+        let path = scripts.path("wrap");
+        let links = Links::new(&RealFs, &dirs);
+        let (text, finds) = super::wrapper(Finder::new(&links, &path), "a", &target, &env).unwrap();
+        assert!(finds.is_same(&links, &path, &text));
+        fs::write(&path, &text).unwrap();
+
+        let output = Command::new("/bin/sh")
+            .arg(&path)
+            .args(["1 2", "3"])
+            .env_clear()
+            .env("PATH", scripts.path("bin"))
+            .env("FOO", "inherited")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), expected_line);
+
+        // 2. Wine wrapper script
+        let target = scripts.dirs().current("a").join("it's/run.sh");
+        fake_script(&target, &format!("printf 'WP=%s|' \"$WINEPREFIX\"\n{dump}"));
+        let path = scripts.path("wine-wrap");
+        let (text, finds) =
+            super::wine_wrapper(Finder::new(&links, &path), "a", &target, &prefix, &env).unwrap();
+        assert!(finds.is_same(&links, &path, &text));
+        fs::write(&path, &text).unwrap();
+
+        let output = Command::new("/bin/sh")
+            .arg(&path)
+            .args(["1 2", "3"])
+            .env_clear()
+            .env("PATH", scripts.path("bin"))
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("WP={}|{expected_line}", prefix.scripts.display())
+        );
+
+        // 3. Wine script (plain Wine + Proton graphical + Proton terminal)
+        let wine_bin = scripts.path("fake-wine/wine");
+        fake_script(
+            &wine_bin,
+            &format!("printf 'WP=%s|' \"$WINEPREFIX\"\n{dump}"),
+        );
+        let proton_bin = scripts.path("fake-proton/proton");
+        fake_script(
+            &proton_bin,
+            &format!(
+                concat!(
+                    "if [ \"$1\" = getcompatpath ]; then\n",
+                    "    echo \"${{0%/proton}}/files/lib/\" > \"$STEAM_COMPAT_DATA_PATH/config_info\"\n",
+                    "    echo 1 > \"$STEAM_COMPAT_DATA_PATH/version\"\n",
+                    "    exit 0\n",
+                    "fi\n",
+                    "printf 'MODE=%s|SCDP=%s|' \"$1\" \"$STEAM_COMPAT_DATA_PATH\"\n",
+                    "shift\n",
+                    "{dump}"
+                ),
+                dump = dump
+            ),
+        );
+        set_modified(&proton_bin, SystemTime::UNIX_EPOCH);
+
+        for (graphical, runner_path, prefix_tag) in [
+            (true, &wine_bin, format!("WP={}|", prefix.wine.display())),
+            (
+                true,
+                &proton_bin,
+                format!("MODE=run|SCDP={}|", prefix.proton.display()),
+            ),
+            (
+                false,
+                &proton_bin,
+                format!("MODE=runinprefix|SCDP={}|", prefix.proton.display()),
+            ),
+        ] {
+            let chosen = Runner::Path(runner_path.to_str().unwrap().to_owned());
+            let with = With {
+                command: "app",
+                chosen: Some(&chosen),
+                prefix: &prefix,
+                env: &env,
+            };
+            let path = scripts.path("wine-script");
+            let (text, finds) = super::wine(
+                Finder::new(&links, &path),
+                "a",
+                &scripts.program(),
+                graphical,
+                &with,
+            )
+            .unwrap();
+            assert!(finds.is_same(&links, &path, &text));
+            fs::write(&path, &text).unwrap();
+
+            let output = Command::new("/bin/sh")
+                .arg(&path)
+                .args(["1 2", "3"])
+                .env_clear()
+                .env("HOME", scripts.path("home"))
+                .env("PATH", scripts.path("bin"))
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let prog = scripts.program();
+            let expected =
+                expected_line.replace("ARGS=1 2 3", &format!("ARGS={} 1 2 3", prog.display()));
+            assert_eq!(
+                String::from_utf8(output.stdout).unwrap(),
+                format!("{prefix_tag}{expected}")
+            );
+        }
     }
 }

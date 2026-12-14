@@ -259,6 +259,11 @@ next version, `vi` runs it from there, unless you have changed the path as well.
   Proton](windows.md#choosing-another-one) with `--wine`, and keep their files in
   [another prefix](windows.md#using-another-prefix) with `--prefix`. Use
   `--no-wine` and `--no-prefix` to go back.
+* **Environment variables** can be set with `--env NAME=VALUE`, which can be
+  repeated. A native program that would otherwise be linked to is wrapped in a
+  script so the variables are set both when run from a terminal and from a
+  desktop entry. Use `--unset-env NAME` to remove one, or `--no-env` to remove
+  all of them.
 
 ### Icons
 

@@ -770,6 +770,14 @@ pub async fn describe_entry(
         field(&mut out, "  ", "allowed", &text)?;
     }
 
+    if !choices.env.is_empty() {
+        writeln!(out, "  env")?;
+
+        for (key, value) in &choices.env {
+            writeln!(out, "    {}={}", sanitize(key), sanitize(value))?;
+        }
+    }
+
     if !files.is_empty() {
         writeln!(out, "  files")?;
     }
@@ -814,6 +822,20 @@ pub async fn describe_entry(
 
             if let Some(allowed) = allowed {
                 hints.allowed(of, allowed, "it");
+            }
+
+            hints.add(
+                "set an environment variable when running it",
+                edit("--env <NAME=VALUE>"),
+            );
+
+            if !choices.env.is_empty() {
+                let key = hint::only(choices.env.keys().map(String::as_str));
+                hints.add(
+                    "stop setting an environment variable",
+                    edit(&format!("--unset-env {key}")),
+                );
+                hints.add("stop setting any environment variables", edit("--no-env"));
             }
         }
 

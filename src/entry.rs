@@ -105,6 +105,8 @@ pub struct Choices {
     /// What it can do that otherwise only root can. Nothing at all is different
     /// from not having decided on it, since something can be recommended.
     pub capabilities: Option<Capabilities>,
+    /// Environment variables to set when running it.
+    pub env: BTreeMap<String, String>,
 }
 
 impl Choices {
@@ -118,6 +120,7 @@ impl Choices {
         self.wine = other.wine.or(self.wine.take());
         self.prefix = other.prefix.or(self.prefix.take());
         self.capabilities = other.capabilities.or(self.capabilities);
+        self.env.extend(other.env);
     }
 }
 
@@ -295,6 +298,8 @@ pub struct Names {
     wines: BTreeMap<String, Runner>,
     /// The Wine prefixes of the user, by what is exposed.
     prefixes: BTreeMap<String, PathBuf>,
+    /// Environment variables to set, by what is exposed.
+    env: BTreeMap<String, BTreeMap<String, String>>,
     pictures: Pictures,
 }
 
@@ -332,6 +337,12 @@ impl Names {
     /// The Wine prefix that the user has chosen for what is exposed as `name`.
     pub fn prefix(&self, name: &str) -> Option<&Path> {
         self.prefixes.get(name).map(PathBuf::as_path)
+    }
+
+    /// The environment variables that the user has chosen for what is exposed as
+    /// `name`.
+    pub fn env(&self, name: &str) -> Option<&BTreeMap<String, String>> {
+        self.env.get(name)
     }
 }
 
@@ -464,12 +475,18 @@ impl Target<'_> {
                 .map_err(|reason| format!("{path} {reason}"))?,
         };
 
+        let link_kind = match choices.kind {
+            Some(kind) => kind.link(),
+            None if kind == Kind::Link && !choices.env.is_empty() => LinkKind::Wrapper,
+            None => kind.link(),
+        };
+
         Ok(Program {
             link: Link {
                 area: Area::Bin,
                 dest: RelativePathBuf::from(name),
                 source: path.to_owned(),
-                kind: kind.link(),
+                kind: link_kind,
             },
             desktop: choices.desktop,
             launch: kind == Kind::Wine && file.graphical && self.policy.desktop == Some(true),
@@ -495,6 +512,9 @@ impl Target<'_> {
 
         let kind = match choices.kind {
             Some(kind) => kind.link(),
+            None if !choices.env.is_empty() && planned.kind == LinkKind::Symlink => {
+                LinkKind::Wrapper
+            }
             None => planned.kind,
         };
 
@@ -630,6 +650,7 @@ impl Entrypoints {
                 icon,
                 wine,
                 prefix,
+                env,
                 ..
             } = choices;
 
@@ -654,6 +675,10 @@ impl Entrypoints {
                 names
                     .prefixes
                     .insert(name.to_owned(), PathBuf::from(prefix));
+            }
+
+            if !env.is_empty() {
+                names.env.insert(name.to_owned(), env.clone());
             }
         }
 

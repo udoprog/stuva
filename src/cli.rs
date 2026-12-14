@@ -580,6 +580,12 @@ enum EntryCommand {
         /// the other one is left as it is.
         #[arg(long, conflicts_with = "prefix")]
         no_prefix: bool,
+        /// Stop setting an environment variable. Can be repeated.
+        #[arg(long = "unset-env", value_name = "NAME", value_parser = env_name)]
+        unset_env: Vec<String>,
+        /// Stop setting any environment variables.
+        #[arg(long, conflicts_with = "unset_env")]
+        no_env: bool,
         /// Go back to how it was before any changes, apart from those which are
         /// made at the same time.
         ///
@@ -713,6 +719,10 @@ struct ChoiceArgs {
     /// Do not let it do anything that you can't, even if that is recommended.
     #[arg(long)]
     no_capabilities: bool,
+    /// Set an environment variable when running it, as `NAME=VALUE`. Can be
+    /// repeated.
+    #[arg(long, value_name = "NAME=VALUE", value_parser = env_var)]
+    env: Vec<(String, String)>,
 }
 
 impl ChoiceArgs {
@@ -750,6 +760,7 @@ impl ChoiceArgs {
             title: self.title,
             description: self.description,
             icon: picked.as_ref().map(|picked| picked.asset.clone()),
+            env: self.env.into_iter().collect(),
         };
 
         Ok((choices, picked))
@@ -758,6 +769,39 @@ impl ChoiceArgs {
 
 fn capabilities(text: &str) -> Result<Capabilities, String> {
     Capabilities::parse(text.split(','))
+}
+
+fn env_var(text: &str) -> Result<(String, String), String> {
+    let Some((name, value)) = text.split_once('=') else {
+        return Err(format!("expected NAME=VALUE, got {text:?}"));
+    };
+
+    let name = env_name(name)?;
+
+    if value.contains('\0') {
+        return Err(String::from(
+            "environment variable value cannot contain NUL",
+        ));
+    }
+
+    Ok((name, value.to_owned()))
+}
+
+fn env_name(name: &str) -> Result<String, String> {
+    let mut chars = name.chars();
+
+    let valid = chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+
+    if !valid {
+        return Err(format!(
+            "{name:?} is not a valid environment variable name, which has to start with a letter or `_` and only have letters, digits and `_`"
+        ));
+    }
+
+    Ok(name.to_owned())
 }
 
 fn title(text: &str) -> Result<String, &'static str> {
@@ -1310,6 +1354,8 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 choices,
                 no_wine,
                 no_prefix,
+                unset_env,
+                no_env,
                 reset,
                 force,
                 dry: _,
@@ -1324,6 +1370,8 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                     choices,
                     no_wine,
                     no_prefix,
+                    unset_env,
+                    no_env,
                     icon,
                     force,
                 };

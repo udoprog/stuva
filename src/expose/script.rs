@@ -159,6 +159,7 @@ fi
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::fs;
     use std::os::unix::fs::{PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
@@ -274,10 +275,12 @@ mod tests {
             let links = Links::new(&RealFs, dirs);
             let runner = Runner::from_text(chosen.to_str().unwrap()).unwrap();
 
+            let empty = BTreeMap::new();
             let with = With {
                 command: "a",
                 chosen: Some(&runner),
                 prefix,
+                env: &empty,
             };
 
             let names = ["plain", "script", "wine"];
@@ -285,8 +288,8 @@ mod tests {
             let finder = |path| Finder::new(&links, path);
 
             for (path, result) in [
-                (&a, wrapper(finder(&a), "a", program)),
-                (&b, wine_wrapper(finder(&b), "a", program, prefix)),
+                (&a, wrapper(finder(&a), "a", program, &empty)),
+                (&b, wine_wrapper(finder(&b), "a", program, prefix, &empty)),
                 (&c, wine(finder(&c), "a", program, true, &with)),
             ] {
                 let (text, finds) = result.unwrap();

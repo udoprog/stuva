@@ -168,7 +168,7 @@ impl App {
             });
         }
 
-        let is_native = link.kind == LinkKind::Symlink
+        let is_native = matches!(link.kind, LinkKind::Symlink | LinkKind::Wrapper)
             && self
                 .file(install, &link.source)
                 .await?
@@ -199,7 +199,8 @@ impl App {
         for placed in self.db.exposed(install.id).await? {
             let link = placed.link;
 
-            if link.area != Area::Bin || link.kind != LinkKind::Symlink {
+            if link.area != Area::Bin || !matches!(link.kind, LinkKind::Symlink | LinkKind::Wrapper)
+            {
                 continue;
             }
 

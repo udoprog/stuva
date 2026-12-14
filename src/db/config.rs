@@ -6,6 +6,7 @@
 //! another version of stuva: it is skipped when reading, and left alone when
 //! writing.
 
+use std::collections::BTreeMap;
 use std::marker::PhantomData;
 
 use because::Context;
@@ -92,6 +93,8 @@ pub const PREFIX: ConfigKey<String> = key("prefix");
 /// What an entrypoint can do that otherwise only root can, which is a list of
 /// their names.
 pub const CAPABILITIES: ConfigKey<Capabilities> = key("capabilities");
+/// Environment variables to set when running an entrypoint.
+pub const ENV: ConfigKey<BTreeMap<String, String>> = key("env");
 /// What an automatic entrypoint is run by instead of its name.
 pub const RENAME: ConfigKey<String> = key("rename");
 /// Whether an automatic entrypoint is not exposed.
@@ -144,6 +147,23 @@ impl Value for Vec<String> {
         json.as_array()?
             .iter()
             .map(|text| Some(text.as_str()?.to_owned()))
+            .collect()
+    }
+}
+
+impl Value for BTreeMap<String, String> {
+    fn encode(&self) -> Json {
+        Json::Object(
+            self.iter()
+                .map(|(k, v)| (k.clone(), Json::String(v.clone())))
+                .collect(),
+        )
+    }
+
+    fn decode(json: &Json) -> Option<Self> {
+        json.as_object()?
+            .iter()
+            .map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
             .collect()
     }
 }

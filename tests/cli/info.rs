@@ -184,7 +184,7 @@ async fn changed_vodka() -> Env {
         .await;
     env.ok(&["entry", "edit", "vodka", "vodka", "--title", "It's"])
         .await;
-    let chosen = ["--wine", "wine", "--prefix", "mine"];
+    let chosen = ["--wine", "wine", "--prefix", "mine", "--env", "FOO=bar"];
     env.ok(&[&["entry", "edit", "vodka", "vodka"], &chosen[..]].concat())
         .await;
     env.ok(&["files", "keep", "vodka", "saves"]).await;
@@ -237,6 +237,7 @@ async fn what_is_hinted_at_works() {
                 .replace("<TEXT>", "Title")
                 .replace("<wine|proton|NAME|PATH>", "proton")
                 .replace("<DIR>", "games/prefix")
+                .replace("<NAME=VALUE>", "BAR=baz")
                 .replace("--as <NAME>", "--as renamed")
                 .replace("<NAME>", "vodka");
             assert!(!filled.contains('<'), "{command}");
@@ -440,6 +441,8 @@ async fn entries() {
       stuva entry edit vodka vodka-launcher --wine <wine|proton|NAME|PATH>
     choose where it keeps its files, which is its Wine prefix
       stuva entry edit vodka vodka-launcher --prefix <DIR>
+    set an environment variable when running it
+      stuva entry edit vodka vodka-launcher --env <NAME=VALUE>
     remove it, but not the package
       stuva entry remove vodka vodka-launcher
 ";

@@ -751,7 +751,7 @@ fn is_unconverted(version: &mut TypedStatement<(), (i64,)>) -> Result<bool, Erro
 }
 
 /// What to store for the choices about any entrypoint.
-fn chosen(choices: &Choices) -> [Setting; 8] {
+fn chosen(choices: &Choices) -> [Setting; 9] {
     let Choices {
         kind,
         desktop,
@@ -761,6 +761,7 @@ fn chosen(choices: &Choices) -> [Setting; 8] {
         wine,
         prefix,
         capabilities,
+        env,
     } = choices;
 
     [
@@ -772,6 +773,7 @@ fn chosen(choices: &Choices) -> [Setting; 8] {
         config::WINE.set(wine.as_ref()),
         config::PREFIX.set(prefix.as_ref()),
         config::CAPABILITIES.set(capabilities.as_ref()),
+        config::ENV.set((!env.is_empty()).then_some(env)),
     ]
 }
 
@@ -1059,6 +1061,7 @@ impl Db {
                 wine: config.get(config::WINE)?,
                 prefix: config.get(config::PREFIX)?,
                 capabilities: config.get(config::CAPABILITIES)?,
+                env: config.get(config::ENV)?.unwrap_or_default(),
             };
 
             self.paths
@@ -1648,6 +1651,7 @@ fn link(area: &str, dest: String, source: String, kind: &str) -> Result<Link> {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
     use relative_path::RelativePathBuf;
@@ -2042,6 +2046,14 @@ mod tests {
                 wine: kind.and_then(|_| Runner::from_text("/a 'b/proton")),
                 prefix: kind.map(|_| String::from("/c d")),
                 capabilities: kind.map(|_| Capabilities::parse(["cap_bpf", "cap_chown"]).unwrap()),
+                env: kind
+                    .map(|_| {
+                        BTreeMap::from([
+                            (String::from("EMPTY"), String::new()),
+                            (String::from("FOO"), String::from("bar 'baz'")),
+                        ])
+                    })
+                    .unwrap_or_default(),
             },
         };
 

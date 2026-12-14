@@ -10,6 +10,7 @@ mod current;
 mod editing;
 mod edits;
 mod entrypoints;
+mod env;
 mod files;
 mod fixtures;
 mod hints;

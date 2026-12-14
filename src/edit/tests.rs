@@ -1,6 +1,11 @@
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use super::{Edits, FileEdit, Setting};
+use relative_path::RelativePathBuf;
+
+use super::{Edits, FileEdit, Setting, State, settings as diff_settings};
+use crate::db::Policy;
+use crate::entry::{Choices, Entrypoint, Entrypoints};
 use crate::expose::Content;
 use crate::strategy::LinkKind;
 use crate::ui::Tone;
@@ -153,5 +158,63 @@ fn many() {
     assert_eq!(
         describe(files(9)),
         [line(Tone::Created, "9 links in /man1")]
+    );
+}
+
+#[test]
+fn env_settings() {
+    let policy = Policy::default();
+
+    let state = |env: &[(&str, &str)]| {
+        let env = env
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect::<BTreeMap<_, _>>();
+        Entrypoints {
+            explicit: vec![Entrypoint {
+                name: String::from("app"),
+                path: RelativePathBuf::from("bin/app"),
+                choices: Choices {
+                    env,
+                    ..Choices::default()
+                },
+            }],
+            ..Entrypoints::default()
+        }
+    };
+
+    let before_ep = state(&[("A", "1"), ("B", ""), ("C", "keep"), ("D", "gone")]);
+    let after_ep = state(&[("A", "2"), ("B", "filled"), ("C", "keep"), ("E", "")]);
+
+    let before = State {
+        version: None,
+        policy: &policy,
+        entrypoints: &before_ep,
+        planned: &[],
+        ready: &[],
+    };
+
+    let after = State {
+        version: None,
+        policy: &policy,
+        entrypoints: &after_ep,
+        planned: &[],
+        ready: &[],
+    };
+
+    let changes = diff_settings(&before, &after, None);
+    let rendered = changes
+        .into_iter()
+        .map(|s| format!("{}: {} -> {}", s.what, s.before, s.after))
+        .collect::<Vec<_>>();
+
+    assert_eq!(
+        rendered,
+        [
+            "env A of app: 1 -> 2",
+            "env B of app: \"\" -> filled",
+            "env D of app: gone -> none",
+            "env E of app: none -> \"\"",
+        ]
     );
 }

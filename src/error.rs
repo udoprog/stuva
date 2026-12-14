@@ -874,6 +874,10 @@ pub(crate) enum Message {
     PackageTaken { name: String },
     #[message("{path} already exists")]
     RenameExists { path: PathBuf },
+    #[message(
+        "{name} is linked to directly because of --kind link, so it can't set environment variables"
+    )]
+    EnvOnLink { name: String },
 }
 
 impl Message {
@@ -1148,6 +1152,7 @@ impl Message {
             Self::NotOurs { .. } | Self::RenameExists { .. } => {
                 hint("move it somewhere else first")
             }
+            Self::EnvOnLink { .. } => hint("use --kind script, or --reset to let stuva choose"),
             Self::EveryVersion { .. } => hint("leave out which one it is"),
             Self::NoneInUse { name, .. } => vec![format!(
                 "use {}@<version> to tell which one to look at",
