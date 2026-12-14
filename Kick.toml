@@ -1,12 +1,4 @@
 kick = "1.0"
-documentation = "https://udoprog.github.io/stuva/#/manual/"
-
-[[badges]]
-id = "manual"
-alt = "manual"
-src = "https://img.shields.io/badge/manual-stuva-0f766e?style=for-the-badge&logo=mdbook&logoColor=white"
-href = "https://udoprog.github.io/stuva/#/manual/"
-height = "{{badge_height}}"
 
 [package]
 binaries = true
