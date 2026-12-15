@@ -4,7 +4,7 @@ use clap::Parser;
 use stuva::Opts;
 use terrarium::{Filesystem, Kind};
 
-use crate::fixtures::{Item, program, tar_gz, target};
+use crate::fixtures::{Item, tar_gz, target};
 use crate::server::Asset;
 use crate::{Env, release_vodka, vodka_zip};
 
@@ -419,6 +419,8 @@ async fn persists_across_update_use_rename_and_move() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn works_with_capabilities_on_native_binary() {
+    use crate::fixtures::program;
+
     let env = Env::new().await;
     env.put(env.path("bin/sudo"), "");
     env.fs.set_executable(env.path("bin/sudo"), true).unwrap();
