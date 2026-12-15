@@ -2713,7 +2713,7 @@ dependencies = [
 
 [[package]]
 name = "stuva"
-version = "0.0.21"
+version = "0.0.22"
 dependencies = [
  "because",
  "clap",
