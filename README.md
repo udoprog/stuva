@@ -117,12 +117,12 @@ packages, see [Installing stuva][installing].
 ## As a library
 
 What is in this crate other than the `stuva` command is there to test it: a
-[`System`] is everything that a command uses, and the [`fs::Filesystem`] in
-it can be replaced with one that is in memory. There are no promises of it
-being stable.
+[`System`] is everything that a command uses, and the
+[`terrarium::Filesystem`] in it can be replaced with one that is in memory.
+There are no promises of it being stable.
 
-[`fs::Filesystem`]: https://docs.rs/stuva/latest/stuva/fs/trait.Filesystem.html
 [`System`]: https://docs.rs/stuva/latest/stuva/struct.System.html
+[`terrarium::Filesystem`]: https://docs.rs/terrarium/latest/terrarium/trait.Filesystem.html
 [capabilities]: https://udoprog.github.io/stuva/#/manual/entrypoints
 [installing]: https://udoprog.github.io/stuva/#/manual/installing
 [manual]: https://udoprog.github.io/stuva/#/manual/
