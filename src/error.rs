@@ -14,12 +14,12 @@ use std::string::FromUtf8Error;
 
 use relative_path::RelativePathBuf;
 use reqwest::StatusCode;
+use terrarium::{ApplyError, Reason};
 use tokio::task::JoinError;
 
 use crate::archive;
 use crate::db::{AssetId, InstallId};
 use crate::expose::argument;
-use crate::fs::{ApplyError, Reason};
 use crate::hint::hint;
 use crate::platform::Host;
 use crate::uri::Uri;

@@ -25,12 +25,12 @@ use std::path::{Path, PathBuf};
 use because::Context;
 use glob::{MatchOptions, Pattern};
 use relative_path::{RelativePath, RelativePathBuf};
+use terrarium::{Filesystem, Kind};
 
 use crate::db::FileRow;
 use crate::entry::File;
 use crate::error::{Error, Message, Result, fail};
 use crate::expose::argument;
-use crate::fs::{Filesystem, Kind};
 use crate::tree::confine;
 use crate::unpack::{self, Change};
 

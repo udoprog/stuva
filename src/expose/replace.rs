@@ -4,9 +4,10 @@ use std::io;
 use std::path::Path;
 
 use because::Context;
+use terrarium::Filesystem;
 
 use crate::error::{Message, Result};
-use crate::fs::{Filesystem, optional};
+use crate::fs::optional;
 
 /// Write a file, replacing whatever is there in one go.
 pub fn write(fs: &dyn Filesystem, path: &Path, data: &[u8]) -> Result<()> {

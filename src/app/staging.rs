@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use because::Context as _;
+use terrarium::{Filesystem, Operation, StagedFs};
 use tracing::instrument::WithSubscriber;
 use tracing::subscriber::NoSubscriber;
 
@@ -25,7 +26,6 @@ use crate::edit::Edits;
 use crate::entry::Exposure;
 use crate::error::{Message, Result};
 use crate::expose::{self, Ready};
-use crate::fs::{Filesystem, Operation, StagedFs};
 
 /// How something that is installed is about to be exposed.
 pub(super) struct Changing<'a> {

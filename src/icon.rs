@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 use because::Context;
 use ico::{IconDir, IconImage};
 use roxmltree::{Document, ParsingOptions};
+use terrarium::{Filesystem, Kind};
 
 use crate::db::Checksum;
 use crate::error::{Error, Message, Result, fail};
 use crate::exe;
-use crate::fs::{Filesystem, Kind};
 use crate::hex;
 use crate::ui::{bytes, sanitize};
 use crate::unpack::checksum;

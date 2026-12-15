@@ -1656,10 +1656,10 @@ mod tests {
 
     use relative_path::RelativePathBuf;
     use sqll::{Connection, Migrations};
+    use terrarium::Capabilities;
 
     use super::{ArchiveRow, Changes, Db, FileRow, NewInstall, Placed, Policy, Schema};
     use crate::assets::{Address, Asset};
-    use crate::capabilities::Capabilities;
     use crate::classify::Kind as Class;
     use crate::classify::chosen::{Classification, Classified};
     use crate::current::{How, Snapshot};

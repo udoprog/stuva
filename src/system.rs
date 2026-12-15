@@ -7,8 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
+use terrarium::{Filesystem, RealFs};
+
 use crate::db::Db;
-use crate::fs::{Filesystem, RealFs};
 
 /// The system to run on.
 ///

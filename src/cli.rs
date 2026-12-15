@@ -7,12 +7,12 @@ use std::sync::Arc;
 
 use clap::builder::{NonEmptyStringValueParser, TypedValueParser};
 use clap::{ArgAction, Args, Parser, Subcommand};
+use terrarium::Capabilities;
 
 use crate::app::capabilities::Recommend;
 use crate::app::{self, AddOptions, App, EditOptions, Options};
 use crate::assets::{Address, Picked};
 use crate::blocking::run_blocking;
-use crate::capabilities::Capabilities;
 use crate::classify;
 use crate::config::Config;
 use crate::current::How;

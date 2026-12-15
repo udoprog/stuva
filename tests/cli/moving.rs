@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 
 use sqll::{Connection, OpenOptions};
-use stuva::fs::{Filesystem, Kind};
+use terrarium::{Filesystem, Kind};
 use xxhash_rust::xxh3::xxh3_128;
 
 use crate::fixtures::{Item, program, tar_gz};

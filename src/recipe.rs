@@ -26,13 +26,14 @@ use std::path::{Path, PathBuf};
 
 use because::Context;
 use rust_embed::RustEmbed;
+use terrarium::{Filesystem, Kind};
 
 use self::heuristics::Parsed;
 pub use self::heuristics::{Covers, Heuristics};
 use self::patch::Merged;
 use crate::error::{Error, Message, Result, fail};
 use crate::expose;
-use crate::fs::{Filesystem, Kind, optional};
+use crate::fs::optional;
 use crate::identify;
 
 /// What comes with stuva.

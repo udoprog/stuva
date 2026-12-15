@@ -2,10 +2,10 @@ use std::io::{self, BufReader, ErrorKind, Read};
 use std::path::Path;
 
 use lzma_rust2::{XzReader, lzma2_get_memory_usage};
+use terrarium::Filesystem;
 
 use super::error::{Error, Kind};
 use super::{Archive, Entry, MAX_WINDOW, tar, too_large_window};
-use crate::fs::Filesystem;
 
 type Result<T> = core::result::Result<T, Error>;
 

@@ -11,11 +11,11 @@ use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::header::{ACCEPT_ENCODING, CONTENT_ENCODING};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
+use terrarium::Filesystem;
 
 use crate::archive::Archive;
 use crate::db::Sha256;
 use crate::error::{Command, Message, Result, fail};
-use crate::fs::Filesystem;
 use crate::identify::{self, Parsed, Tag};
 use crate::platform::{Host, Libc, Platform};
 use crate::system::Env;

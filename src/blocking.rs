@@ -10,7 +10,7 @@ use crate::error::Result;
 /// everything that uses a [`Filesystem`]. What it logs ends up in the same
 /// place as what is logged by the caller.
 ///
-/// [`Filesystem`]: crate::fs::Filesystem
+/// [`Filesystem`]: terrarium::Filesystem
 pub async fn run_blocking<T>(f: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T>
 where
     T: Send + 'static,

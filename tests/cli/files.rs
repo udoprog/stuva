@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use stuva::fs::Filesystem;
+use terrarium::Filesystem;
 
 use crate::fixtures::{Item, program, tar_gz, target};
 use crate::server::Asset;

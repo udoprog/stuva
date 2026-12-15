@@ -12,9 +12,9 @@ use std::marker::PhantomData;
 use because::Context;
 use serde::Deserialize;
 use serde_json::{Map, Value as Json};
+use terrarium::Capabilities;
 
 use super::id::{AssetId, Id};
-use crate::capabilities::Capabilities;
 use crate::classify::chosen::Classified;
 use crate::current::{How, Seen};
 use crate::entry::Kind;

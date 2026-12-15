@@ -39,8 +39,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use clap::Parser;
-use stuva::fs::{Filesystem, MemoryFs};
 use stuva::{Db, Opts, Runner, System, Ui};
+use terrarium::{Filesystem, MemoryFs};
 use tracing::instrument::WithSubscriber;
 
 use crate::fixtures::{Item, program, tar_gz, tar_xz, tar_zst, target, zip};

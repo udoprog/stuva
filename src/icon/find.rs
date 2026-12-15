@@ -7,9 +7,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use relative_path::{RelativePath, RelativePathBuf};
+use terrarium::Filesystem;
 
 use super::{ICO, MAX_WIDTH, PNG};
-use crate::fs::Filesystem;
 use crate::recipe::Heuristics;
 
 /// Enough to tell how large the images in an icon are.
@@ -346,9 +346,9 @@ mod tests {
 
     use ico::IconImage;
     use relative_path::{RelativePath, RelativePathBuf};
+    use terrarium::MemoryFs;
 
     use super::{BUNDLED, Pictures, Type, Wanted, candidates, heads};
-    use crate::fs::MemoryFs;
     use crate::icon::png;
     use crate::recipe::Heuristics;
 

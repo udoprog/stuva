@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use stuva::fs::{Filesystem, Kind};
+use terrarium::{Filesystem, Kind};
 
 use crate::{Env, release_vodka};
 

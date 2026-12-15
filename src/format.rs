@@ -299,7 +299,7 @@ pub mod tests {
         let head = std::fs::read(exe).unwrap();
         let format = Format::detect("stuva", &head[..super::HEAD]);
         assert!(
-            format.runs_on(&Host::current(&crate::fs::RealFs)),
+            format.runs_on(&Host::current(&terrarium::RealFs)),
             "{format:?}"
         );
     }

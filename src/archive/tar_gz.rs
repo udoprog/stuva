@@ -2,10 +2,10 @@ use std::io::{self, BufRead, BufReader, Chain, ErrorKind, Read};
 use std::path::Path;
 
 use flate2::bufread::GzDecoder;
+use terrarium::Filesystem;
 
 use super::error::{Error, Kind};
 use super::{Archive, Entry, tar};
-use crate::fs::Filesystem;
 
 type Result<T> = core::result::Result<T, Error>;
 

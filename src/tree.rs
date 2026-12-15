@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 
 use because::Context;
 use relative_path::{RelativePath, RelativePathBuf};
+use terrarium::{Filesystem, Kind};
 
 use crate::archive::{EntryKind, Selection};
 use crate::db::FileRow;
 use crate::error::{Error, Message, Result};
 use crate::expose::desktop_runs;
 use crate::format::{Format, head_size, is_graphical};
-use crate::fs::{Filesystem, Kind};
 
 /// Directories which mean something to a strategy, so an archive with nothing
 /// but one of these at its root is not wrapped in a directory.

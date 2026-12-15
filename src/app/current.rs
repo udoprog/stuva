@@ -5,13 +5,14 @@
 use std::path::{Path, PathBuf};
 
 use because::Context as _;
+use terrarium::{Filesystem, Kind};
 
 use super::{App, Changes, Force, STAGING};
 use crate::blocking::run_blocking;
 use crate::current::{self, Base, CURRENT, How, Merge, Snapshot, Switch, Tree};
 use crate::db::{FileRow, Install, InstallId};
 use crate::error::{self, Error, Message, Result, fail};
-use crate::fs::{Filesystem, Kind, optional};
+use crate::fs::optional;
 use crate::hint::hint;
 use crate::kept::{self, Conflict, Decision, Difference, Place, Rules};
 
@@ -118,7 +119,7 @@ fn there(fs: &dyn Filesystem, current: &Path) -> Result<There> {
             let is_ours = parent.join(target).parent() == Some(parent);
             if is_ours { There::Link } else { There::Other }
         }
-        Kind::File | Kind::Other => There::Other,
+        _ => There::Other,
     })
 }
 

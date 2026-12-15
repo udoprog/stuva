@@ -20,6 +20,7 @@ use relative_path::{RelativePath, RelativePathBuf};
 
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
+use terrarium::Filesystem;
 
 use self::chosen::{Applied, Candidate};
 use crate::archive::Selection;
@@ -28,7 +29,6 @@ use crate::error::{Error, Message, Result};
 use crate::exe;
 use crate::expose::{has_icon, program_name};
 use crate::format::Format;
-use crate::fs::Filesystem;
 use crate::icon::find::{self, CLASSIFIED, Wanted, is_image};
 use crate::icon::{self, Image};
 use crate::platform::Os;

@@ -12,10 +12,11 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 
 use because::Context;
+use terrarium::{self, Filesystem};
 
 use crate::dirs::Dirs;
 use crate::error::{Message, Result, fail};
-use crate::fs::{self, Filesystem, optional};
+use crate::fs::optional;
 use crate::hex;
 use crate::identify;
 use crate::system::Env;
@@ -494,8 +495,8 @@ pub fn check(fs: &dyn Filesystem, env: &Env, path: &Path) -> Result<PathBuf> {
     let metadata = fs.metadata(&resolved).with_context(context)?;
 
     match metadata.kind {
-        fs::Kind::Dir => fail!(Message::WineDirectory { path }),
-        fs::Kind::File if metadata.executable => Ok(path),
+        terrarium::Kind::Dir => fail!(Message::WineDirectory { path }),
+        terrarium::Kind::File if metadata.executable => Ok(path),
         _ => fail!(Message::NotExecutable { path }),
     }
 }
@@ -531,7 +532,7 @@ pub fn check_prefix(
     }
 
     match optional(fs.metadata(&resolved)) {
-        Ok(Some(metadata)) if metadata.kind != fs::Kind::Dir => {
+        Ok(Some(metadata)) if metadata.kind != terrarium::Kind::Dir => {
             fail!(Message::NotDirectory { path })
         }
         Ok(..) => Ok(path),
@@ -651,9 +652,9 @@ fn is_file(fs: &dyn Filesystem, path: &Path) -> bool {
     target(fs, path).is_some()
 }
 
-fn target(fs: &dyn Filesystem, path: &Path) -> Option<fs::Metadata> {
+fn target(fs: &dyn Filesystem, path: &Path) -> Option<terrarium::Metadata> {
     let metadata = fs.metadata(&fs.canonicalize(path).ok()?).ok()?;
-    (metadata.kind == fs::Kind::File).then_some(metadata)
+    (metadata.kind == terrarium::Kind::File).then_some(metadata)
 }
 
 /// Where a program is, going by `PATH`.
@@ -671,7 +672,7 @@ fn protons(fs: &dyn Filesystem, dirs: &Dirs) -> Vec<PathBuf> {
     let steam = dirs.steam.iter().find(|dir| {
         let apps = fs.canonicalize(&dir.join("steamapps"));
         apps.and_then(|dir| fs.metadata(&dir))
-            .is_ok_and(|metadata| metadata.kind == fs::Kind::Dir)
+            .is_ok_and(|metadata| metadata.kind == terrarium::Kind::Dir)
     });
 
     let mut libraries = vec![dirs.system_steam.clone().into_os_string()];

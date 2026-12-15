@@ -8,12 +8,13 @@ use std::fmt;
 use std::path::PathBuf;
 
 use because::Context;
+use terrarium::{Filesystem, Kind as FileKind};
 
 use crate::db::AssetId;
 use crate::dirs::Dirs;
 use crate::error::{Message, Result};
 use crate::expose::write;
-use crate::fs::{Filesystem, Kind as FileKind, optional};
+use crate::fs::optional;
 use crate::icon::{Icon, Image};
 use crate::identify;
 

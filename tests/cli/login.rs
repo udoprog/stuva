@@ -1,4 +1,4 @@
-use stuva::fs::Filesystem;
+use terrarium::Filesystem;
 
 use crate::Env;
 use crate::fixtures::{Item, program, tar_gz, target};

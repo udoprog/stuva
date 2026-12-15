@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use kolli::{deb, msi, msix, rpm};
-use stuva::fs::Filesystem;
+use terrarium::Filesystem;
 
 use crate::fixtures::{Item, bundle, program, tar, tar_gz, target, xz_with_window, zip};
 use crate::server::Asset;

@@ -3,11 +3,11 @@ use std::path::Path;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use terrarium::MemoryFs;
 
 use super::{Area, Context, LinkKind, Outcome, decide, remarks};
 use crate::archive::Archive;
 use crate::format::tests::{elf_program, pe_program};
-use crate::fs::MemoryFs;
 use crate::platform::{Arch, Host, Libc, Os, Platform};
 use crate::recipe::Heuristics;
 use crate::tree::Tree;

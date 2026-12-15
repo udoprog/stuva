@@ -5,10 +5,10 @@ use std::io::{self, BufReader, Read};
 use std::path::Path;
 
 use tar::EntryType;
+use terrarium::Filesystem;
 
 use super::error::{Error, Kind};
 use super::{Archive, Entry, EntryKind};
-use crate::fs::Filesystem;
 
 type Result<T> = core::result::Result<T, Error>;
 

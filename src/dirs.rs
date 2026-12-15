@@ -19,11 +19,11 @@
 use std::path::{Path, PathBuf};
 
 use because::Context;
+use terrarium::Filesystem;
 
 use crate::config::Config;
 use crate::current::CURRENT;
 use crate::error::{Message, Result, fail};
-use crate::fs::Filesystem;
 use crate::strategy::{Area, LinkKind};
 use crate::system::Env;
 use crate::wine;

@@ -11,16 +11,15 @@ use std::path::PathBuf;
 
 use because::Context as _;
 use relative_path::RelativePathBuf;
+use terrarium::{Capabilities, Lock};
 
 use super::{App, EditOptions};
 use crate::blocking::run_blocking;
-use crate::capabilities::Capabilities;
 use crate::db::Install;
 use crate::entry::{Choices, File};
 use crate::error::{Message, Result, fail};
 use crate::expose::argument;
 use crate::format::Format;
-use crate::fs::Lock;
 use crate::hint::hint;
 use crate::platform::Os;
 use crate::strategy::{Area, Link, LinkKind};

@@ -3,10 +3,10 @@ use std::path::Path;
 
 use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
 use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
+use terrarium::Filesystem;
 
 use super::error::{Error, Kind};
 use super::{Archive, Entry, MAX_WINDOW, tar, too_large_window};
-use crate::fs::Filesystem;
 
 type Result<T> = core::result::Result<T, Error>;
 

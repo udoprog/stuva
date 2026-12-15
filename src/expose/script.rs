@@ -166,13 +166,13 @@ mod tests {
     use std::process::Command;
 
     use tempfile::TempDir;
+    use terrarium::{MemoryFs, RealFs};
 
     use super::{Finder, Finds, unquote};
     use crate::config::Config;
     use crate::dirs::{Dirs, Prefix};
     use crate::expose::links::Links;
     use crate::expose::{With, quote_shell, wine, wine_wrapper, wrapper};
-    use crate::fs::{MemoryFs, RealFs};
     use crate::system::Env;
     use crate::wine::Runner;
 

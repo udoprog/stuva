@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use because::Context;
 use serde::Deserialize;
+use terrarium::Filesystem;
 
 use crate::error::{Message, Result};
-use crate::fs::Filesystem;
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]

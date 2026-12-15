@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use stuva::fs::Filesystem;
+use terrarium::Filesystem;
 
 use crate::wine::gamer;
 use crate::{Env, release_vodka};

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use because::Context as _;
+use terrarium::Filesystem;
 
 use super::staging::Exposing;
 use super::{App, Before, path_text};
@@ -15,7 +16,7 @@ use crate::edit::{Edits, Setting};
 use crate::entry::{Entrypoints, Missing};
 use crate::error::{Message, Result, fail};
 use crate::expose::Ready;
-use crate::fs::{Filesystem, optional};
+use crate::fs::optional;
 use crate::identify;
 use crate::wine::Runner;
 

@@ -7,10 +7,10 @@ use std::path::Path;
 use kolli::rpm::FileFlags;
 use kolli::{deb, msi, msix, rpm};
 use roxmltree::Document;
+use terrarium::{Filesystem, ReadFile};
 
 use super::error::{Error, Kind};
 use super::{Archive, Entry, EntryKind, MAX_PACKAGE_MEMORY, Selection};
-use crate::fs::{Filesystem, ReadFile};
 use crate::identify::{is_any_arch, package_arch};
 use crate::platform::{Arch, Host, Platform};
 

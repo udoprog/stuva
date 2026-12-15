@@ -35,10 +35,11 @@ use std::path::{Path, PathBuf};
 use because::Context;
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
+use terrarium::{Filesystem, Kind, Metadata};
 
 use crate::db::{Checksum, FileRow};
 use crate::error::{Error, Message, Result, fail};
-use crate::fs::{Filesystem, Kind, Metadata, optional};
+use crate::fs::optional;
 use crate::hex;
 use crate::kept::{self, OTHER};
 use crate::unpack::{self, Change};
@@ -623,7 +624,7 @@ fn look(
                 }),
             }
         }
-        Kind::Dir | Kind::Other => None,
+        _ => None,
     };
 
     Ok(content.map(|content| Found {

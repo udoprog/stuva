@@ -2,13 +2,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use because::Context;
+use terrarium::{Filesystem, Kind, MemoryFs};
 
 use super::{
     Base, Built, CURRENT, How, Merge, Snapshot, Switch, Tree, build, compare, gather, left, rescue,
 };
 use crate::db::FileRow;
 use crate::error::Message;
-use crate::fs::{Filesystem, Kind, MemoryFs};
 use crate::unpack::{Change, checksum, unpacked_at};
 
 const INSTALL: &str = "/app/1.0";

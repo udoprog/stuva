@@ -2,8 +2,9 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use terrarium::Filesystem;
+
 use crate::dirs::Dirs;
-use crate::fs::Filesystem;
 
 /// Makes links to what is in packages, and tells where those that there are lead.
 ///
@@ -150,10 +151,11 @@ fn real(fs: &dyn Filesystem, path: &Path) -> PathBuf {
 mod tests {
     use std::path::{Path, PathBuf};
 
+    use terrarium::{Filesystem, MemoryFs};
+
     use super::Links;
     use crate::config::Config;
     use crate::dirs::Dirs;
-    use crate::fs::{Filesystem, MemoryFs};
     use crate::system::Env;
 
     fn dirs(home: Option<&str>, data: Option<&str>) -> Dirs {

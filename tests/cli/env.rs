@@ -2,7 +2,7 @@
 
 use clap::Parser;
 use stuva::Opts;
-use stuva::fs::{Filesystem, Kind};
+use terrarium::{Filesystem, Kind};
 
 use crate::fixtures::{Item, program, tar_gz, target};
 use crate::server::Asset;

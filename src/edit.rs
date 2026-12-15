@@ -10,13 +10,14 @@ mod tests;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use terrarium::Filesystem;
+
 use crate::assets::Asset;
 use crate::classify::chosen::Classification;
 use crate::db::Policy;
 use crate::dirs::Dirs;
 use crate::entry::{Choices, Entrypoints, Kind};
 use crate::expose::{self, Content, Occupant, Ready, desktop_commands};
-use crate::fs::Filesystem;
 use crate::kept::{Decision, Rules};
 use crate::strategy::{Link, LinkKind};
 use crate::wine::Runner;

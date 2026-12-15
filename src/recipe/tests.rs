@@ -2,11 +2,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use relative_path::RelativePath;
+use terrarium::MemoryFs;
 
 use super::patch::{self, Merged};
 use super::{Covers, Heuristics, Parsed, Recipe, Recipes, State, TEMPLATE, describe, save};
 use crate::checksums::Algorithm::{Sha256, Sha512};
-use crate::fs::MemoryFs;
 
 const DIR: &str = "/c/recipes";
 

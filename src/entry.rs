@@ -15,15 +15,15 @@ use std::sync::Arc;
 use because::Context;
 use clap::ValueEnum;
 use relative_path::{RelativePath, RelativePathBuf};
+use terrarium::{Capabilities, Filesystem};
 
 use crate::assets::Asset;
-use crate::capabilities::Capabilities;
 use crate::classify::chosen::{Applied, Classified, Resolved};
 use crate::db::Policy;
 use crate::error::{Message, Result, fail};
 use crate::expose::{desktop_commands, program_name};
 use crate::format::{Format, head_size, is_graphical};
-use crate::fs::{self, Filesystem, optional};
+use crate::fs::optional;
 use crate::icon::find::Pictures;
 use crate::platform::{Host, Os, Platform};
 use crate::recipe::Heuristics;
@@ -411,7 +411,7 @@ impl File {
 
         let metadata = fs.metadata(&real).with_context(context)?;
 
-        if metadata.kind != fs::Kind::File {
+        if metadata.kind != terrarium::Kind::File {
             return Ok(None);
         }
 
@@ -888,10 +888,10 @@ mod tests {
     use std::path::Path;
 
     use relative_path::RelativePath;
+    use terrarium::{Filesystem, MemoryFs};
 
     use super::{File, Kind, Wanted};
     use crate::format::Format;
-    use crate::fs::{Filesystem, MemoryFs};
     use crate::platform::{Arch, Host, Libc, Os, Platform};
 
     const HOST: Host = Host {

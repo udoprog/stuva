@@ -1,6 +1,6 @@
 //! Telling what files are, and what depends on it.
 
-use stuva::fs::Filesystem;
+use terrarium::Filesystem;
 
 use crate::editing::ENTRY;
 use crate::fixtures::{Item, program, tar_gz, target};

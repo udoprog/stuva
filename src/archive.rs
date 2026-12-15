@@ -14,7 +14,8 @@ use core::fmt;
 use std::io::{self, BufReader, ErrorKind, Read};
 use std::path::Path;
 
-use crate::fs::{Filesystem, ReadFile};
+use terrarium::{Filesystem, ReadFile};
+
 use crate::platform::{Host, Os};
 
 pub use self::entry::{Entry, EntryKind};
@@ -368,9 +369,9 @@ mod tests {
     use flate2::{Compression, GzBuilder};
     use lzma_rust2::{XzOptions, XzWriter};
     use ruzstd::encoding::{CompressionLevel, compress_to_vec};
+    use terrarium::{Filesystem, MemoryFs};
 
     use super::{Archive, Error, Selection};
-    use crate::fs::{Filesystem, MemoryFs};
 
     const PATH: &str = "/archive";
 

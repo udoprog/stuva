@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use because::Context;
 use relative_path::{RelativePath, RelativePathBuf};
+use terrarium::{Filesystem, Kind};
 
 pub use self::replace::write;
 
@@ -30,7 +31,7 @@ use crate::entry::Names;
 use crate::error::{Message, Result};
 use crate::exe::{self, Bundled};
 use crate::format::{HEAD, is_graphical};
-use crate::fs::{Filesystem, Kind, optional};
+use crate::fs::optional;
 use crate::hint::hint;
 use crate::icon::find::{self, Candidate, Type, Wanted};
 use crate::icon::{self, Image};
@@ -86,7 +87,7 @@ impl Content {
                 data: fs.read(path)?,
                 executable: metadata.executable,
             }),
-            Kind::Dir | Kind::Other => None,
+            _ => None,
         })
     }
 }
@@ -571,7 +572,7 @@ pub fn occupant(fs: &dyn Filesystem, dirs: &Dirs, name: &str, path: &Path) -> Re
                 .lines()
                 .any(|line| line.strip_prefix(MARKER) == Some(name))
         }
-        Kind::Other => false,
+        _ => false,
     };
 
     Ok(if ours {
@@ -1191,13 +1192,13 @@ mod tests {
     use std::time::{Duration, SystemTime};
 
     use tempfile::TempDir;
+    use terrarium::RealFs;
 
     use super::links::Links;
     use super::script::Finder;
     use super::{Shown, With, commands, desktop, has_icon, launcher, quote_exec, shown_in_menu};
     use crate::config::Config;
     use crate::dirs::{Dirs, Prefix};
-    use crate::fs::RealFs;
     use crate::system::Env;
     use crate::wine::{Runner, Wines};
 

@@ -25,6 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use because::Context as _;
 use relative_path::{RelativePath, RelativePathBuf};
 use reqwest::Url;
+use terrarium::{Filesystem, Kind, Lock, StagedFs};
 use tokio::sync::{Mutex, OnceCell, Semaphore};
 use tokio::task::JoinSet;
 use tracing::instrument::WithSubscriber;
@@ -49,7 +50,7 @@ use crate::entry::{
 };
 use crate::error::{self, Command, Error, Message, Result, fail};
 use crate::expose::{self, Occupant, Ready, argument};
-use crate::fs::{Filesystem, Kind, Lock, StagedFs, optional};
+use crate::fs::optional;
 use crate::github::{self, Github, Pick};
 use crate::hint::{self, hint};
 use crate::icon::find::is_image;
@@ -5647,7 +5648,7 @@ fn dir_size(fs: &dyn Filesystem, paths: &[&Path]) -> Result<u64> {
                         size = size.saturating_add(metadata.size);
                     }
                 }
-                Kind::Symlink | Kind::Other => {}
+                _ => {}
             }
         }
     }

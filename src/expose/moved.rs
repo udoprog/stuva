@@ -6,12 +6,13 @@
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
+use terrarium::Filesystem;
+
 use super::links::Links;
 use super::{Content, Occupant, Ready, key_value, occupant, quote_exec, unescape};
 use crate::db::Placed;
 use crate::dirs::Dirs;
 use crate::edit::FileEdit;
-use crate::fs::Filesystem;
 use crate::strategy::{Area, LinkKind};
 use crate::unpack::checksum;
 

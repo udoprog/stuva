@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use sqll::{OpenOptions, Value, ValueType};
-use stuva::fs::{Filesystem, Kind};
+use terrarium::{Filesystem, Kind};
 
 use crate::editing::ENTRY;
 use crate::fixtures::{Item, program, tar_gz, tar_xz, tar_zst, zip};

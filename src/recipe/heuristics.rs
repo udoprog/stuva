@@ -4,8 +4,8 @@ use because::Context;
 use glob::{MatchOptions, Pattern};
 use relative_path::{RelativePath, RelativePathBuf};
 use serde::Deserialize;
+use terrarium::Capabilities;
 
-use crate::capabilities::Capabilities;
 use crate::checksums::Algorithm;
 use crate::error::{Error, Message, Result, fail};
 use crate::strategy::without_exe;

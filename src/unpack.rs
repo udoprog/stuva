@@ -7,12 +7,12 @@ use std::sync::Arc;
 
 use because::Context;
 use relative_path::{RelativePath, RelativePathBuf};
+use terrarium::{Elsewhere, Filesystem, Kind, StagedFs};
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::archive::Selection;
 use crate::db::{Checksum, FileRow};
 use crate::error::{Error, Message, Result, fail};
-use crate::fs::{Elsewhere, Filesystem, Kind, StagedFs};
 use crate::tree::{NodeKind, Tree};
 
 /// The size of the largest file to hold on to when unpacking without writing

@@ -5,10 +5,10 @@ use std::path::PathBuf;
 use because::Context;
 use percent_encoding::percent_decode_str;
 use reqwest::Url;
+use terrarium::{Filesystem, Kind};
 
 use crate::archive::Archive;
 use crate::error::{Message, Result, fail};
-use crate::fs::{Filesystem, Kind};
 use crate::system::Env;
 
 /// Something to install, as given on the command line.
@@ -158,8 +158,9 @@ fn is_repo(text: &str) -> bool {
 mod tests {
     use std::path::PathBuf;
 
+    use terrarium::MemoryFs;
+
     use super::Source;
-    use crate::fs::MemoryFs;
     use crate::system::Env;
 
     fn parse(text: &str) -> crate::error::Result<Source> {

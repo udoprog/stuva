@@ -1,12 +1,12 @@
 use std::io::{BufReader, Read};
 use std::path::Path;
 
+use terrarium::{Filesystem, ReadFile};
 use zip::ZipArchive;
 use zip::read::ZipFile;
 
 use super::error::{Error, Kind};
 use super::{Entry, EntryKind};
-use crate::fs::{Filesystem, ReadFile};
 
 type Result<T> = core::result::Result<T, Error>;
 

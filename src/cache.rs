@@ -11,6 +11,7 @@ use reqwest::header::{
     CONTENT_DISPOSITION, ETAG, HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED,
 };
 use reqwest::{Client, StatusCode, Url};
+use terrarium::{DirEntry, Filesystem, Kind, StagedFs, WriteFile};
 use tokio::sync::{Mutex, mpsc};
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -19,7 +20,7 @@ use crate::blocking::run_blocking;
 use crate::checksums::{self, Algorithm, Checksum, Digests, Hasher};
 use crate::db::{ArchiveRow, Db};
 use crate::error::{Error, Message, Result, fail};
-use crate::fs::{DirEntry, Filesystem, Kind, StagedFs, WriteFile, optional};
+use crate::fs::optional;
 use crate::ui::{self, Task};
 
 /// The extension of files which are being downloaded.

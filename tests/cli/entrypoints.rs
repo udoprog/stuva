@@ -398,7 +398,8 @@ async fn explains_what_can_not_be_run() {
 
     // Even if it got there some other way.
     let link = env.package("kit/1.0/link");
-    stuva::fs::Filesystem::symlink(&env.fs, &env.path("outside"), &link).unwrap();
+    terrarium::Filesystem::symlink(&env.fs, &env.path("outside"), &link).unwrap();
+
     env.fails(&add("link"), "leads to something outside of the install")
         .await;
 
