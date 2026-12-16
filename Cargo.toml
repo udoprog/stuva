@@ -14,6 +14,9 @@ keywords = ["archive", "cli", "install", "package-manager", "xdg"]
 categories = ["command-line-utilities"]
 exclude = ["/site", "/.github"]
 
+[workspace]
+members = [".", "site"]
+
 [dependencies]
 because = "0.1.3"
 clap = { version = "4.6.10", features = ["derive", "unicode", "wrap_help"] }

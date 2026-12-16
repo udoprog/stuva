@@ -1,5 +1,3 @@
-[workspace]
-
 [package]
 name = "stuva-site"
 edition = "2024"
