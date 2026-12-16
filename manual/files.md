@@ -236,7 +236,11 @@ your settings with it:
 ✗   0.0s stuva removing game 1.3 · failed
     note game 1.2 was left as it is, since 1.3 can't be removed
 ○        stuva removing game 1.2 · skipped: left as it is
-✗  error game 1.3 has changed since it was installed:   game.ini (modified, kept)   mods/hats.dat (added, kept)   mods/map.dat (added, kept) this is the only copy of what is kept
+✗  error game 1.3 has changed since it was installed:
+           game.ini (modified, kept)
+           mods/hats.dat (added, kept)
+           mods/map.dat (added, kept)
+         this is the only copy of what is kept
 Hint: use --force to remove it anyway
 ✗   0.0s stuva · 1 error
 ```
