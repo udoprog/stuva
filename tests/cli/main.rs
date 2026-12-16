@@ -34,16 +34,17 @@ mod trying;
 mod windows;
 mod wine;
 
+use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fmt;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use clap::Parser;
 use fanfare::testing::{Described, DescribedResult, Recorder};
 use fanfare::{Report, Severity};
-use stuva::{Db, Opts, Runner, System, Ui};
+use stuva::{Db, Opts, Runner, Stdin, System, Ui};
 use terrarium::{Filesystem, MemoryFs};
 use tracing::Level;
 use tracing::instrument::WithSubscriber;
@@ -82,6 +83,8 @@ struct Env {
     sudo: Sudo,
     /// What the user changes text with.
     editor: Editor,
+    /// What is piped in.
+    stdin: Piped,
 }
 
 /// Does what `sudo setcap` would, but in memory.
@@ -143,8 +146,8 @@ struct Output {
     /// What was printed: data as it is, and the rows of each table with their
     /// cells lined up, without the headings.
     stdout: String,
-    /// The questions that were asked, as they were written.
-    asked: String,
+    /// The questions that were asked.
+    asked: Vec<String>,
     /// The questions that were asked followed by everything that was described,
     /// for what is not about anything in particular.
     stderr: String,
@@ -227,6 +230,11 @@ impl Output {
         assert!(self.errors().is_empty(), "{self:#?}");
     }
 
+    /// Whether `question` was asked.
+    fn asks(&self, question: &str) -> bool {
+        self.asked.iter().any(|asked| asked == question)
+    }
+
     /// Whether nothing was told, apart from the result.
     fn told_nothing(&self) -> bool {
         self.asked.is_empty()
@@ -283,24 +291,13 @@ impl fmt::Debug for Output {
     }
 }
 
+/// What is piped in, a line at a time.
 #[derive(Default, Clone)]
-struct Buffer(Arc<Mutex<Vec<u8>>>);
+struct Piped(Arc<Mutex<VecDeque<String>>>);
 
-impl Write for Buffer {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-}
-
-impl Buffer {
-    fn take(&self) -> String {
-        let data = std::mem::take(&mut *self.0.lock().unwrap());
-        String::from_utf8(data).unwrap()
+impl Stdin for Piped {
+    fn read_line(&self) -> io::Result<Option<String>> {
+        Ok(self.0.lock().unwrap().pop_front())
     }
 }
 
@@ -327,6 +324,7 @@ impl Env {
             home: Some(PathBuf::from(ROOT)),
             unused: false,
             editor: Editor::default(),
+            stdin: Piped::default(),
         };
 
         env.fs.basic(way.basic);
@@ -458,12 +456,19 @@ impl Env {
         self.run_with(args, None).await
     }
 
-    /// Run with someone there to answer questions.
-    async fn answer(&self, args: &[&str], answers: &'static str) -> Output {
+    /// Run with someone there to answer questions, with the answer to each one
+    /// that is asked. Once there is no answer to a question, the input has
+    /// ended.
+    async fn answer(&self, args: &[&str], answers: &[(&str, &str)]) -> Output {
         self.run_with(args, Some(answers)).await
     }
 
-    async fn run_with(&self, args: &[&str], answers: Option<&'static str>) -> Output {
+    /// Have `line` piped in.
+    fn pipe(&self, line: &str) {
+        self.stdin.0.lock().unwrap().push_back(line.to_owned());
+    }
+
+    async fn run_with(&self, args: &[&str], answers: Option<&[(&str, &str)]>) -> Output {
         let mut env = stuva::Env::default();
         env.current_dir = Some(self.root.clone());
         env.set("PATH", self.path("bin"));
@@ -483,6 +488,7 @@ impl Env {
             proxy: false,
             runner: Arc::new(self.sudo.clone()),
             editor: Arc::new(self.editor.clone()),
+            stdin: Arc::new(self.stdin.clone()),
         };
 
         let mut args = args.to_vec();
@@ -494,13 +500,17 @@ impl Env {
         }
 
         let opts = Opts::try_parse_from(["stuva"].iter().chain(&args)).unwrap();
-        let recorder = Recorder::new().errors(stuva::errors());
-        let questions = Buffer::default();
+        let mut recorder = Recorder::new().errors(stuva::errors());
 
-        let ui = match answers {
-            Some(answers) => Ui::with_answers(&recorder, questions.clone(), answers.as_bytes()),
-            None => Ui::with_output(&recorder, questions.clone()),
-        };
+        if let Some(answers) = answers {
+            recorder = recorder.attended();
+
+            for (question, answer) in answers {
+                recorder = recorder.answer(question, answer);
+            }
+        }
+
+        let ui = Ui::new(&recorder);
 
         let logs = Targets::new()
             .with_default(Level::WARN)
@@ -548,9 +558,16 @@ impl Env {
 
         self.check_stored(&args);
 
-        let asked = questions.take();
+        let asked = described.questions();
+        let asked = asked.into_iter().map(str::to_owned).collect::<Vec<_>>();
 
-        let mut stderr = format!("{asked}{described}");
+        let mut stderr = String::new();
+
+        for question in &asked {
+            stderr.push_str(&format!("asked: {question}\n"));
+        }
+
+        stderr.push_str(&described.to_string());
 
         if let Some(ended) = &ended {
             stderr.push_str(&format!("found error: {}\n", ended.message()));
@@ -1758,8 +1775,8 @@ async fn warnings_show_what_can_be_done() {
 }
 
 /// What is asked about a project which is only for Windows.
-const ASKS_WINDOWS: &str = "Install it to be run through Wine? [y/N]";
-const ASKS_DESKTOP: &str = "Add vodka-launcher to the menu of applications? [y/N]";
+const ASKS_WINDOWS: &str = "install it to be run through Wine?";
+const ASKS_DESKTOP: &str = "add vodka-launcher to the menu of applications?";
 
 /// The image in the icon of the launcher, and the icon itself.
 fn icon(color: u8) -> (Vec<u8>, Vec<u8>) {
@@ -1859,21 +1876,27 @@ async fn windows_is_asked_about_once() {
         .fails_hinting(&args, "", &["use --platform windows"])
         .await;
     assert!(output.stderr.contains("vodka-win64.zip"), "{output:#?}");
-    assert!(!output.stderr.contains("[y/N]"), "{output:#?}");
+    assert!(output.asked.is_empty(), "{output:#?}");
 
-    for answer in ["n\n", "\n", "", "what\n"] {
-        let output = env.answer(&args, answer).await;
+    for answers in [
+        &[(ASKS_WINDOWS, "n")][..],
+        &[(ASKS_WINDOWS, "")],
+        &[],
+        &[(ASKS_WINDOWS, "what")],
+    ] {
+        let output = env.answer(&args, answers).await;
         assert!(!output.ok, "{output:#?}");
-        assert!(output.stderr.contains(ASKS_WINDOWS), "{output:#?}");
+        assert!(output.asks(ASKS_WINDOWS), "{output:#?}");
         assert!(output.stderr.contains("declined"), "{output:#?}");
         assert!(env.bin().is_empty());
         assert_eq!(env.server.downloads(), 0);
     }
 
-    let output = env.answer(&args, "y\nY\n").await;
+    let output = env
+        .answer(&args, &[(ASKS_WINDOWS, "y"), (ASKS_DESKTOP, "Y")])
+        .await;
     assert!(output.ok, "{output:#?}");
-    assert!(output.stderr.contains(ASKS_WINDOWS), "{output:#?}");
-    assert!(output.stderr.contains(ASKS_DESKTOP), "{output:#?}");
+    assert_eq!(output.asked, [ASKS_WINDOWS, ASKS_DESKTOP]);
     assert_eq!(env.commands(), ["vodka", "vodka-launcher"]);
 
     let script = env.text("bin/vodka");
@@ -1888,24 +1911,24 @@ async fn windows_is_asked_about_once() {
 
     // Neither is asked about again, whatever is done with it.
     for args in [&args[..], &["install", "owner/vodka", "--force"]] {
-        let output = env.answer(args, "").await;
+        let output = env.answer(args, &[]).await;
         assert!(output.ok, "{output:#?}");
-        assert!(!output.stderr.contains("[y/N]"), "{output:#?}");
+        assert!(output.asked.is_empty(), "{output:#?}");
         assert!(env.exists(env.path(DESKTOP)));
     }
 
     release_vodka(&env, "0.7.0", 2);
     assert_eq!(env.ok(&["outdated"]).await.stdout, "vodka  0.6.1  0.7.0\n");
-    let output = env.answer(&["update"], "").await;
+    let output = env.answer(&["update"], &[]).await;
     assert!(output.ok, "{output:#?}");
-    assert!(!output.stderr.contains("[y/N]"), "{output:#?}");
+    assert!(output.asked.is_empty(), "{output:#?}");
     assert!(env.text("bin/vodka").contains("vodka/0.7.0/vodka.exe"));
     assert!(env.text(DESKTOP).contains("vodka/0.7.0\n"));
 
     // It is once the package is gone.
     env.ok(&["remove", "vodka"]).await;
-    let output = env.answer(&args, "").await;
-    assert!(output.stderr.contains(ASKS_WINDOWS), "{output:#?}");
+    let output = env.answer(&args, &[]).await;
+    assert!(output.asks(ASKS_WINDOWS), "{output:#?}");
 }
 
 #[tokio::test]
@@ -1979,19 +2002,20 @@ async fn windows_from_a_file() {
         assert!(output.stdout.contains(expected), "{expected}: {output:#?}");
     }
 
-    let output = env.answer(&["install", path], "n\n").await;
+    let output = env.answer(&["install", path], &[(ASKS_WINDOWS, "n")]).await;
     assert!(!output.ok, "{output:#?}");
     assert!(output.stderr.contains("declined"), "{output:#?}");
 
-    let output = env.answer(&["install", path], "yes\nno\n").await;
+    let answers = [(ASKS_WINDOWS, "yes"), (ASKS_DESKTOP, "no")];
+    let output = env.answer(&["install", path], &answers).await;
     assert!(output.ok, "{output:#?}");
     assert_eq!(env.commands(), ["vodka", "vodka-launcher"]);
     assert!(!env.exists(env.path(DESKTOP)));
 
     // Saying no is remembered as well.
-    let output = env.answer(&["install", path, "--force"], "").await;
+    let output = env.answer(&["install", path, "--force"], &[]).await;
     assert!(output.ok, "{output:#?}");
-    assert!(!output.stderr.contains("[y/N]"), "{output:#?}");
+    assert!(output.asked.is_empty(), "{output:#?}");
     assert!(!output.stderr.contains("--desktop"), "{output:#?}");
     assert!(!env.exists(env.path(DESKTOP)));
 }

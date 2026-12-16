@@ -184,7 +184,7 @@ async fn opens_an_editor() {
         .await;
 
     env.editing(|text| Some(text.replace("chrome-sandbox", "mine")));
-    let output = env.answer(&edit, "").await;
+    let output = env.answer(&edit, &[]).await;
     assert!(
         output.ok && output.stderr.contains("Changed internal"),
         "{output:#?}"
@@ -192,14 +192,14 @@ async fn opens_an_editor() {
     assert!(env.contents("internal").await.contains("\"mine\""));
 
     // There is nothing left to replace.
-    let output = env.answer(&edit, "").await;
+    let output = env.answer(&edit, &[]).await;
     assert!(output.stderr.contains("Nothing was changed"), "{output:#?}");
-    let output = env.answer(&["recipe", "edit", "new"], "").await;
+    let output = env.answer(&["recipe", "edit", "new"], &[]).await;
     assert!(output.stderr.contains("Nothing was added"), "{output:#?}");
     assert_eq!(env.state("new").await, "none");
 
     env.editing(|_| None);
-    let output = env.answer(&edit, "").await;
+    let output = env.answer(&edit, &[]).await;
     assert!(!output.ok, "{output:#?}");
     assert!(
         output.stderr.contains("false did not succeed"),

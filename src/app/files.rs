@@ -11,6 +11,7 @@ use super::{App, SHOWN};
 use crate::blocking::run_blocking;
 use crate::db::{FileRow, Install};
 use crate::error::{Message, Result, fail};
+use crate::expose::argument;
 use crate::kept::asking;
 use crate::kept::listing;
 use crate::kept::{self, Decision, Difference, Matcher, Rules};
@@ -359,18 +360,26 @@ impl App {
             return Ok((name, Vec::new()));
         }
 
-        let ui = self.ui.clone();
+        if !scope.can_ask() {
+            fail!(Message::NoOneToAsk { name });
+        }
+
+        let instead = format!(
+            "use `stuva files keep|ignore {} <path>` instead",
+            argument(&name)
+        );
+        let scope_ = scope.clone();
 
         let decided = run_blocking(move || {
-            let theme = ui.theme();
-            ui.prompt(|ask| asking::ask(rows, theme, ask))
-                .context(Message::Asking)
+            let tell = &mut |text: String| scope_.note(text);
+            let ask = &mut |question: &str| {
+                let input = scope_.input(question, &instead).default("");
+                input.ask_or("").context(Message::Asking)
+            };
+
+            asking::ask(rows, tell, ask)
         })
         .await?;
-
-        let Some(decided) = decided else {
-            fail!(Message::NoOneToAsk { name });
-        };
 
         if decided.is_empty() {
             self.done(scope, format!("Nothing was changed in {name}"));
@@ -391,19 +400,18 @@ impl App {
         let found = self.found_if(scope, spec, only_extra).await?;
         let name = found.name.clone();
 
-        if !self.ui.can_ask() {
+        if !scope.can_ask() {
             fail!(Message::NoOneToEdit { name });
         }
-
-        // It gets the terminal to itself.
-        self.ui.close();
 
         let mut text = listing::write(&name, &found.edit_rows(), only_extra);
 
         let decided = loop {
             let (env, file, before) = (env.clone(), format!("{name}.conf"), text);
             let editor = self.editor.clone();
-            let (edited, dir) = run_blocking(move || edit(&*editor, &env, &file, &before)).await?;
+            let scope_ = scope.clone();
+            let (edited, dir) =
+                run_blocking(move || edit(&scope_, &*editor, &env, &file, &before)).await?;
 
             match listing::parse(&name, &edited) {
                 Ok(decided) => {
@@ -411,16 +419,14 @@ impl App {
                     break decided;
                 }
                 Err(e) => {
-                    self.ui.error(&e);
-                    let ui = self.ui.clone();
+                    tell::error(scope, &e);
 
-                    let again = run_blocking(move || {
-                        ui.confirm("Go back to editing it?")
-                            .context(Message::Asking)
-                    })
-                    .await?;
+                    let confirm = scope.confirm(
+                        "go back to editing it?",
+                        format_args!("use `stuva files edit {}` to try again", argument(&name)),
+                    );
 
-                    if again != Some(true) {
+                    if !confirm.ask_or_async(false).await.context(Message::Asking)? {
                         fail!(Message::StillIn { dir });
                     }
 

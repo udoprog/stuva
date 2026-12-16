@@ -65,7 +65,7 @@ use crate::recipe::{Covers, Heuristics};
 use crate::report::{self, Inspection};
 use crate::source::{self, Source};
 use crate::strategy::{self, Area, Link, LinkKind, Outcome, Plan};
-use crate::system::{Editor, Env, Runner, System};
+use crate::system::{Editor, Env, Runner, Stdin, System};
 use crate::tell::{self, Progress, Telling, Told, counted};
 use crate::tree::{NodeKind, Tree, confine};
 use crate::ui::{self, Ui};
@@ -435,6 +435,7 @@ pub struct App {
     heuristics: Arc<OnceCell<Arc<Heuristics>>>,
     runner: Arc<dyn Runner>,
     editor: Arc<dyn Editor>,
+    stdin: Arc<dyn Stdin>,
     /// The packages that might not have the capabilities they should, see
     /// [`capabilities`].
     touched: Arc<Mutex<AllTouched>>,
@@ -524,6 +525,7 @@ impl App {
             heuristics: Arc::default(),
             runner: system.runner.clone(),
             editor: system.editor.clone(),
+            stdin: system.stdin.clone(),
             touched: Arc::default(),
             commit: Arc::default(),
             used: Arc::default(),
@@ -1298,7 +1300,7 @@ impl App {
                 tell::phase(scope, "resolving");
 
                 let (release, picked_release_pattern) = if options.pick_release {
-                    if !self.ui.is_interactive() {
+                    if !ui::can_pick(scope) {
                         fail!(Message::NotInteractive {
                             option: "--pick-release"
                         });
@@ -1352,7 +1354,7 @@ impl App {
                             let available =
                                 releases.iter().filter(|r| !r.draft).collect::<Vec<_>>();
 
-                            if !available.is_empty() && options.ask && self.ui.is_interactive() {
+                            if !available.is_empty() && options.ask && ui::can_pick(scope) {
                                 let Some((picked, pattern)) = self
                                     .pick_release_interactive(
                                         &repo, &releases, None, None, true, scope,
@@ -1460,79 +1462,92 @@ impl App {
         }
     }
 
-    /// Ask a question, which is `None` if there is no one to ask.
-    async fn ask(&self, question: String, scope: &Scope) -> Result<Option<bool>> {
+    /// Ask a question, which is `None` if there is no one to ask. Where the
+    /// input ends it is a no, and `instead` is shown as a hint.
+    async fn ask(&self, question: String, instead: String, scope: &Scope) -> Result<Option<bool>> {
+        if !scope.can_ask() {
+            return Ok(None);
+        }
+
         tell::phase(scope, "waiting");
-        let ui = self.ui.clone();
-        run_blocking(move || ui.confirm(&question).context(Message::Asking)).await
+        let confirm = scope.confirm(question, instead);
+        let answer = confirm.ask_or_async(false).await.context(Message::Asking)?;
+        Ok(Some(answer))
     }
 
     /// Ask whether to stow an archive that has no automatically discovered
-    /// entrypoints (`[Y/n]`), which is `None` if there is no one to ask.
-    async fn ask_to_stow(
-        &self,
-        file: String,
-        package: String,
-        scope: &Scope,
-    ) -> Result<Option<bool>> {
+    /// entrypoints, where Enter is a yes. `None` if there is no one to ask.
+    async fn ask_to_stow(&self, file: &str, package: &str, scope: &Scope) -> Result<Option<bool>> {
+        if !scope.can_ask() {
+            return Ok(None);
+        }
+
         tell::phase(scope, "waiting");
-        let ui = self.ui.clone();
-        run_blocking(move || ui.confirm_stow(&file, &package).context(Message::Asking)).await
+
+        scope
+            .warning(format_args!("no entrypoints found in {file}"))
+            .hint(format_args!(
+                "add them later with `stuva entry add {package} <path>`"
+            ));
+
+        let confirm = scope.confirm("stow it anyway?", "use --stow to stow it anyway");
+        let answer = confirm.default_yes().ask_or_async(false).await;
+        Ok(Some(answer.context(Message::Asking)?))
     }
 
     /// Ask whether to install something for Windows. `None` if there is no one
     /// to ask.
     async fn ask_for_windows(&self, what: &str, scope: &Scope) -> Result<Option<Platform>> {
-        tell::phase(scope, "waiting");
-        let ui = self.ui.clone();
-        let what_owned = what.to_owned();
-        let host = self.host.to_string();
-
-        match run_blocking(move || {
-            ui.confirm_windows(&what_owned, &host)
-                .context(Message::Asking)
-        })
-        .await?
-        {
-            Some(true) => Ok(Some(Platform::WINDOWS)),
-            Some(false) => fail!(Message::WindowsDeclined {
-                what: what.to_owned()
-            }),
-            None => Ok(None),
+        if !scope.can_ask() {
+            return Ok(None);
         }
+
+        tell::phase(scope, "waiting");
+        scope.warning(format_args!("{what} is for Windows, not {}", self.host));
+
+        let confirm = scope.confirm(
+            "install it to be run through Wine?",
+            "use --platform windows to install it to be run through Wine",
+        );
+
+        if confirm.ask_or_async(false).await.context(Message::Asking)? {
+            return Ok(Some(Platform::WINDOWS));
+        }
+
+        fail!(Message::WindowsDeclined {
+            what: what.to_owned()
+        })
     }
 
-    /// Ask interactively for any missing package name or version so the user
-    /// does not lose interactive progress and have to re-run with `--as`.
+    /// Ask for any missing package name or version so that the user does not
+    /// lose what they have done so far and have to run it again with `--as`.
     async fn ask_for_identity(
         &self,
         file: &str,
         identity: &mut Identity,
         scope: &Scope,
     ) -> Result<()> {
+        if !scope.can_ask() {
+            return Ok(());
+        }
+
         if identity.name.is_none() {
             let mut warning = format!("could not determine a package name for {file}");
 
             loop {
                 tell::phase(scope, "waiting");
-                let ui = self.ui.clone();
-                let warn = warning.clone();
-                let Some(entered) = run_blocking(move || {
-                    ui.prompt_line(Some(&warn), "Package name")
-                        .context(Message::Asking)
-                })
-                .await?
-                else {
-                    break;
-                };
+                scope.warning(&warning);
 
-                let entered = entered.trim();
+                let input = scope.input("package name?", "use --as to tell what it is called");
+                let entered = input.default("").ask_or_async("").await;
+                let entered = entered.context(Message::Asking)?;
+
                 if entered.is_empty() {
                     break;
                 }
 
-                if let Some(clean) = identify::clean_name(entered)
-                    .filter(|clean| clean.eq_ignore_ascii_case(entered))
+                if let Some(clean) = identify::clean_name(&entered)
+                    .filter(|clean| clean.eq_ignore_ascii_case(&entered))
                 {
                     identity.name = Some(Found {
                         value: clean,
@@ -1554,25 +1569,19 @@ impl App {
 
             loop {
                 tell::phase(scope, "waiting");
-                let ui = self.ui.clone();
-                let warn = warning.clone();
-                let Some(entered) = run_blocking(move || {
-                    ui.prompt_line(Some(&warn), "Version")
-                        .context(Message::Asking)
-                })
-                .await?
-                else {
-                    break;
-                };
+                scope.warning(&warning);
 
-                let entered = entered.trim();
+                let input = scope.input("version?", "use --as <NAME>@<VERSION> to tell what it is");
+                let entered = input.default("").ask_or_async("").await;
+                let entered = entered.context(Message::Asking)?;
+
                 if entered.is_empty() {
                     break;
                 }
 
-                if identify::clean(entered).as_deref() == Some(entered) {
+                if identify::clean(&entered).as_deref() == Some(entered.as_str()) {
                     identity.version = Some(Found {
-                        value: entered.to_owned(),
+                        value: entered,
                         from: "what was entered",
                     });
                     break;
@@ -1614,11 +1623,11 @@ impl App {
         let title = format!("Select asset for {} of {repo}", release.tag_name);
         let tag = release.tag_name.clone();
         let initial = current.map(str::to_owned);
-        let ui = self.ui.clone();
+        let scope_ = scope.clone();
 
         tell::phase(scope, "waiting");
         let picked = run_blocking(move || {
-            ui.pick_asset(&title, &tag, &items, initial.as_deref())
+            ui::pick_asset(&scope_, &title, &tag, &items, initial.as_deref())
                 .context(Message::Asking)
         })
         .await?;
@@ -1643,23 +1652,26 @@ impl App {
     /// it against the API, and save it with owner-only permissions.
     pub async fn login(&self, scope: &Scope, env: &Env, with_token: bool) -> Result<()> {
         let token = if with_token {
-            let ui = self.ui.clone();
-            let raw =
-                run_blocking(move || ui.read_token_stdin().context(Message::ReadingToken)).await?;
+            let (stdin, scope) = (self.stdin.clone(), scope.clone());
+
+            let raw = run_blocking(move || {
+                let _terminal = scope.interactive().reads_input();
+                stdin.read_line().context(Message::ReadingToken)
+            })
+            .await?;
+
             raw.unwrap_or_default()
         } else {
-            self.ui.write_login_guide(github::TOKEN_URL);
-
-            let ui = self.ui.clone();
-            let entered =
-                run_blocking(move || ui.prompt_secret("GitHub token: ").context(Message::Asking))
-                    .await?;
-
-            let Some(entered) = entered else {
+            if !scope.can_ask() {
                 fail!(Message::NoToken);
-            };
+            }
 
-            entered
+            scope.note(login_guide(github::TOKEN_URL));
+            let secret = scope.secret(
+                "GitHub token?",
+                "use `stuva login --with-token` to pipe one",
+            );
+            secret.ask_async().await.context(Message::Asking)?
         };
 
         let token = token.trim();
@@ -1832,7 +1844,7 @@ impl App {
 
                     (trimmed, single)
                 } else {
-                    if !self.ui.is_interactive() {
+                    if !ui::can_pick(scope) {
                         fail!(Message::PickingAsset {
                             package: package.to_owned()
                         });
@@ -1932,12 +1944,11 @@ impl App {
 
         let title = format!("Select release for {repo}");
         let initial = current.or(latest_tag).map(str::to_owned);
-        let ui = self.ui.clone();
+        let scope_ = scope.clone();
 
         tell::phase(scope, "waiting");
         let picked = run_blocking(move || {
-            ui.pick_release(&title, &items, initial.as_deref())
-                .context(Message::Asking)
+            ui::pick_release(&scope_, &title, &items, initial.as_deref()).context(Message::Asking)
         })
         .await?;
 
@@ -2026,7 +2037,7 @@ impl App {
 
                     (trimmed, newest)
                 } else {
-                    if !self.ui.is_interactive() {
+                    if !ui::can_pick(scope) {
                         fail!(Message::PickingRelease {
                             package: package.to_owned()
                         });
@@ -2094,7 +2105,7 @@ impl App {
         scope: &Scope,
     ) -> Result<Resolved> {
         if options.pick {
-            if !self.ui.is_interactive() {
+            if !ui::can_pick(scope) {
                 fail!(Message::NotInteractive { option: "--pick" });
             }
 
@@ -2180,7 +2191,7 @@ impl App {
             Ok(asset) => Ok((asset.clone(), platform, None)),
             Err(_)
                 if options.ask
-                    && self.ui.is_interactive()
+                    && ui::can_pick(scope)
                     && options.asset.is_none()
                     && !release.assets.is_empty() =>
             {
@@ -2485,11 +2496,7 @@ impl App {
                 .map_or(cached.row.name.as_str(), |name| name.value.as_str())
                 .to_owned();
 
-            if self
-                .ask_to_stow(cached.row.name.clone(), package, scope)
-                .await?
-                == Some(true)
-            {
+            if self.ask_to_stow(&cached.row.name, &package, scope).await? == Some(true) {
                 stow = true;
             }
         }
@@ -2509,15 +2516,15 @@ impl App {
             if !names.is_empty() {
                 let names = summarize(&names);
 
+                let instead = format!("use --desktop to add {names} to the menu of applications");
+
                 if asks && desktop.is_none() {
-                    let question = format!("Add {names} to the menu of applications?");
-                    desktop = self.ask(question, scope).await?;
+                    let question = format!("add {names} to the menu of applications?");
+                    desktop = self.ask(question, instead.clone(), scope).await?;
                 }
 
                 if desktop.is_none() {
-                    plan.hints.push(format!(
-                        "use --desktop to add {names} to the menu of applications"
-                    ));
+                    plan.hints.push(instead);
                 }
             }
 
@@ -3995,14 +4002,12 @@ impl App {
     /// Ask whether something that the user has named is in the menu.
     async fn ask_for_menu(&self, entry: &mut Entrypoint, scope: &Scope) -> Result<()> {
         let name = &entry.name;
-        let question = format!("Add {name} to the menu of applications?");
-        entry.choices.desktop = self.ask(question, scope).await?;
+        let question = format!("add {name} to the menu of applications?");
+        let instead = format!("use --desktop to add {name} to the menu of applications");
+        entry.choices.desktop = self.ask(question, instead.clone(), scope).await?;
 
         if entry.choices.desktop.is_none() {
-            hint!(
-                scope,
-                "use --desktop to add {name} to the menu of applications"
-            );
+            scope.hint(instead);
         }
 
         Ok(())
@@ -4047,17 +4052,18 @@ impl App {
                     None => {
                         let candidates = self.program_paths(&place).await?;
 
-                        if !candidates.is_empty() && self.ui.can_ask() {
+                        if !candidates.is_empty() && scope.can_ask() {
                             tell::phase(scope, "waiting");
-                            let ui = self.ui.clone();
-                            let question = format!("Select an entrypoint in {what}:");
-                            let items = candidates.clone();
+                            let instead = format!("use `stuva entry add {} <path>`", install.name);
 
-                            let Some(chosen) = run_blocking(move || {
-                                ui.choose(&question, &items).context(Message::Asking)
-                            })
+                            let Some(chosen) = choose(
+                                scope,
+                                &format!("Programs in {what}:"),
+                                &candidates,
+                                &instead,
+                            )
                             .await?
-                            .and_then(|i| candidates.get(i)) else {
+                            else {
                                 fail!(Message::Cancelled { what: "entrypoint" });
                             };
 
@@ -6014,6 +6020,52 @@ fn summarize(commands: &[String]) -> String {
     }
 
     out
+}
+
+/// How to make a GitHub token that can only read.
+fn login_guide(url: &str) -> String {
+    format!(
+        "Create a read-only GitHub token, which raises the rate limit from 60 to 5,000 requests an hour:\n  \
+         1. Open {url}\n  \
+         2. Keep \"Public Repositories (read-only)\" selected, since no other permissions are needed to list\n     \
+         and download public releases. For private repositories, choose \"Only select repositories\"\n     \
+         with Contents: Read-only.\n  \
+         3. Set an expiration and click \"Generate token\".\n  \
+         4. Paste the token below, which is not shown as it is typed."
+    )
+}
+
+/// Ask which one of `items` it is, which is asked again until it is answered
+/// with one of them. `None` if it is not answered.
+async fn choose<'a>(
+    scope: &Scope,
+    about: &str,
+    items: &'a [String],
+    instead: &str,
+) -> Result<Option<&'a String>> {
+    let mut text = String::from(about);
+
+    for (n, item) in (1..).zip(items) {
+        text.push_str(&format!("\n  {n}) {item}"));
+    }
+
+    scope.note(text);
+    let question = format!("which one is it? (1-{})", items.len());
+
+    loop {
+        let input = scope.input(&question, instead).default("");
+        let answer = input.ask_or_async("").await.context(Message::Asking)?;
+
+        if answer.is_empty() {
+            return Ok(None);
+        }
+
+        let n = answer.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+
+        if let Some(item) = n.and_then(|n| items.get(n)) {
+            return Ok(Some(item));
+        }
+    }
 }
 
 #[cfg(test)]

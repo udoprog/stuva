@@ -443,7 +443,7 @@ async fn works_with_capabilities_on_native_binary() {
                 "--capabilities",
                 "cap_net_raw",
             ],
-            "",
+            &[],
         )
         .await;
     assert!(output.ok, "{output:#?}");

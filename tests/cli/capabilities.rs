@@ -45,6 +45,11 @@ impl Env {
     }
 }
 
+/// What is asked before capabilities are given.
+const GIVE: &str = "give sniffnet these capabilities?";
+/// What is asked before sudo is run.
+const RUN: &str = "run it?";
+
 fn gives(what: &str, name: &str) -> String {
     format!("sudo setcap {what}=ep share/stuva/packages/sniffnet/current/bin/{name}")
 }
@@ -54,15 +59,17 @@ async fn recommended_the_first_time() {
     let env = Env::with_sudo(Way::default()).await;
     env.sniffers("1.0");
 
-    let output = env.answer(&["install", "owner/sniffnet"], "y\n").await;
+    let output = env
+        .answer(&["install", "owner/sniffnet"], &[(GIVE, "y")])
+        .await;
     assert!(output.ok, "{output:#?}");
+    assert_eq!(output.asked, [GIVE]);
 
     for expected in [
         "Installed sniffnet 1.0",
         "sniffnet might need capabilities to work",
         "  cap_net_raw    see and send anything on the network",
         "  cap_net_admin  change the settings of the network",
-        "Give sniffnet these capabilities? [y/N]",
         "Running sudo setcap cap_net_admin,cap_net_raw=ep /root/",
         "Gave cap_net_admin, cap_net_raw to sniffnet",
     ] {
@@ -77,14 +84,14 @@ async fn recommended_the_first_time() {
     assert!(output.contains(&expected), "{output}");
 
     // There is nothing left to do or ask about.
-    let output = env.answer(&["install", "owner/sniffnet"], "").await;
+    let output = env.answer(&["install", "owner/sniffnet"], &[]).await;
     assert!(!output.stderr.contains("capabilities"), "{output:#?}");
 
     // Another version has not been given them, but that they should be is known.
     env.sniffers("2.0");
-    let output = env.answer(&["update"], "\n").await;
+    let output = env.answer(&["update"], &[(RUN, "")]).await;
     assert!(output.ok, "{output:#?}");
-    assert!(output.stderr.contains("Run it? [Y/n]"), "{output:#?}");
+    assert_eq!(output.asked, [RUN]);
     assert_eq!(env.ran(), [gives(BOTH, "sniffnet")]);
     assert_eq!(env.allowed("sniffnet").await, format!("{NAMES}, as chosen"));
 }
@@ -101,12 +108,17 @@ async fn never_given_without_asking() {
     let expected = format!("none, but {NAMES} is recommended");
     assert_eq!(env.allowed("sniffnet").await, expected);
 
-    // Not answering decides nothing, unlike a no.
+    // Input which ends is a no, which says how to give them after all.
     let install = ["install", "owner/sniffnet", "--force"];
-    let output = env.answer(&install, "").await;
+    let output = env.answer(&install, &[]).await;
     assert!(output.ok, "{output:#?}");
-    assert_eq!(env.allowed("sniffnet").await, expected);
-    let output = env.answer(&install, "\n").await;
+    let give = "use `stuva entry edit sniffnet sniffnet --capabilities cap_net_admin,cap_net_raw` to give them";
+    assert!(output.hints().contains(&give), "{output:#?}");
+    assert_eq!(env.allowed("sniffnet").await, "none, as chosen");
+
+    env.ok(&["entry", "edit", "sniffnet", "sniffnet", "--reset"])
+        .await;
+    let output = env.answer(&install, &[(GIVE, "")]).await;
     assert!(
         output.stderr.contains("if you change your mind"),
         "{output:#?}"
@@ -114,7 +126,7 @@ async fn never_given_without_asking() {
     assert_eq!(env.allowed("sniffnet").await, "none, as chosen");
 
     for args in [&install[..], &["update"]] {
-        let output = env.answer(args, "y\n").await;
+        let output = env.answer(args, &[(GIVE, "y")]).await;
         assert!(output.ok, "{output:#?}");
         assert!(!output.stderr.contains("capabilities"), "{output:#?}");
         env.sniffers("2.0");
@@ -125,7 +137,9 @@ async fn never_given_without_asking() {
     // It can be asked about again.
     env.ok(&["entry", "edit", "sniffnet", "sniffnet", "--reset"])
         .await;
-    let output = env.answer(&["install", "owner/sniffnet"], "y\n").await;
+    let output = env
+        .answer(&["install", "owner/sniffnet"], &[(GIVE, "y")])
+        .await;
     assert!(output.ok, "{output:#?}");
     assert_eq!(env.ran(), [gives(BOTH, "sniffnet")]);
 }
@@ -142,7 +156,10 @@ async fn recipes_can_recommend_others() {
     env.ok(&["recipe", "edit", "mine", "--from", "recipe.toml"])
         .await;
 
-    let output = env.answer(&["install", "owner/sniffnet"], "y\n").await;
+    let question = "give other these capabilities?";
+    let output = env
+        .answer(&["install", "owner/sniffnet"], &[(question, "y")])
+        .await;
     assert!(output.ok, "{output:#?}");
     assert_eq!(env.ran(), [gives("cap_sys_nice", "other")]);
 }
@@ -167,11 +184,11 @@ async fn chosen_by_hand() {
 
     // It is how to try again as well.
     *env.sudo.fails.lock().unwrap() = true;
-    let output = env.answer(&give, "").await;
+    let output = env.answer(&give, &[]).await;
     assert!(!output.ok, "{output:#?}");
     assert!(output.stderr.contains("to try again"), "{output:#?}");
     *env.sudo.fails.lock().unwrap() = false;
-    let output = env.answer(&give, "").await;
+    let output = env.answer(&give, &[]).await;
     assert!(output.ok, "{output:#?}");
     assert_eq!(
         env.ran(),
@@ -181,18 +198,22 @@ async fn chosen_by_hand() {
         ]
     );
 
-    let output = env.answer(&give, "").await;
+    let output = env.answer(&give, &[]).await;
     assert!(output.ok && env.ran().is_empty(), "{output:#?}");
 
     // What is taken away is asked about if that is not what was asked for.
-    let output = env.answer(&edit("other", &["--reset"]), "y\n").await;
-    assert!(output.stderr.contains("Run it?"), "{output:#?}");
+    let output = env
+        .answer(&edit("other", &["--reset"]), &[(RUN, "y")])
+        .await;
+    assert_eq!(output.asked, [RUN]);
     let takes = "sudo setcap -r share/stuva/packages/sniffnet/current/bin/other";
     assert_eq!(env.ran(), [takes]);
     assert_eq!(env.allowed("other").await, "");
 
-    env.answer(&give, "").await;
-    let output = env.answer(&edit("other", &["--no-capabilities"]), "").await;
+    env.answer(&give, &[]).await;
+    let output = env
+        .answer(&edit("other", &["--no-capabilities"]), &[])
+        .await;
     assert!(
         output
             .stderr
@@ -231,12 +252,12 @@ async fn switching_versions() {
             let source = format!("owner/sniffnet@{version}");
             let mut args = vec!["install", &source];
             args.extend(way.current.iter().flat_map(|how| ["--current", how]));
-            let output = env.answer(&args, "y\n").await;
+            let output = env.answer(&args, &[(GIVE, "y"), (RUN, "y")]).await;
             assert!(output.ok, "{output:#?}");
         }
 
         assert_eq!(env.ran().len(), 2);
-        let output = env.answer(&["use", "sniffnet@1.0"], "n\n").await;
+        let output = env.answer(&["use", "sniffnet@1.0"], &[(RUN, "n")]).await;
         assert!(output.ok, "{output:#?}");
         assert!(env.ran().is_empty());
         assert_eq!(
@@ -252,7 +273,7 @@ async fn trying_it_out() {
     let env = Env::with_sudo(Way::default()).await;
     env.sniffers("1.0");
     let output = env
-        .answer(&["install", "owner/sniffnet", "--dry-run"], "y\n")
+        .answer(&["install", "owner/sniffnet", "--dry-run"], &[(GIVE, "y")])
         .await;
     assert!(output.ok, "{output:#?}");
     let expected =

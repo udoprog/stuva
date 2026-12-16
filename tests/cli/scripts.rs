@@ -148,7 +148,7 @@ async fn scripts_go_before_running_it_directly() {
         let path = path.to_str().unwrap();
 
         // Neither asked about nor suggested.
-        let output = env.answer(&["install", path], "n\n").await;
+        let output = env.answer(&["install", path], &[]).await;
         assert!(!output.ok, "{output:#?}");
         assert!(!output.stderr.contains("through Wine"), "{output:#?}");
         let expected = "there are scripts for linux that might do so: ";

@@ -58,6 +58,14 @@ impl Env {
     }
 }
 
+/// What is asked about an archive without entrypoints.
+const STOW: &str = "stow it anyway?";
+/// What is asked where the name or version of a package is not known.
+const NAME: &str = "package name?";
+const VERSION: &str = "version?";
+/// What is asked about which program to add.
+const WHICH: &str = "which one is it? (1-4)";
+
 #[tokio::test]
 async fn stowing_exposes_nothing() {
     let env = Env::new().await;
@@ -107,27 +115,26 @@ async fn interactive_install_asks_to_stow_when_no_entrypoints_found() {
     let asset = format!("kit-1.0-{}.tar.gz", target());
 
     // Declining ("n") does not stow and still reports the error.
-    let declined = env.answer(&["install", "owner/kit"], "n\n").await;
+    let declined = env.answer(&["install", "owner/kit"], &[(STOW, "n")]).await;
     assert!(!declined.ok, "{declined:#?}");
-    assert!(
-        declined.stderr.contains(&format!(
-            "warning: no entrypoints found in {asset}\nHint: add them later with `stuva entry add kit <path>`\nStow it anyway? [Y/n] "
-        )),
-        "{declined:#?}"
-    );
+    assert_eq!(declined.asked, [STOW]);
+    let warning = format!("no entrypoints found in {asset}");
+    assert!(declined.warnings().contains(&warning), "{declined:#?}");
+    let hint = "add them later with `stuva entry add kit <path>`";
+    assert!(declined.hints().contains(&hint), "{declined:#?}");
     assert!(!env.exists(env.package("kit/1.0/tools/run")));
 
     // Explicit `--no-stow` does not prompt.
     let no_stow = env
-        .answer(&["install", "owner/kit", "--no-stow"], "\n")
+        .answer(&["install", "owner/kit", "--no-stow"], &[(STOW, "")])
         .await;
     assert!(!no_stow.ok, "{no_stow:#?}");
-    assert!(!no_stow.stderr.contains("[Y/n]"), "{no_stow:#?}");
+    assert!(no_stow.asked.is_empty(), "{no_stow:#?}");
 
     // Pressing Enter (default yes) stows the package and remembers the stow policy.
-    let accepted = env.answer(&["install", "owner/kit"], "\n").await;
+    let accepted = env.answer(&["install", "owner/kit"], &[(STOW, "")]).await;
     assert!(accepted.ok, "{accepted:#?}");
-    assert!(accepted.stderr.contains("[Y/n]"), "{accepted:#?}");
+    assert_eq!(accepted.asked, [STOW]);
     assert!(accepted.told("Stowed kit 1.0\n"), "{accepted:#?}");
     assert!(
         accepted.stderr.contains("use `stuva entry add kit <path>`"),
@@ -141,7 +148,7 @@ async fn interactive_install_asks_to_stow_when_no_entrypoints_found() {
 
     // Answering "y" explicitly also stows after removing the package.
     env.ok(&["remove", "kit"]).await;
-    let explicit_yes = env.answer(&["install", "owner/kit"], "y\n").await;
+    let explicit_yes = env.answer(&["install", "owner/kit"], &[(STOW, "y")]).await;
     assert!(explicit_yes.ok, "{explicit_yes:#?}");
     assert!(explicit_yes.told("Stowed kit 1.0\n"), "{explicit_yes:#?}");
     assert!(env.exists(env.package("kit/1.0/tools/run")));
@@ -156,12 +163,14 @@ async fn interactive_install_asks_for_missing_name_and_version() {
     env.put(&path, tar_gz(&[Item::Program("tool", program("1.2"))]));
 
     // Empty version falls back to the standard `--as` error.
-    let skipped = env.answer(&["install", path.to_str().unwrap()], "\n").await;
+    let skipped = env
+        .answer(&["install", path.to_str().unwrap()], &[(VERSION, "")])
+        .await;
     assert!(!skipped.ok, "{skipped:#?}");
+    assert_eq!(skipped.asked, [VERSION]);
+    let warning = "could not determine a version for tool (tool.tar.gz)";
     assert!(
-        skipped
-            .stderr
-            .contains("warning: could not determine a version for tool (tool.tar.gz)\nVersion: "),
+        skipped.warnings().contains(&warning.to_owned()),
         "{skipped:#?}"
     );
     assert!(
@@ -170,14 +179,15 @@ async fn interactive_install_asks_for_missing_name_and_version() {
     );
 
     // Invalid version re-prompts, then valid version installs cleanly.
+    let answers = [(VERSION, "../bad"), (VERSION, "1.2")];
     let installed = env
-        .answer(&["install", path.to_str().unwrap()], "../bad\n1.2\n")
+        .answer(&["install", path.to_str().unwrap()], &answers)
         .await;
     assert!(installed.ok, "{installed:#?}");
+    assert_eq!(installed.asked, [VERSION, VERSION]);
+    let warning = "`../bad` is not a valid version";
     assert!(
-        installed
-            .stderr
-            .contains("warning: `../bad` is not a valid version\nVersion: "),
+        installed.warnings().contains(&warning.to_owned()),
         "{installed:#?}"
     );
     assert!(
@@ -190,16 +200,14 @@ async fn interactive_install_asks_for_missing_name_and_version() {
     let generic = env.path("release.tar.gz");
     env.put(&generic, tar_gz(&[Item::Program("mycli", program("2.0"))]));
 
+    let answers = [(NAME, "mycli"), (VERSION, "2.0")];
     let both = env
-        .answer(&["install", generic.to_str().unwrap()], "mycli\n2.0\n")
+        .answer(&["install", generic.to_str().unwrap()], &answers)
         .await;
     assert!(both.ok, "{both:#?}");
-    assert!(
-        both.stderr.contains(
-            "warning: could not determine a package name for release.tar.gz\nPackage name: "
-        ),
-        "{both:#?}"
-    );
+    assert_eq!(both.asked, [NAME, VERSION]);
+    let warning = "could not determine a package name for release.tar.gz";
+    assert!(both.warnings().contains(&warning.to_owned()), "{both:#?}");
     assert!(both.told("Installed mycli 2.0 (mycli)\n"), "{both:#?}");
     assert_eq!(env.read(env.path("bin/mycli")), program("2.0"));
 }
@@ -211,14 +219,10 @@ async fn interactive_entry_add_picks_from_candidates() {
     env.ok(&["install", "owner/kit", "--stow"]).await;
 
     // Cancelling (blank line) reports cancellation cleanly.
-    let cancelled = env.answer(&["entry", "add", "kit"], "\n").await;
+    let cancelled = env.answer(&["entry", "add", "kit"], &[(WHICH, "")]).await;
     assert!(!cancelled.ok, "{cancelled:#?}");
-    assert!(
-        cancelled
-            .stderr
-            .contains("Select an entrypoint in kit 1.0:\n"),
-        "{cancelled:#?}"
-    );
+    assert_eq!(cancelled.asked, [WHICH]);
+    assert!(cancelled.told("Programs in kit 1.0:\n"), "{cancelled:#?}");
     assert!(
         cancelled.stderr.contains("entrypoint selection cancelled"),
         "{cancelled:#?}"
@@ -226,7 +230,10 @@ async fn interactive_entry_add_picks_from_candidates() {
 
     // Picking a numbered candidate adds it as an entrypoint.
     // Sorted candidates: 1) tools/go.sh, 2) tools/other, 3) tools/other.sh, 4) tools/run
-    let added = env.answer(&["entry", "add", "kit"], "4\n").await;
+    let added = env
+        .answer(&["entry", "add", "kit"], &[(WHICH, "9"), (WHICH, "4")])
+        .await;
+    assert_eq!(added.asked, [WHICH, WHICH]);
     assert!(added.ok, "{added:#?}");
     assert!(
         added.told("Added run to kit 1.0, which links to tools/run\n"),
@@ -281,14 +288,10 @@ async fn kinds_are_worked_out() {
 
     // Which is asked about the menu, like it is when it is installed.
     let args = ["entry", "add", "kit", "extra/app.exe"];
-    let output = env.answer(&args, "y\n").await;
+    let question = "add app to the menu of applications?";
+    let output = env.answer(&args, &[(question, "y")]).await;
     assert!(output.ok, "{output:#?}");
-    assert!(
-        output
-            .stderr
-            .contains("Add app to the menu of applications? [y/N]"),
-        "{output:#?}"
-    );
+    assert_eq!(output.asked, [question]);
     assert!(
         output
             .stderr
@@ -502,9 +505,9 @@ async fn menu_goes_by_the_name() {
     // the package.
     let path = "vodka-launcher.exe";
     let args = ["entry", "add", "vodka", path, "--as", "drink"];
-    let output = env.answer(&args, "").await;
+    let output = env.answer(&args, &[]).await;
     assert!(output.ok, "{output:#?}");
-    assert!(!output.stderr.contains("[y/N]"), "{output:#?}");
+    assert!(output.asked.is_empty(), "{output:#?}");
 
     let runs = |name: &str| {
         let text = env.text(&format!("share/applications/{name}.desktop"));
@@ -531,9 +534,9 @@ async fn menu_goes_by_the_name() {
     let path = env.path("other-1.0.zip");
     env.put(&path, vodka_zip(1));
     let args = ["install", path.to_str().unwrap(), "--stow"];
-    let output = env.answer(&args, "").await;
+    let output = env.answer(&args, &[]).await;
     assert!(output.ok, "{output:#?}");
-    assert!(!output.stderr.contains("[y/N]"), "{output:#?}");
+    assert!(output.asked.is_empty(), "{output:#?}");
     let output = env
         .ok(&["entry", "add", "other", "vodka-launcher.exe"])
         .await;

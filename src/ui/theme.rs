@@ -21,8 +21,6 @@ pub enum Role {
     Hint,
     /// What is interacted with, or is in progress.
     Accent,
-    /// Something to open.
-    Link,
     /// What matters the most, such as a question.
     Strong,
     /// What matters less than what is around it.
@@ -66,9 +64,6 @@ impl Theme {
             Role::Bad => Style::new().fg(Color::Red),
             Role::Warn => Style::new().fg(Color::Yellow),
             Role::Hint | Role::Accent => Style::new().fg(Color::Cyan),
-            Role::Link => Style::new()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::UNDERLINED),
             Role::Strong => Style::new().add_modifier(Modifier::BOLD),
             // Unlike gray, this can be read with any background.
             Role::Dim => Style::new().add_modifier(Modifier::DIM),
@@ -136,13 +131,12 @@ mod tests {
 
     use super::{Role, Theme, paint};
 
-    const ROLES: [Role; 9] = [
+    const ROLES: [Role; 8] = [
         Role::Good,
         Role::Bad,
         Role::Warn,
         Role::Hint,
         Role::Accent,
-        Role::Link,
         Role::Strong,
         Role::Dim,
         Role::Text,
@@ -153,7 +147,6 @@ mod tests {
         let theme = Theme::COLOR;
         assert_eq!(theme.paint(Role::Hint, "a"), "\x1b[38;5;6ma\x1b[0m");
         assert_eq!(theme.paint_mark(Role::Warn, "a"), "\x1b[1;38;5;3ma\x1b[0m");
-        assert_eq!(theme.paint(Role::Link, "a"), "\x1b[4;38;5;6ma\x1b[0m");
         assert_eq!(theme.paint(Role::Text, "a"), "a");
         assert_eq!(theme.paint(Role::Bad, ""), "");
     }

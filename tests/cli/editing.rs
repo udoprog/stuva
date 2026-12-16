@@ -463,7 +463,7 @@ async fn menu_goes_before_the_package() {
     let env = Env::new().await;
     release_vodka(&env, "0.6.1", 1);
     let install = ["install", "owner/vodka", "--platform", "windows"];
-    let output = env.answer(&install, "").await;
+    let output = env.answer(&install, &[]).await;
     assert!(output.ok, "{output:#?}");
     assert!(env.menu().is_empty());
 
@@ -496,9 +496,9 @@ async fn menu_goes_before_the_package() {
     env.ok(&install).await;
     edit(&env, name, &["--no-desktop"]).await;
     let args = [&install[..], &["--force"]].concat();
-    let output = env.answer(&args, "").await;
+    let output = env.answer(&args, &[]).await;
     assert!(output.ok, "{output:#?}");
-    assert!(!output.stderr.contains("[y/N]"), "{output:#?}");
+    assert!(output.asked.is_empty(), "{output:#?}");
     assert!(!output.stderr.contains("--desktop"), "{output:#?}");
 }
 

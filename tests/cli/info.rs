@@ -253,7 +253,7 @@ async fn what_is_hinted_at_works() {
             }
 
             // An editor needs someone to use it.
-            let output = env.answer(&args, "").await;
+            let output = env.answer(&args, &[]).await;
             assert!(output.ok, "{command}: {output:#?}");
 
             for already in ["already is like that", " is already installed"] {

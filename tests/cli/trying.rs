@@ -8,7 +8,7 @@ use terrarium::{Filesystem, Kind};
 
 use crate::editing::ENTRY;
 use crate::fixtures::{Item, program, tar_gz, tar_xz, tar_zst, zip};
-use crate::{Env, Output, icon, release_vodka, windows_program};
+use crate::{ASKS_DESKTOP, ASKS_WINDOWS, Env, Output, icon, release_vodka, windows_program};
 
 const NOTHING: &str = "nothing was changed, since this is a dry run";
 const ONLY_CACHED: &str = "nothing was changed apart from the cache, since this is a dry run";
@@ -106,7 +106,7 @@ impl Env {
     }
 
     /// Only try something, and make sure that nothing is different after.
-    async fn tries(&self, args: &[&str], answers: Option<&'static str>) -> Output {
+    async fn tries(&self, args: &[&str], answers: Option<&[(&str, &str)]>) -> Output {
         let is_cached = !matches!(args, ["install" | "add" | "update" | "upgrade", ..]);
         let before = self.everything(is_cached);
 
@@ -128,7 +128,7 @@ impl Env {
         self.does_with(args, None).await
     }
 
-    async fn does_with(&self, args: &[&str], answers: Option<&'static str>) -> Output {
+    async fn does_with(&self, args: &[&str], answers: Option<&[(&str, &str)]>) -> Output {
         let tried = self.tries(args, answers).await;
         let output = self.run_with(args, answers).await;
 
@@ -154,7 +154,13 @@ impl Env {
 
 /// What is told about something being done, which is the same whether it is
 /// only tried or not. What is downloaded is only told once.
-type Told = (String, Vec<String>, Vec<String>, Vec<String>, Vec<String>);
+type Told = (
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+);
 
 fn told(output: &Output) -> Told {
     let notes = output.notes().into_iter();
@@ -261,15 +267,12 @@ async fn answering() {
     let env = Env::new().await;
     release_vodka(&env, "1.0", 1);
     let args = ["install", "owner/vodka"];
-    // There are no lines between the questions.
-    let output = env.tries(&args, Some("y\ny\n")).await;
+    let answers = [(ASKS_WINDOWS, "y"), (ASKS_DESKTOP, "y")];
+    let output = env.tries(&args, Some(&answers)).await;
+    assert_eq!(output.asked, [ASKS_WINDOWS, ASKS_DESKTOP]);
     assert!(output.told("Dry run: Installed vodka 1.0"), "{output:#?}");
-    assert!(
-        env.does_with(&args, Some("n\n"))
-            .await
-            .stderr
-            .contains("[y/N]")
-    );
+    let output = env.does_with(&args, Some(&[(ASKS_WINDOWS, "n")])).await;
+    assert_eq!(output.asked, [ASKS_WINDOWS]);
 }
 
 #[tokio::test]

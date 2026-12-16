@@ -136,6 +136,7 @@ enum Source {
     Random(getrandom::Error),
     Format(fmt::Error),
     Update(reinstallme::reinstall::Error),
+    Fanfare(fanfare::Error),
 }
 
 /// Everything an [`Error`] can say.

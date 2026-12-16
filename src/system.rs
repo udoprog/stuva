@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
+use std::io::BufRead as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::sync::Arc;
@@ -30,6 +31,8 @@ pub struct System {
     pub runner: Arc<dyn Runner>,
     /// What the user changes text with.
     pub editor: Arc<dyn Editor>,
+    /// What is piped in.
+    pub stdin: Arc<dyn Stdin>,
 }
 
 /// Runs other programs, which have the terminal to themselves.
@@ -45,6 +48,24 @@ pub struct RealRunner;
 impl Runner for RealRunner {
     fn run(&self, program: &Path, args: &[OsString]) -> io::Result<bool> {
         Ok(Command::new(program).args(args).status()?.success())
+    }
+}
+
+/// Reads what is piped in.
+pub trait Stdin: Send + Sync + 'static {
+    /// Read a line, without what it ends with. `None` if there is nothing more.
+    fn read_line(&self) -> io::Result<Option<String>>;
+}
+
+/// Reads the standard input of the process.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RealStdin;
+
+impl Stdin for RealStdin {
+    fn read_line(&self) -> io::Result<Option<String>> {
+        let mut line = String::new();
+        let read = io::stdin().lock().read_line(&mut line)?;
+        Ok((read > 0).then(|| line.trim_end_matches(['\n', '\r']).to_owned()))
     }
 }
 
@@ -152,6 +173,7 @@ impl System {
             proxy: true,
             runner: Arc::new(RealRunner),
             editor: Arc::new(RealEditor),
+            stdin: Arc::new(RealStdin),
         }
     }
 }

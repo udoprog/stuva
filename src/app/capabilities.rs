@@ -344,21 +344,29 @@ impl App {
 
             let name = program.name.clone();
 
-            let answer = match recommend {
-                Recommend::Ask => {
-                    let (ui, name) = (self.ui.clone(), name.clone());
-
-                    run_blocking(move || {
-                        ui.confirm_capabilities(&name, &recommended.explain())
-                            .context(Message::Asking)
-                    })
-                    .await?
-                }
-                Recommend::Tell | Recommend::Ignore => None,
-            };
-
             let choose = |option: &str| choose(package, &name, option);
             let give = choose(&format!("--capabilities {}", recommended.argument()));
+
+            let answer = match recommend {
+                Recommend::Ask if scope.can_ask() => {
+                    let mut text = format!(
+                        "{name} might need capabilities to work, which let it do some of what only root can:"
+                    );
+
+                    for line in recommended.explain() {
+                        text.push_str(&format!("\n  {line}"));
+                    }
+
+                    text.push_str("\nAnything that you run can use it to do the same. This is done with sudo, for every version of it.");
+                    scope.note(text);
+
+                    let question = format!("give {name} these capabilities?");
+                    let confirm =
+                        scope.confirm(question, format_args!("use `{give}` to give them"));
+                    Some(confirm.ask_or_async(false).await.context(Message::Asking)?)
+                }
+                Recommend::Ask | Recommend::Tell | Recommend::Ignore => None,
+            };
 
             let chosen = match answer {
                 Some(true) => recommended,
@@ -497,14 +505,17 @@ impl App {
         };
 
         let agreed = match &sudo {
-            Some(..) if !self.ui.can_ask() => false,
+            Some(..) if !scope.can_ask() => false,
             Some(..) if !asks => true,
             None => false,
             Some(..) => {
-                let (ui, names, command) = (self.ui.clone(), names.clone(), command.clone());
-                run_blocking(move || ui.confirm_sudo(&names, &command).context(Message::Asking))
-                    .await?
-                    == Some(true)
+                scope.note(format_args!(
+                    "The capabilities of {names} are not as chosen, which this changes:\n  {command}"
+                ));
+
+                let confirm = scope.confirm("run it?", "run it yourself");
+                let confirm = confirm.default_yes().ask_or_async(false).await;
+                confirm.context(Message::Asking)?
             }
         };
 
@@ -520,10 +531,12 @@ impl App {
             self.done(scope, format!("Running {command}"));
         }
 
-        let (fs, ui, runner) = (self.fs.clone(), self.ui.clone(), self.runner.clone());
+        let (fs, scope_, runner) = (self.fs.clone(), scope.clone(), self.runner.clone());
 
         let (ran, given) = run_blocking(move || {
-            let ran = ui.suspend(|| runner.run(&sudo, &args));
+            let terminal = scope_.interactive();
+            let ran = runner.run(&sudo, &args);
+            drop(terminal);
 
             // What matters is what came out of it.
             let given = given

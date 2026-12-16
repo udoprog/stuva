@@ -56,7 +56,7 @@ impl App {
                 (text, None)
             }
             None => {
-                if !self.ui.can_ask() {
+                if !scope.can_ask() {
                     fail!(Message::NoOneToEditRecipe {
                         name: name.to_owned()
                     });
@@ -66,12 +66,10 @@ impl App {
                     scope.warning(format_args!("{name}: {reason}"));
                 }
 
-                // It gets the terminal to itself.
-                self.ui.close();
-
                 let (env, file, text) = (env.clone(), format!("{name}.toml"), text.to_owned());
-                let editor = self.editor.clone();
-                let (text, dir) = run_blocking(move || edit(&*editor, &env, &file, &text)).await?;
+                let (editor, scope) = (self.editor.clone(), scope.clone());
+                let (text, dir) =
+                    run_blocking(move || edit(&scope, &*editor, &env, &file, &text)).await?;
                 (text, Some(dir))
             }
         };

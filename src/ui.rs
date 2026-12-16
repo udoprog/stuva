@@ -1,9 +1,8 @@
 //! Feedback while work is in progress.
 //!
-//! Transitional: [`Ui`] is a bridge from what stuva reports onto the fanfare
-//! [`Scope`] that it is given, until commands are given a scope of their own.
-//! Questions and pickers are still asked here, while fanfare leaves the terminal
-//! to them.
+//! Transitional: [`Ui`] is a bridge from what stuva prints onto the fanfare
+//! [`Scope`] that it is given. Pickers are drawn here, while fanfare leaves the
+//! terminal to them.
 
 mod picker;
 mod render;
@@ -12,8 +11,7 @@ mod theme;
 pub use self::picker::{AssetItem, PickedAsset, PickedRelease, ReleaseItem};
 pub use self::theme::{Role, Theme};
 
-use std::io::{self, BufRead, BufReader, IsTerminal, Write};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::io::{self, IsTerminal};
 use std::time::Duration;
 
 use fanfare::{Data, Scope, Stream};
@@ -23,7 +21,6 @@ use crate::error::Error;
 /// What a line that is written tells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
-    Warn,
     /// What can be done next.
     Hint,
     /// Something that follows from the line before it, as do those below.
@@ -56,75 +53,63 @@ impl Line {
     }
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+/// Whether a picker can be drawn on the terminal, which it asks where the
+/// cursor is over standard output.
+pub(crate) fn can_pick(scope: &Scope) -> bool {
+    scope.can_ask() && scope.is_live() && io::stdout().is_terminal()
+}
+
+/// Show an inline picker to select a release asset and confirm an update
+/// pattern. Returns `Ok(None)` if it can't be shown or it was cancelled.
+pub(crate) fn pick_asset(
+    scope: &Scope,
+    title: &str,
+    tag: &str,
+    items: &[AssetItem],
+    initial_selected: Option<&str>,
+) -> io::Result<Option<PickedAsset>> {
+    if !can_pick(scope) {
+        return Ok(None);
+    }
+
+    let _terminal = scope.interactive().reads_input();
+    picker::run(title, tag, items, initial_selected, theme(scope))
+}
+
+/// Show an inline picker to select a release and confirm an update tag
+/// pattern. Returns `Ok(None)` if it can't be shown or it was cancelled.
+pub(crate) fn pick_release(
+    scope: &Scope,
+    title: &str,
+    items: &[ReleaseItem],
+    initial_selected: Option<&str>,
+) -> io::Result<Option<PickedRelease>> {
+    if !can_pick(scope) {
+        return Ok(None);
+    }
+
+    let _terminal = scope.interactive().reads_input();
+    picker::run_release(title, items, initial_selected, theme(scope))
+}
+
+/// The theme of what is drawn on standard error, as pickers are.
+fn theme(scope: &Scope) -> Theme {
+    Theme::new(scope.is_colored(Stream::Stderr))
 }
 
 /// A handle to what is shown to the user.
 #[derive(Clone)]
 pub struct Ui {
-    shared: Arc<Shared>,
-}
-
-/// Where answers to questions come from.
-type Input = Box<dyn BufRead + Send>;
-
-struct Shared {
     scope: Scope,
-    /// Where questions are written.
-    err: Mutex<Box<dyn Write + Send>>,
-    /// Set if there is someone to ask.
-    input: Option<Mutex<Input>>,
-    /// Whether pickers can be drawn on the terminal.
-    interactive: bool,
     out_theme: Theme,
-    err_theme: Theme,
 }
 
 impl Ui {
-    /// Report to `scope`, asking questions in the terminal if there is one.
+    /// Report to `scope`.
     pub fn new(scope: &Scope) -> Self {
-        // Questions are written to standard error.
-        let asks = io::stdin().is_terminal() && io::stderr().is_terminal();
-        let input = asks.then(|| Box::new(BufReader::new(io::stdin())) as Input);
-
-        // Pickers ask the terminal where the cursor is over standard output.
-        let interactive = scope.is_live() && io::stdout().is_terminal();
-
-        Self::start(scope, interactive, Box::new(io::stderr()), input)
-    }
-
-    /// Report to `scope`, with questions written to `err` and nobody to answer
-    /// them.
-    pub fn with_output(scope: &Scope, err: impl Write + Send + 'static) -> Self {
-        Self::start(scope, false, Box::new(err), None)
-    }
-
-    /// The same as [`Ui::with_output`], with the answers to anything that is
-    /// asked being read from `input`.
-    pub fn with_answers(
-        scope: &Scope,
-        err: impl Write + Send + 'static,
-        input: impl BufRead + Send + 'static,
-    ) -> Self {
-        Self::start(scope, false, Box::new(err), Some(Box::new(input)))
-    }
-
-    fn start(
-        scope: &Scope,
-        interactive: bool,
-        err: Box<dyn Write + Send>,
-        input: Option<Input>,
-    ) -> Self {
         Self {
-            shared: Arc::new(Shared {
-                out_theme: Theme::new(scope.is_colored(Stream::Stdout)),
-                err_theme: Theme::new(scope.is_colored(Stream::Stderr)),
-                scope: scope.clone(),
-                err: Mutex::new(err),
-                interactive: interactive && input.is_some(),
-                input: input.map(Mutex::new),
-            }),
+            scope: scope.clone(),
+            out_theme: Theme::new(scope.is_colored(Stream::Stdout)),
         }
     }
 
@@ -135,460 +120,19 @@ impl Ui {
 
     /// The same for what does not have to be text, such as paths.
     pub(crate) fn print_bytes(&self, data: &[u8]) {
-        self.shared.scope.print(Data::new(data));
-    }
-
-    /// Whether an interactive TUI prompt can be shown on the terminal.
-    pub(crate) fn is_interactive(&self) -> bool {
-        self.shared.interactive
-    }
-
-    /// Whether answers can be read from interactive input (a terminal or
-    /// scripted input stream).
-    pub(crate) fn can_ask(&self) -> bool {
-        self.shared.input.is_some()
-    }
-
-    /// Show an inline TUI picker to select a release asset and confirm an
-    /// update pattern. Returns `Ok(None)` if not interactive or cancelled.
-    pub(crate) fn pick_asset(
-        &self,
-        title: &str,
-        tag: &str,
-        items: &[AssetItem],
-        initial_selected: Option<&str>,
-    ) -> io::Result<Option<PickedAsset>> {
-        if !self.shared.interactive {
-            return Ok(None);
-        }
-
-        let Some(input) = &self.shared.input else {
-            return Ok(None);
-        };
-
-        let _guard = lock(input);
-        let _terminal = self.shared.scope.interactive().reads_input();
-        picker::run(title, tag, items, initial_selected, self.theme())
-    }
-
-    /// Show an inline TUI picker to select a release and confirm an update
-    /// tag pattern. Returns `Ok(None)` if not interactive or cancelled.
-    pub(crate) fn pick_release(
-        &self,
-        title: &str,
-        items: &[ReleaseItem],
-        initial_selected: Option<&str>,
-    ) -> io::Result<Option<PickedRelease>> {
-        if !self.shared.interactive {
-            return Ok(None);
-        }
-
-        let Some(input) = &self.shared.input else {
-            return Ok(None);
-        };
-
-        let _guard = lock(input);
-        let _terminal = self.shared.scope.interactive().reads_input();
-        picker::run_release(title, items, initial_selected, self.theme())
-    }
-
-    /// Write plain text to standard error, while nothing else is drawn.
-    pub(crate) fn write_err(&self, text: &str) {
-        let _terminal = self.shared.scope.interactive();
-        let mut err = lock(&self.shared.err);
-        _ = err.write_all(text.as_bytes()).and_then(|()| err.flush());
-    }
-
-    /// Write the guided GitHub token setup instructions to standard error.
-    pub(crate) fn write_login_guide(&self, url: &str) {
-        let guide = format_login_guide(url, self.theme());
-        self.write_err(&guide);
-    }
-
-    /// Prompt for a secret value (such as an API token) without echoing it to
-    /// the terminal. In non-interactive test harnesses with scripted input,
-    /// reads a line from the configured input stream.
-    pub(crate) fn prompt_secret(&self, prompt: &str) -> io::Result<Option<String>> {
-        if self.shared.interactive {
-            let Some(input) = &self.shared.input else {
-                return Ok(None);
-            };
-
-            let styled = self.theme().paint(Role::Strong, &sanitize(prompt));
-
-            let _guard = lock(input);
-            let _terminal = self.shared.scope.interactive().reads_input();
-            return read_secret_tty(&styled, &self.shared.err);
-        }
-
-        match self.prompt(|ask| ask(prompt))? {
-            Some(answer) => Ok(answer),
-            None => Ok(None),
-        }
-    }
-
-    /// Read a token from standard input (used by `--with-token`).
-    pub(crate) fn read_token_stdin(&self) -> io::Result<Option<String>> {
-        if let Some(input) = &self.shared.input {
-            let mut input = lock(input);
-            let mut line = String::new();
-            let read = input.read_line(&mut line)?;
-            return Ok((read > 0).then(|| line.trim().to_owned()));
-        }
-
-        let mut line = String::new();
-        let read = io::stdin().lock().read_line(&mut line)?;
-        Ok((read > 0).then(|| line.trim().to_owned()))
-    }
-
-    /// Ask a question, one at a time. `None` if there is no one to ask, and
-    /// anything other than a yes is a no. This blocks.
-    pub(crate) fn confirm(&self, question: &str) -> io::Result<Option<bool>> {
-        let text = format_confirm(question, self.theme());
-        self.prompt(|ask| {
-            let answer = ask(&text)?.unwrap_or_default();
-            let answer = answer.to_ascii_lowercase();
-            Ok(matches!(answer.as_str(), "y" | "yes"))
-        })
-    }
-
-    /// Ask whether to install a Windows-only archive/release to run through
-    /// Wine, one at a time. `None` if there is no one to ask. This blocks.
-    pub(crate) fn confirm_windows(&self, what: &str, host: &str) -> io::Result<Option<bool>> {
-        let text = format_windows_prompt(what, host, self.theme());
-        self.prompt(|ask| {
-            let answer = ask(&text)?.unwrap_or_default();
-            let answer = answer.to_ascii_lowercase();
-            Ok(matches!(answer.as_str(), "y" | "yes"))
-        })
-    }
-
-    /// Ask whether to give a program the capabilities that are explained by
-    /// `lines`. `None` if there is no one to ask, or no answer. This blocks.
-    pub(crate) fn confirm_capabilities(
-        &self,
-        name: &str,
-        lines: &[String],
-    ) -> io::Result<Option<bool>> {
-        let mut text = format!(
-            "{} might need capabilities to work, which let it do some of what only root can:\n",
-            sanitize(name)
-        );
-
-        for line in lines {
-            text.push_str(&format!("  {}\n", sanitize(line)));
-        }
-
-        text.push_str(
-            "Anything that you run can use it to do the same. This is done with sudo, for every version of it.\n",
-        );
-
-        let question = format!("Give {name} these capabilities?");
-        text.push_str(&format_confirm(&question, self.theme()));
-
-        let answer = self.prompt(|ask| ask(&text))?.flatten();
-
-        Ok(answer.map(|answer| {
-            let answer = answer.to_ascii_lowercase();
-            matches!(answer.as_str(), "y" | "yes")
-        }))
-    }
-
-    /// Ask whether to run a command as root, for the capabilities of programs
-    /// that the user has chosen before. `None` if there is no one to ask.
-    /// Pressing Enter is a yes. This blocks.
-    pub(crate) fn confirm_sudo(&self, names: &str, command: &str) -> io::Result<Option<bool>> {
-        let text = format_sudo_prompt(names, command, self.theme());
-
-        self.prompt(|ask| {
-            let Some(answer) = ask(&text)? else {
-                return Ok(false);
-            };
-
-            let answer = answer.to_ascii_lowercase();
-            Ok(matches!(answer.as_str(), "" | "y" | "yes"))
-        })
-    }
-
-    /// Leave the terminal to something else for as long as `f` runs.
-    pub(crate) fn suspend<T>(&self, f: impl FnOnce() -> T) -> T {
-        let _guard = self.shared.input.as_ref().map(lock);
-        let _terminal = self.shared.scope.interactive();
-        f()
-    }
-
-    /// The theme of what is written to standard error, as questions are.
-    pub(crate) fn theme(&self) -> Theme {
-        self.shared.err_theme
+        self.scope.print(Data::new(data));
     }
 
     /// The theme of what is written to standard output, for [`Ui::print`].
     pub(crate) fn out_theme(&self) -> Theme {
-        self.shared.out_theme
-    }
-
-    /// Ask whether to stow an archive that has no automatically discovered
-    /// entrypoints, one at a time. `None` if there is no one to ask. Pressing
-    /// Enter or answering `y`/`yes` is a yes; anything else (or EOF) is a no.
-    /// This blocks.
-    pub(crate) fn confirm_stow(&self, file: &str, package: &str) -> io::Result<Option<bool>> {
-        let text = format_stow_prompt(file, package, self.theme());
-        self.prompt(|ask| {
-            let Some(answer) = ask(&text)? else {
-                return Ok(false);
-            };
-            let answer = answer.to_ascii_lowercase();
-            Ok(matches!(answer.as_str(), "" | "y" | "yes"))
-        })
-    }
-
-    /// Ask for a free-form line of input with an optional warning line above
-    /// it. Returns `Ok(None)` if there is no one to ask, or `Ok(Some(text))`
-    /// (empty string on blank line or EOF). This blocks.
-    pub(crate) fn prompt_line(
-        &self,
-        warning: Option<&str>,
-        prompt: &str,
-    ) -> io::Result<Option<String>> {
-        let text = format_line_prompt(warning, prompt, self.theme());
-        self.prompt(|ask| Ok(ask(&text)?.unwrap_or_default()))
-    }
-
-    /// Ask which one out of several it is, which is asked again until it is
-    /// answered with one of them. `None` if there is no one to ask, or no
-    /// answer. This blocks.
-    pub(crate) fn choose(&self, question: &str, items: &[String]) -> io::Result<Option<usize>> {
-        let theme = self.theme();
-        let mut text = format_choose(question, items, theme);
-        let retry = format_choose_prompt(items.len(), theme);
-
-        let answer = self.prompt(|ask| {
-            while let Some(answer) = ask(&text)? {
-                if answer.is_empty() {
-                    break;
-                }
-
-                let n = answer.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
-
-                if let Some(n) = n.filter(|n| *n < items.len()) {
-                    return Ok(Some(n));
-                }
-
-                text.clone_from(&retry);
-            }
-
-            Ok(None)
-        })?;
-
-        Ok(answer.flatten())
-    }
-
-    /// Leave the terminal to `f`, which is given what writes something to it
-    /// and reads a line. That is `None` once there is nothing more to read.
-    pub(crate) fn prompt<T>(
-        &self,
-        f: impl FnOnce(&mut dyn FnMut(&str) -> io::Result<Option<String>>) -> io::Result<T>,
-    ) -> io::Result<Option<T>> {
-        let Some(input) = &self.shared.input else {
-            return Ok(None);
-        };
-
-        let mut input = lock(input);
-        let _terminal = self.shared.scope.interactive().reads_input();
-
-        let result = f(&mut |text| {
-            {
-                let mut err = lock(&self.shared.err);
-                write!(err, "{text}").and_then(|()| err.flush())?;
-            }
-
-            let mut answer = String::new();
-            let read = input.read_line(&mut answer)?;
-            Ok((read > 0).then(|| answer.trim().to_owned()))
-        });
-
-        result.map(Some)
+        self.out_theme
     }
 
     /// Show an error without ending the run, along with what caused it and what
     /// can be done about it.
     pub fn error(&self, error: &Error) {
-        crate::tell::error(&self.shared.scope, error);
+        crate::tell::error(&self.scope, error);
     }
-
-    /// Nothing is left to do here, since fanfare leaves the terminal as it was
-    /// found once the run is over.
-    pub fn close(&self) {}
-}
-
-fn read_secret_tty(prompt: &str, err: &Mutex<Box<dyn Write + Send>>) -> io::Result<Option<String>> {
-    use ratatui::crossterm::event::{self, Event as KeyEvt, KeyCode, KeyEventKind, KeyModifiers};
-    use ratatui::crossterm::terminal::{disable_raw_mode, enable_raw_mode};
-
-    struct Guard;
-    impl Drop for Guard {
-        fn drop(&mut self) {
-            _ = disable_raw_mode();
-        }
-    }
-
-    {
-        let mut err = lock(err);
-        write!(err, "{prompt}")?;
-        err.flush()?;
-    }
-
-    enable_raw_mode()?;
-    let _guard = Guard;
-
-    let mut value = String::new();
-    let result = loop {
-        if let KeyEvt::Key(key) = event::read()? {
-            if key.kind == KeyEventKind::Release {
-                continue;
-            }
-
-            let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
-
-            match key.code {
-                KeyCode::Enter => break Some(value.trim().to_owned()),
-                KeyCode::Esc => break None,
-                KeyCode::Char('c') if ctrl => break None,
-                KeyCode::Char('u') if ctrl => value.clear(),
-                KeyCode::Backspace => {
-                    value.pop();
-                }
-                KeyCode::Char(c) if !ctrl && !key.modifiers.contains(KeyModifiers::ALT) => {
-                    value.push(c);
-                }
-                _ => {}
-            }
-        }
-    };
-
-    drop(_guard);
-
-    {
-        let mut err = lock(err);
-        writeln!(err)?;
-        err.flush()?;
-    }
-
-    Ok(result)
-}
-
-/// Format a question, and what it can be answered with.
-pub fn format_question(question: &str, answers: &str, theme: Theme) -> String {
-    format!(
-        "{} {} ",
-        theme.paint(Role::Strong, &sanitize(question)),
-        theme.paint(Role::Dim, &format!("[{answers}]"))
-    )
-}
-
-/// Format a line which goes before a question.
-fn format_line(tone: Tone, text: String, theme: Theme) -> String {
-    let line = Line {
-        tone,
-        origin: None,
-        text,
-    };
-
-    format!("{}\n", render::painted(&line, theme))
-}
-
-fn format_confirm(question: &str, theme: Theme) -> String {
-    format_question(question, "y/N", theme)
-}
-
-fn format_sudo_prompt(names: &str, command: &str, theme: Theme) -> String {
-    format!(
-        "The capabilities of {} are not as chosen, which this changes:\n  {}\n{}",
-        sanitize(names),
-        sanitize(command),
-        format_question("Run it?", "Y/n", theme)
-    )
-}
-
-fn format_windows_prompt(what: &str, host: &str, theme: Theme) -> String {
-    let warning = format!("{what} is for Windows, not {host}");
-
-    format!(
-        "{}{}",
-        format_line(Tone::Warn, warning, theme),
-        format_question("Install it to be run through Wine?", "y/N", theme)
-    )
-}
-
-fn format_line_prompt(warning: Option<&str>, prompt: &str, theme: Theme) -> String {
-    let warning = warning.map(|text| format_line(Tone::Warn, text.to_owned(), theme));
-    let prompt = format!("{}:", sanitize(prompt));
-
-    format!(
-        "{}{} ",
-        warning.unwrap_or_default(),
-        theme.paint(Role::Strong, &prompt)
-    )
-}
-
-fn format_choose_prompt(count: usize, theme: Theme) -> String {
-    format_question("Which one is it?", &format!("1-{count}"), theme)
-}
-
-fn format_choose(question: &str, items: &[String], theme: Theme) -> String {
-    let mut out = format!("{}\n", theme.paint(Role::Strong, &sanitize(question)));
-
-    for (n, item) in (1..).zip(items) {
-        let n = theme.paint_mark(Role::Accent, &format!("{n})"));
-        out.push_str(&format!("  {n} {}\n", sanitize(item)));
-    }
-
-    out.push_str(&format_choose_prompt(items.len(), theme));
-    out
-}
-
-fn format_login_guide(url: &str, theme: Theme) -> String {
-    let strong = |text| theme.paint(Role::Strong, text);
-    let dim = |text| theme.paint(Role::Dim, text);
-    let step = |text| theme.paint_mark(Role::Accent, text);
-
-    format!(
-        "{title} {why}\n\n\
-         \x20\x20{one} Open:\n\
-         \x20\x20\x20\x20\x20{url}\n\
-         \x20\x20{two} Keep {public} selected — no extra\n\
-         \x20\x20\x20\x20\x20permissions are needed to list and download public releases.\n\
-         \x20\x20\x20\x20\x20{private}\n\
-         \x20\x20\x20\x20\x20{contents}\n\
-         \x20\x20{three} Set an expiration and click {generate}.\n\
-         \x20\x20{four} Paste the token below {hidden}:\n\n",
-        title = strong("Create a read-only GitHub token"),
-        why = dim("(raises rate limit from 60 to 5,000 req/hr):"),
-        one = step("1."),
-        url = theme.paint(Role::Link, &sanitize(url)),
-        two = step("2."),
-        public = strong("\"Public Repositories (read-only)\""),
-        private = dim("(For private repos, choose \"Only select repositories\" with"),
-        contents = dim("Contents: Read-only.)"),
-        three = step("3."),
-        generate = strong("\"Generate token\""),
-        four = step("4."),
-        hidden = dim("(input is hidden)"),
-    )
-}
-
-/// Format the multi-line stow confirmation prompt for an archive without
-/// discovered entrypoints.
-fn format_stow_prompt(file: &str, package: &str, theme: Theme) -> String {
-    let warning = format!("no entrypoints found in {file}");
-    let hint = format!("add them later with `stuva entry add {package} <path>`");
-
-    format!(
-        "{}{}{}",
-        format_line(Tone::Warn, warning, theme),
-        format_line(Tone::Hint, hint, theme),
-        format_question("Stow it anyway?", "Y/n", theme)
-    )
 }
 
 /// Make text from elsewhere safe to write to a terminal.
@@ -641,10 +185,7 @@ pub fn duration(d: Duration) -> String {
 mod tests {
     use std::time::Duration;
 
-    use super::{
-        Theme, bytes, duration, format_choose, format_confirm, format_line_prompt,
-        format_login_guide, format_stow_prompt, format_windows_prompt, sanitize,
-    };
+    use super::{bytes, duration, sanitize};
 
     #[test]
     fn formats() {
@@ -658,67 +199,5 @@ mod tests {
         assert_eq!(duration(Duration::from_millis(1340)), "1.3s");
         assert_eq!(duration(Duration::from_secs(61)), "1m01s");
         assert_eq!(sanitize("a\x1b[31mb"), "a\u{fffd}[31mb");
-    }
-
-    #[test]
-    fn stow_prompt_layout() {
-        let plain = format_stow_prompt("app-1.0.tar.gz", "app", Theme::PLAIN);
-        assert_eq!(
-            plain,
-            "warning: no entrypoints found in app-1.0.tar.gz\nHint: add them later with `stuva entry add app <path>`\nStow it anyway? [Y/n] "
-        );
-
-        let colored = format_stow_prompt("app\x1b[31m.tar", "app\nname", Theme::COLOR);
-        assert!(colored.contains("\x1b[1;38;5;3mwarning: \x1b[0m"));
-        assert!(
-            colored.contains(
-                "\x1b[38;5;6madd them later with `stuva entry add app name <path>`\x1b[0m"
-            )
-        );
-        assert!(colored.contains("app\u{fffd}[31m.tar"));
-        assert_eq!(colored.lines().count(), 3);
-    }
-
-    #[test]
-    fn prompt_styles() {
-        assert_eq!(
-            format_confirm("Continue?", Theme::PLAIN),
-            "Continue? [y/N] "
-        );
-        assert_eq!(
-            format_confirm("Continue?", Theme::COLOR),
-            "\x1b[1mContinue?\x1b[0m \x1b[2m[y/N]\x1b[0m "
-        );
-
-        let win_plain = format_windows_prompt("app.zip", "x86_64-linux", Theme::PLAIN);
-        assert_eq!(
-            win_plain,
-            "warning: app.zip is for Windows, not x86_64-linux\nInstall it to be run through Wine? [y/N] "
-        );
-        let win_color = format_windows_prompt("app.zip", "x86_64-linux", Theme::COLOR);
-        assert!(win_color.contains("\x1b[1;38;5;3mwarning: \x1b[0m"));
-        assert_eq!(win_color.lines().count(), 2);
-
-        let items = vec![String::from("one"), String::from("two")];
-        assert_eq!(
-            format_choose("Pick:", &items, Theme::PLAIN),
-            "Pick:\n  1) one\n  2) two\nWhich one is it? [1-2] "
-        );
-        assert!(
-            format_choose("Pick:", &items, Theme::COLOR).contains("\x1b[1;38;5;6m1)\x1b[0m one")
-        );
-
-        assert_eq!(
-            format_line_prompt(Some("missing version"), "Version", Theme::PLAIN),
-            "warning: missing version\nVersion: "
-        );
-        assert!(
-            format_line_prompt(Some("missing version"), "Version", Theme::COLOR)
-                .contains("\x1b[1;38;5;3mwarning: \x1b[0m")
-        );
-
-        let guide = format_login_guide("https://example.test/token", Theme::COLOR);
-        assert!(guide.contains("\x1b[4;38;5;6mhttps://example.test/token\x1b[0m"));
-        assert!(guide.contains("Public Repositories (read-only)"));
     }
 }

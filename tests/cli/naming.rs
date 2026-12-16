@@ -18,6 +18,9 @@ async fn nothing_is_left(env: &Env) {
     assert!(env.fs.list(env.package(".staging")).is_empty());
 }
 
+/// What is asked about the program for Windows in the kit.
+const MENU: &str = "add app to the menu of applications?";
+
 #[tokio::test]
 async fn stows_and_names() {
     let env = Env::new().await;
@@ -115,12 +118,12 @@ async fn nothing_is_installed_if_one_does_not_work() {
             "--entry",
             entry,
         ];
-        let output = env.answer(&args, "y\n").await;
+        let output = env.answer(&args, &[(MENU, "y")]).await;
         assert!(!output.ok, "{output:#?}");
         let errors = output.errors();
         let has = |text: &str| errors.iter().any(|e| e.contains(text));
         assert!(has(expected), "{entry}: {output:#?}");
-        assert!(!output.stderr.contains("[y/N]"), "{entry}: {output:#?}");
+        assert!(output.asked.is_empty(), "{entry}: {output:#?}");
         assert_eq!(has(programs), listed, "{output:#?}");
         nothing_is_left(&env).await;
     }
@@ -149,20 +152,15 @@ async fn asks_about_the_menu() {
     assert!(env.exists(&desktop));
 
     env.ok(&["remove", "kit"]).await;
-    let output = env.answer(&args, "y\n").await;
+    let output = env.answer(&args, &[(MENU, "y")]).await;
     assert!(output.ok, "{output:#?}");
-    assert!(
-        output
-            .stderr
-            .contains("Add app to the menu of applications? [y/N]"),
-        "{output:#?}"
-    );
+    assert_eq!(output.asked, [MENU]);
     assert!(env.exists(&desktop));
 
     // It has been decided by then.
-    let output = env.answer(&args, "").await;
+    let output = env.answer(&args, &[]).await;
     assert!(output.ok, "{output:#?}");
-    assert!(!output.stderr.contains("[y/N]"), "{output:#?}");
+    assert!(output.asked.is_empty(), "{output:#?}");
 }
 
 #[tokio::test]

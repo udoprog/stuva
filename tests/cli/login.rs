@@ -15,7 +15,11 @@ async fn guided_login_verifies_saves_and_authenticates() {
     assert!(status.contains("60/60"), "{status}");
 
     // Guided login shows token creation instructions for read-only public repos.
-    let out = env.answer(&["login"], "github_pat_valid123\n").await;
+    let token = "GitHub token?";
+    let out = env
+        .answer(&["login"], &[(token, "github_pat_valid123")])
+        .await;
+    assert_eq!(out.asked, [token]);
     assert!(out.ok, "{out:?}");
     assert!(
         out.stderr
@@ -64,9 +68,8 @@ async fn login_rejects_invalid_token_and_respects_env_precedence() {
     env.server.accept_token("github_pat_env");
 
     // Invalid token via `--with-token` is rejected and not saved.
-    let out = env
-        .answer(&["login", "--with-token"], "github_pat_bad\n")
-        .await;
+    env.pipe("github_pat_bad");
+    let out = env.run(&["login", "--with-token"]).await;
     assert!(!out.ok, "{out:?}");
     assert!(out.stderr.contains("401 Unauthorized"), "{}", out.stderr);
     assert!(
@@ -76,9 +79,8 @@ async fn login_rejects_invalid_token_and_respects_env_precedence() {
     );
 
     // Valid token via `--with-token` succeeds without printing the interactive guide.
-    let out = env
-        .answer(&["login", "--with-token"], "github_pat_good\n")
-        .await;
+    env.pipe("github_pat_good");
+    let out = env.run(&["login", "--with-token"]).await;
     assert!(out.ok, "{out:?}");
     assert!(
         !out.stderr.contains("Public Repositories"),

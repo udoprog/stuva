@@ -8,7 +8,7 @@ use terrarium::Filesystem;
 use crate::fixtures::{Item, bundle, program, tar, tar_gz, target, xz_with_window, zip};
 use crate::server::Asset;
 use crate::windows::windows_program;
-use crate::{Env, Output, pairs};
+use crate::{ASKS_WINDOWS, Env, Output, pairs};
 
 type Pack = fn(&str) -> Vec<u8>;
 
@@ -438,11 +438,11 @@ async fn windows_is_asked_about() {
         env.fails_hinting(&args, "", &["use --platform windows"])
             .await;
 
-        let output = env.answer(&args, "n\n").await;
+        let output = env.answer(&args, &[(ASKS_WINDOWS, "n")]).await;
         assert!(!output.ok, "{output:#?}");
         assert!(output.stderr.contains("declined"), "{output:#?}");
 
-        let output = env.answer(&args, "y\n").await;
+        let output = env.answer(&args, &[(ASKS_WINDOWS, "y")]).await;
         assert!(output.ok, "{output:#?}");
         assert!(env.exists(env.path("bin/tool")));
     }
@@ -805,7 +805,7 @@ async fn bundles_from_releases() {
     let args = ["install", "owner/tool"];
     env.fails_hinting(&args, "", &["use --platform windows"])
         .await;
-    let output = env.answer(&args, "y\n").await;
+    let output = env.answer(&args, &[(ASKS_WINDOWS, "y")]).await;
     assert!(output.ok, "{output:#?}");
     env.ok(&["remove", "tool"]).await;
 
@@ -1045,12 +1045,12 @@ async fn windows_packages_in_a_release_are_asked_about() {
     env.fails_hinting(&args, "", &["use --platform windows"])
         .await;
 
-    let output = env.answer(&args, "n\n").await;
+    let output = env.answer(&args, &[(ASKS_WINDOWS, "n")]).await;
     assert!(!output.ok, "{output:#?}");
     assert!(output.stderr.contains("declined"), "{output:#?}");
     assert_eq!(env.server.downloads(), 0);
 
-    let output = env.answer(&args, "y\n").await;
+    let output = env.answer(&args, &[(ASKS_WINDOWS, "y")]).await;
     assert!(output.ok, "{output:#?}");
     assert!(env.text("bin/tool").contains("tool/1.0.0/bin/tool.exe"));
 

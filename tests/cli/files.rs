@@ -968,6 +968,9 @@ fn change_line(text: &str, line: &str, with: &str) -> String {
     lines.map(|line| format!("{line}\n")).collect()
 }
 
+/// What is asked when what was written in the editor can't be read.
+const GO_BACK: &str = "go back to editing it?";
+
 #[tokio::test]
 async fn decides_in_an_editor() {
     let env = Env::new().await;
@@ -996,7 +999,9 @@ async fn decides_in_an_editor() {
     });
 
     // Nothing is decided on if it is only tried out.
-    let output = env.answer(&["files", "edit", "app", "--dry-run"], "").await;
+    let output = env
+        .answer(&["files", "edit", "app", "--dry-run"], &[])
+        .await;
     assert!(output.ok, "{output:#?}");
     let [text] = &env.editor.given()[..] else {
         panic!("{output:#?}");
@@ -1019,7 +1024,7 @@ async fn decides_in_an_editor() {
         "{text}"
     );
 
-    let output = env.answer(edit, "").await;
+    let output = env.answer(edit, &[]).await;
     let expected = "Keeping data/save #1; ignoring cache/*.tmp, logs; forgot about *.cfg in app\n  *.cfg: kept -> undecided\n  cache/*.tmp: undecided -> ignored\n  data/save #1: undecided -> kept\n  logs: undecided -> ignored\n";
     assert!(output.told(expected), "{output:#?}");
 
@@ -1035,7 +1040,7 @@ async fn decides_in_an_editor() {
             })
         });
         env.editor.given();
-        let output = env.answer(edit, "").await;
+        let output = env.answer(edit, &[]).await;
         assert!(output.ok, "{output:#?}");
         let same = "Nothing was changed in app";
         assert!(output.stderr.contains(same), "{output:#?}");
@@ -1051,7 +1056,7 @@ async fn decides_in_an_editor() {
         let text = change_line(text, "mods/ u", "mods/ i");
         Some(change_line(&text, "mods/b.dll u", "mods/b.dll k"))
     });
-    let output = env.answer(edit, "").await;
+    let output = env.answer(edit, &[]).await;
     assert!(output.ok, "{output:#?}");
     let listed = env.ok(&["files", "ls"]).await.stdout;
     assert!(
@@ -1064,7 +1069,7 @@ async fn decides_in_an_editor() {
     );
 
     env.editing(|_| None);
-    let output = env.answer(edit, "").await;
+    let output = env.answer(edit, &[]).await;
     assert!(!output.ok && output.stderr.contains("did not succeed"));
     assert_eq!(env.editor.left(), Default::default());
 }
@@ -1084,8 +1089,9 @@ async fn mistakes_in_an_editor_can_be_corrected() {
             false => change_line(&change_line(text, "a u", "a keep"), "b u", "b ignroe"),
         })
     });
-    let output = env.answer(edit, "y\n").await;
+    let output = env.answer(edit, &[(GO_BACK, "y")]).await;
     assert!(output.ok, "{output:#?}");
+    assert_eq!(output.asked, [GO_BACK]);
     let expected = "expected keep, ignore or undecided, but got ignroe";
     assert!(output.stderr.contains(expected), "{output:#?}");
     let expected = "Keeping a; ignoring b in app\n";
@@ -1098,7 +1104,7 @@ async fn mistakes_in_an_editor_can_be_corrected() {
     assert_eq!(env.editor.left(), Default::default());
 
     env.editing(|text| Some(format!("{text}nope\n")));
-    let output = env.answer(edit, "n\n").await;
+    let output = env.answer(edit, &[(GO_BACK, "n")]).await;
     assert!(!output.ok, "{output:#?}");
     let (_, dir) = output.stderr.split_once("is still in ").unwrap();
     let path = Path::new(dir.trim()).join("app.conf");
@@ -1212,7 +1218,7 @@ async fn edits_only_what_is_extra() {
         Some(text.lines().map(ignored).collect())
     });
     let edit = &["files", "edit", "app", "--extra"];
-    let output = env.answer(edit, "").await;
+    let output = env.answer(edit, &[]).await;
     assert!(output.ok, "{output:#?}");
     let [text] = &env.editor.given()[..] else {
         panic!("{output:#?}");
@@ -1257,22 +1263,36 @@ async fn asks_about_what_is_undecided() {
         .await;
 
     // It neither asks about what is decided nor what is not extra.
-    let output = env.answer(extra, "\ns\n").await;
+    let logs = "keep or ignore logs/? (k/i/e/s/q/?)";
+    let notes = "keep or ignore notes? (k/i/s/q/?)";
+    let ini = "keep or ignore app.ini? (k/i/s/q/?)";
+    let file = |name| format!("keep or ignore logs/{name}? (k/i/s/q/?)");
+    let (a, b) = (file("a"), file("b"));
+
+    let output = env.answer(extra, &[(logs, ""), (notes, "s")]).await;
     assert!(output.ok, "{output:#?}");
-    let expected = "(1/2) logs/: 2 extra\n  logs/a\n  logs/b\nKeep or ignore logs/? [k/i/e/s/q/?] (2/2) notes: extra\nKeep or ignore notes? [k/i/s/q/?] ";
-    assert_eq!(output.asked, expected);
-    assert_eq!(output.notes(), ["Nothing was changed in app"]);
+    assert_eq!(output.asked, [logs, notes]);
+    let told = [
+        "(1/2) logs/: 2 extra\n  logs/a\n  logs/b",
+        "(2/2) notes: extra",
+        "Nothing was changed in app",
+    ];
+    assert_eq!(output.notes(), told);
 
     let dry = &["files", "edit", "-i", "app", "--dry-run"];
-    let output = env.answer(dry, "i\ni\ni\n").await;
+    let output = env
+        .answer(dry, &[(logs, "i"), (notes, "i"), (ini, "i")])
+        .await;
     let expected = "Dry run: Ignoring logs, notes, app.ini in app";
     assert!(output.told(expected), "{output:#?}");
 
-    let output = env.answer(extra, "e\nk\ni\nq\n").await;
+    let answers = [(logs, "e"), (&a, "k"), (&b, "i"), (notes, "q")];
+    let output = env.answer(extra, &answers).await;
+    assert_eq!(output.asked, [logs, &a, &b, notes]);
     let expected = "Keeping logs/a; ignoring logs/b in app\n";
     assert!(output.told(expected), "{output:#?}");
 
-    let output = env.answer(all, "i\nk\n").await;
+    let output = env.answer(all, &[(notes, "i"), (ini, "k")]).await;
     let expected = "Keeping app.ini; ignoring notes in app\n";
     assert!(output.told(expected), "{output:#?}");
 

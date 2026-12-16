@@ -8,7 +8,6 @@ use super::{Line, Tone};
 impl Tone {
     fn symbol(self) -> &'static str {
         match self {
-            Self::Warn => "warning:",
             Self::Hint => "Hint:",
             Self::Detail => " ",
             Self::Created => "  created",
@@ -25,7 +24,7 @@ impl Tone {
         match self {
             Self::Created | Self::Insert => Role::Good,
             Self::Removed | Self::Delete => Role::Bad,
-            Self::Warn | Self::Changed => Role::Warn,
+            Self::Changed => Role::Warn,
             Self::Hint => Role::Hint,
             Self::Hunk => Role::Accent,
             Self::Detail | Self::Context => Role::Text,
@@ -93,14 +92,14 @@ mod tests {
     #[test]
     fn lines() {
         let line = Line {
-            tone: Tone::Warn,
+            tone: Tone::Removed,
             origin: Some(String::from("hyper")),
             text: String::from("something\x1b[2J happened"),
         };
 
         assert_eq!(
             plain(&line),
-            "warning: hyper: something\u{fffd}[2J happened"
+            "  removed hyper: something\u{fffd}[2J happened"
         );
     }
 
@@ -134,12 +133,12 @@ mod tests {
             "\x1b[1;38;5;6mHint: \x1b[0m\x1b[38;5;6muse `a\u{fffd}[31m`\x1b[0m"
         );
 
-        let mut warning = line(Tone::Warn, "careful");
-        warning.origin = Some(String::from("hyper"));
+        let mut changed = line(Tone::Changed, "careful");
+        changed.origin = Some(String::from("hyper"));
 
         assert_eq!(
-            painted(&warning, Theme::COLOR),
-            "\x1b[1;38;5;3mwarning: \x1b[0m\x1b[2mhyper: \x1b[0mcareful"
+            painted(&changed, Theme::COLOR),
+            "\x1b[1;38;5;3m  changed \x1b[0m\x1b[2mhyper: \x1b[0mcareful"
         );
     }
 }
