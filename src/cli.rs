@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use clap::builder::{NonEmptyStringValueParser, TypedValueParser};
 use clap::{ArgAction, Args, Parser, Subcommand};
-use fanfare::Scope;
+use fanfare::{Cell, Scope, Table};
 use terrarium::Capabilities;
 
 use crate::app::capabilities::Recommend;
@@ -30,7 +30,7 @@ use crate::platform::Platform;
 use crate::source::Source;
 use crate::system::{Env, System};
 use crate::tell::{self, Telling};
-use crate::ui::{self, Ui, sanitize};
+use crate::ui::{Ui, sanitize};
 use crate::uri::Uri;
 use crate::wine::{Origin, VARIABLE, Wines};
 
@@ -1070,7 +1070,6 @@ pub async fn run(opts: Opts, system: &System, scope: &Scope, ui: &Ui) -> Result<
         Command::Path { uri } => {
             let mut path = resolve(&dirs, uri)?.into_os_string();
             path.push("\n");
-            ui.close();
             ui.print_bytes(path.as_bytes());
             return Ok(true);
         }
@@ -1081,11 +1080,10 @@ pub async fn run(opts: Opts, system: &System, scope: &Scope, ui: &Ui) -> Result<
                     None => String::from("could not be determined, is HOME set?"),
                 };
 
-                [uri.to_string(), path]
+                [Cell::from(uri.to_string()), Cell::from(path)]
             });
 
-            ui.close();
-            ui.print(&table(rows.collect()));
+            print_table(scope, Table::new().column("uri").column("path"), rows);
             return Ok(true);
         }
         _ => {}
@@ -1183,7 +1181,6 @@ async fn run_command(
             let options = identity.options(false)?;
             let _lock = app.lock(scope).await?;
             let text = app.inspect(scope, &source, env, &options).await?;
-            ui.close();
             ui.print(&text);
             Ok(true)
         }
@@ -1290,7 +1287,6 @@ async fn run_command(
 
             if class.is_none() && !reset {
                 let text = app.classes_at(scope, &package, &path).await?;
-                ui.close();
                 ui.print(&text);
                 return Ok(true);
             }
@@ -1301,7 +1297,6 @@ async fn run_command(
         }
         Command::Ls => {
             let installs = app.db.installs().await?;
-            ui.close();
 
             let rows = installs.iter().map(|i| {
                 let source = match &i.repo {
@@ -1310,16 +1305,20 @@ async fn run_command(
                 };
 
                 let active = if i.active { "*" } else { "" };
-                [active.to_owned(), i.name.clone(), i.version.clone(), source]
+                [active, &i.name, &i.version, &source].map(Cell::from)
             });
 
-            ui.print(&table(rows.collect()));
+            let table = Table::new()
+                .column("")
+                .column("name")
+                .column("version")
+                .column("source");
+            print_table(scope, table, rows);
             Ok(true)
         }
         Command::Info { packages } => {
             let installs = select(&app, &packages).await?;
             let text = info::describe(&app, scope, env, &installs).await?;
-            ui.close();
             ui.print(&text);
             Ok(true)
         }
@@ -1409,26 +1408,30 @@ async fn run_command(
             EntryCommand::Info { package, name } => {
                 let text =
                     info::describe_entry(&app, scope, env, package.as_deref(), &name).await?;
-                ui.close();
                 ui.print(&text);
                 Ok(true)
             }
             EntryCommand::Ls { package } => {
                 let listed = app.list_entrypoints(scope, package.as_deref()).await?;
                 let any = !listed.is_empty();
-                ui.close();
 
                 let rows = listed.into_iter().map(|entry| {
                     [
-                        entry.package,
-                        entry.name,
-                        entry.kind.map_or("-", Kind::as_str).to_owned(),
-                        entry.origin.as_str().to_owned(),
-                        entry.path.unwrap_or_else(|| String::from("-")),
+                        Cell::from(entry.package),
+                        Cell::from(entry.name),
+                        Cell::from(entry.kind.map_or("-", Kind::as_str)),
+                        Cell::from(entry.origin.as_str()),
+                        Cell::from(entry.path.unwrap_or_else(|| String::from("-"))),
                     ]
                 });
 
-                ui.print(&table(rows.collect()));
+                let table = Table::new()
+                    .column("package")
+                    .column("name")
+                    .column("kind")
+                    .column("origin")
+                    .column("path");
+                print_table(scope, table, rows);
 
                 if any {
                     hint!(
@@ -1483,7 +1486,6 @@ async fn run_command(
                 FilesCommand::Forget { package, paths, .. } => (package, paths, None, false),
                 FilesCommand::Info { package, paths } => {
                     let text = info::files(&app, &package, &paths).await?;
-                    ui.close();
                     ui.print(&text);
                     return Ok(true);
                 }
@@ -1491,20 +1493,25 @@ async fn run_command(
                     let installs = select(&app, &packages).await?;
                     let differing = app.differing(scope, installs).await?;
                     let any = !differing.is_empty();
-                    ui.close();
 
                     let rows = differing.into_iter().map(|d| {
                         let decision = d.difference.decision;
                         [
-                            d.package,
-                            d.version,
-                            decision.map_or("undecided", Decision::as_str).to_owned(),
-                            d.difference.change.as_str().to_owned(),
-                            d.difference.path,
+                            Cell::from(d.package),
+                            Cell::from(d.version),
+                            Cell::from(decision.map_or("undecided", Decision::as_str)),
+                            Cell::from(d.difference.change.as_str()),
+                            Cell::from(d.difference.path),
                         ]
                     });
 
-                    ui.print(&table(rows.collect()));
+                    let table = Table::new()
+                        .column("package")
+                        .column("version")
+                        .column("decision")
+                        .column("change")
+                        .column("path");
+                    print_table(scope, table, rows);
 
                     if any {
                         hint!(
@@ -1606,7 +1613,6 @@ async fn run_command(
         Command::Verify { packages, .. } => {
             let installs = select(&app, &packages).await?;
             let (results, errors) = app.verify(scope, installs).await?;
-            ui.close();
 
             let mut ok = true;
             let mut out = String::new();
@@ -1667,18 +1673,21 @@ async fn run_command(
             let results = app.outdated(scope, installs, pre).await;
             let ok = results.iter().all(Option::is_some);
             let updates = results.into_iter().flatten().collect::<Vec<_>>();
-            ui.close();
 
             let rows = updates.iter().map(|update| {
                 [
-                    update.install.name.clone(),
-                    update.install.version.clone(),
-                    String::from("->"),
-                    update.version.clone(),
+                    &update.install.name,
+                    &update.install.version,
+                    &update.version,
                 ]
+                .map(|cell| Cell::from(cell.as_str()))
             });
 
-            ui.print(&table(rows.collect()));
+            let table = Table::new()
+                .column("name")
+                .column("installed")
+                .column("latest");
+            print_table(scope, table, rows);
             Ok(ok)
         }
         Command::Update {
@@ -1704,7 +1713,6 @@ async fn run_command(
         Command::Wine { command } => match command {
             WineCommand::Ls => {
                 let wines = app.wines(env).await?;
-                ui.close();
 
                 let rows = wines.list.iter().map(|wine| {
                     let state = match wine.origin {
@@ -1715,15 +1723,21 @@ async fn run_command(
                     };
 
                     [
-                        if wine.default { "*" } else { "" }.to_owned(),
-                        wine.name.clone(),
-                        wine.kind.as_str().to_owned(),
-                        state.to_owned(),
-                        wine.path.display().to_string(),
+                        Cell::from(if wine.default { "*" } else { "" }),
+                        Cell::from(wine.name.as_str()),
+                        Cell::from(wine.kind.as_str()),
+                        Cell::from(state),
+                        Cell::from(wine.path.display().to_string()),
                     ]
                 });
 
-                ui.print(&table(rows.collect()));
+                let table = Table::new()
+                    .column("")
+                    .column("name")
+                    .column("kind")
+                    .column("state")
+                    .column("path");
+                print_table(scope, table, rows);
                 tell_default(scope, &wines);
                 Ok(true)
             }
@@ -1741,17 +1755,17 @@ async fn run_command(
         Command::Cache { command } => match command {
             CacheCommand::Ls => {
                 let archives = app.db.archives().await?;
-                ui.close();
 
                 let rows = archives.iter().map(|a| {
                     [
-                        ui::bytes(u64::try_from(a.size).unwrap_or_default()),
-                        a.name.clone(),
-                        a.url.clone(),
+                        Cell::bytes(u64::try_from(a.size).unwrap_or_default()),
+                        Cell::from(a.name.as_str()),
+                        Cell::from(a.url.as_str()),
                     ]
                 });
 
-                ui.print(&table(rows.collect()));
+                let table = Table::new().number("size").column("name").column("url");
+                print_table(scope, table, rows);
                 Ok(true)
             }
             CacheCommand::Clear { .. } => {
@@ -1764,7 +1778,6 @@ async fn run_command(
         Command::Login { with_token, status } => {
             if status {
                 let text = app.login_status(scope).await?;
-                ui.close();
                 ui.print(&text);
             } else {
                 app.login(scope, env, with_token).await?;
@@ -1781,7 +1794,6 @@ async fn run_command(
             let asset = app.asset(&uri).await?;
             let mut path = app.dirs.asset(&asset).into_os_string();
             path.push("\n");
-            ui.close();
             ui.print_bytes(path.as_bytes());
             Ok(true)
         }
@@ -1814,23 +1826,27 @@ async fn run_asset(
         }
         AssetCommand::Info { asset } => {
             let text = info::describe_asset(app, &asset).await?;
-            ui.close();
             ui.print(&text);
             Ok(true)
         }
         AssetCommand::Ls { package } => {
             let assets = app.assets(package.as_deref()).await?;
-            ui.close();
 
             let rows = assets.iter().map(|described| {
                 [
-                    described.asset.to_string(),
-                    info::asset_type(described),
-                    info::asset_users(described).unwrap_or_else(|| String::from("not used")),
+                    Cell::from(described.asset.to_string()),
+                    Cell::from(info::asset_type(described)),
+                    Cell::from(
+                        info::asset_users(described).unwrap_or_else(|| String::from("not used")),
+                    ),
                 ]
             });
 
-            ui.print(&table(rows.collect()));
+            let table = Table::new()
+                .column("asset")
+                .column("type")
+                .column("used by");
+            print_table(scope, table, rows);
 
             if assets.is_empty() {
                 app.done(scope, "There are no assets");
@@ -1861,22 +1877,24 @@ async fn run_recipe(
     match command {
         RecipeCommand::Ls => {
             let recipes = app.recipes().await?;
-            ui.close();
 
             let rows = recipes.iter().map(|recipe| {
                 [
-                    recipe.name.clone(),
-                    recipe.summary().to_owned(),
-                    recipe.description.clone().unwrap_or_default(),
+                    Cell::from(recipe.name.as_str()),
+                    Cell::from(recipe.summary()),
+                    Cell::from(recipe.description.clone().unwrap_or_default()),
                 ]
             });
 
-            ui.print(&table(rows.collect()));
+            let table = Table::new()
+                .column("name")
+                .column("state")
+                .column("description");
+            print_table(scope, table, rows);
             ui.print(&info::recipe_problems(&recipes));
         }
         RecipeCommand::Show { name } => {
             let text = info::describe_recipe(app.recipes().await?.get(&name)?, ui.out_theme())?;
-            ui.close();
             ui.print(&text);
         }
         // Nothing has to be locked while it is being edited.
@@ -1997,40 +2015,29 @@ fn finish(scope: &Scope, results: Vec<Result<()>>) -> bool {
     ok
 }
 
-/// Align columns of text.
-fn table<const N: usize>(rows: Vec<[String; N]>) -> String {
-    let rows = rows
-        .into_iter()
-        .map(|row| row.map(|cell| sanitize(&cell)))
-        .collect::<Vec<_>>();
+/// Print a table of `rows`, unless there are none.
+fn print_table<const N: usize>(
+    scope: &Scope,
+    mut table: Table,
+    rows: impl IntoIterator<Item = [Cell; N]>,
+) {
+    let mut any = false;
 
-    let widths = rows.iter().fold([0; N], |mut widths, row| {
-        for (width, cell) in widths.iter_mut().zip(row) {
-            *width = (*width).max(cell.chars().count());
-        }
+    for row in rows {
+        table.row(row);
+        any = true;
+    }
 
-        widths
-    });
-
-    rows.iter().fold(String::new(), |mut out, row| {
-        let line = row
-            .iter()
-            .zip(widths)
-            .map(|(cell, width)| format!("{cell:<width$}"))
-            .collect::<Vec<_>>()
-            .join("  ");
-
-        out.push_str(line.trim_end());
-        out.push('\n');
-        out
-    })
+    if any {
+        scope.print(table);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use clap::CommandFactory;
 
-    use super::{Opts, table};
+    use super::Opts;
 
     #[test]
     fn command_line() {
@@ -2057,12 +2064,5 @@ mod tests {
             assert_eq!(found.get_name(), primary);
             assert!(found.get_visible_aliases().any(|a| a == alias));
         }
-    }
-
-    #[test]
-    fn tables() {
-        let row = |a: &str, b: &str| [a.to_owned(), b.to_owned()];
-        assert_eq!(table(vec![row("a", "b"), row("ccc", "")]), "a    b\nccc\n");
-        assert_eq!(table::<2>(vec![]), "");
     }
 }

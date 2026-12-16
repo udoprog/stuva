@@ -140,6 +140,8 @@ struct Way {
 
 struct Output {
     ok: bool,
+    /// What was printed: data as it is, and the rows of each table with their
+    /// cells lined up, without the headings.
     stdout: String,
     /// The questions that were asked, as they were written.
     asked: String,
@@ -535,8 +537,12 @@ impl Env {
         let mut stdout = Vec::new();
 
         for result in described.results() {
-            if let DescribedResult::Data(data) = result {
-                stdout.extend_from_slice(data.bytes());
+            match result {
+                DescribedResult::Data(data) => stdout.extend_from_slice(data.bytes()),
+                DescribedResult::Table(table) => {
+                    stdout.extend_from_slice(aligned(table.rows()).as_bytes());
+                }
+                _ => {}
             }
         }
 
@@ -752,7 +758,7 @@ async fn life_cycle() {
     env.release("tool", "1.10.0");
 
     let output = env.ok(&["outdated"]).await;
-    assert_eq!(output.stdout, "tool  1.0.0  ->  1.10.0\n");
+    assert_eq!(output.stdout, "tool  1.0.0  1.10.0\n");
 
     env.ok(&["update"]).await;
     assert_eq!(env.bin(), pairs(&[("tool", "tool/1.10.0/tool")]));
@@ -1194,7 +1200,7 @@ async fn updates_stay_with_the_same_project() {
     assert_eq!(env.ok(&["outdated"]).await.stdout, "");
     assert_eq!(
         env.ok(&["outdated", "--pre"]).await.stdout,
-        "one  1.0  ->  2.0-rc.1\n"
+        "one  1.0  2.0-rc.1\n"
     );
 
     // There is nothing in it for this platform yet.
@@ -1223,7 +1229,7 @@ async fn repository_names() {
 
     for name in ["project", "Project", "tool"] {
         let output = env.ok(&["outdated", name]).await;
-        assert_eq!(output.stdout, "tool  1.0  ->  2.0\n", "{name}");
+        assert_eq!(output.stdout, "tool  1.0  2.0\n", "{name}");
     }
 
     env.ok(&["update", "project", "tool"]).await;
@@ -1889,10 +1895,7 @@ async fn windows_is_asked_about_once() {
     }
 
     release_vodka(&env, "0.7.0", 2);
-    assert_eq!(
-        env.ok(&["outdated"]).await.stdout,
-        "vodka  0.6.1  ->  0.7.0\n"
-    );
+    assert_eq!(env.ok(&["outdated"]).await.stdout, "vodka  0.6.1  0.7.0\n");
     let output = env.answer(&["update"], "").await;
     assert!(output.ok, "{output:#?}");
     assert!(!output.stderr.contains("[y/N]"), "{output:#?}");
@@ -2101,4 +2104,30 @@ async fn reads_compressed_responses() {
     assert!(env.ok(&["outdated"]).await.stdout.contains("2.0"));
     env.ok(&["update"]).await;
     assert_eq!(env.read(env.path("bin/tool")), program("2.0"));
+}
+
+/// Line up the cells of `rows`, two spaces apart.
+fn aligned(rows: Vec<Vec<String>>) -> String {
+    let mut widths = Vec::new();
+
+    for row in &rows {
+        widths.resize(widths.len().max(row.len()), 0);
+
+        for (width, cell) in widths.iter_mut().zip(row) {
+            *width = (*width).max(cell.chars().count());
+        }
+    }
+
+    rows.iter().fold(String::new(), |mut out, row| {
+        let line = row
+            .iter()
+            .zip(&widths)
+            .map(|(cell, width)| format!("{cell:<width$}"))
+            .collect::<Vec<_>>()
+            .join("  ");
+
+        out.push_str(line.trim_end());
+        out.push('\n');
+        out
+    })
 }
