@@ -111,6 +111,10 @@ packages, see [Installing stuva][installing].
 * **It cleans up after itself.** Old versions are removed once an update is in
   place, and downloads are only kept for what is installed and the last few
   installations.
+* **It is clear about what it does.** Work in progress is shown live, with
+  [fanfare], and what was done stays behind as one line each. Listings go to
+  standard output, and every question has an option that answers it up front,
+  which stuva hints at where nobody is there to answer.
 
 <br>
 
@@ -119,11 +123,17 @@ packages, see [Installing stuva][installing].
 What is in this crate other than the `stuva` command is there to test it: a
 [`System`] is everything that a command uses, and the
 [`terrarium::Filesystem`] in it can be replaced with one that is in memory.
+[`run`] reports to a [`fanfare::Scope`], so a test can record what a command
+describes and answer its questions with a [`fanfare::testing::Recorder`].
 There are no promises of it being stable.
 
+[`fanfare::Scope`]: https://docs.rs/fanfare/latest/fanfare/struct.Scope.html
+[`fanfare::testing::Recorder`]: https://docs.rs/fanfare/latest/fanfare/testing/struct.Recorder.html
+[`run`]: https://docs.rs/stuva/latest/stuva/fn.run.html
 [`System`]: https://docs.rs/stuva/latest/stuva/struct.System.html
 [`terrarium::Filesystem`]: https://docs.rs/terrarium/latest/terrarium/trait.Filesystem.html
 [capabilities]: https://udoprog.github.io/stuva/#/manual/entrypoints
+[fanfare]: https://docs.rs/fanfare
 [installing]: https://udoprog.github.io/stuva/#/manual/installing
 [manual]: https://udoprog.github.io/stuva/#/manual/
 [site]: https://udoprog.github.io/stuva/

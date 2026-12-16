@@ -458,8 +458,16 @@ done, which `--plain` does in a terminal as well. Results are written to
 standard output, and everything else to standard error. The exit status is zero
 only if everything went well.
 
-Questions are only asked in a terminal. What to do about them otherwise is in
-[Programs for Windows](windows.md#deciding-up-front).
+Listings such as `stuva list`, `stuva outdated` and `stuva files list` are
+tables, with a line of headings first, which are made to be read rather than
+taken apart. An empty listing prints nothing at all.
+
+Questions are only asked where standard input and standard error are a
+terminal, also with `--plain`. Otherwise stuva does without an answer, as if
+nothing had been decided, and hints at the option which decides it up front.
+If the input ends before a question is answered, the answer is no, and the
+option is hinted at as well. What to do about them otherwise is in [Programs for
+Windows](windows.md#deciding-up-front).
 
 Use `-v` to see more of what is going on: every step, and with `-vv` and `-vvv`
 what stuva logs to debug it. What the libraries that stuva uses log is shown
