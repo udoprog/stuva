@@ -29,7 +29,7 @@ async fn resolves() {
     ] {
         let output = env.ok(&["path", uri]).await;
         assert_eq!(output.stdout, path);
-        assert_eq!(output.stderr, "");
+        assert!(output.told_nothing(), "{output:#?}");
     }
 
     let output = env.fails(&["path", "stuva://home/a"], "is HOME set?").await;

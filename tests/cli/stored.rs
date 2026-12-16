@@ -110,8 +110,9 @@ async fn what_nothing_is_stored_about() {
     env.put(env.package("tool/1.0/added"), "later");
 
     let args = ["files", "info", "tool", "data", "added", "dat"];
-    let expected = "nothing is stored about added, dat in tool 1.0\nHint: see `stuva files list tool` for what was added later";
-    let output = env.fails(&args, expected).await;
+    let expected = "nothing is stored about added, dat in tool 1.0";
+    let hint = "see `stuva files list tool` for what was added later";
+    let output = env.fails_hinting(&args, expected, &[hint]).await;
     assert_eq!(output.stdout, "");
 
     for path in ["../tool", "/etc/passwd", "."] {
@@ -142,8 +143,10 @@ async fn of_one_version() {
         .await;
 
     env.ok(&["remove", "tool@2.0"]).await;
-    let expected = "no version of tool is in use, but there are: 1.0\nHint: use tool@<version> to tell which one to look at";
-    env.fails(&["files", "info", "tool"], expected).await;
+    let expected = "no version of tool is in use, but there are: 1.0";
+    let hint = "use tool@<version> to tell which one to look at";
+    env.fails_hinting(&["files", "info", "tool"], expected, &[hint])
+        .await;
     env.ok(&["files", "info", "tool@1.0"]).await;
 }
 

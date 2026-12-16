@@ -20,7 +20,6 @@ use tokio::task::JoinError;
 use crate::archive;
 use crate::db::{AssetId, InstallId};
 use crate::expose::argument;
-use crate::hint::hint;
 use crate::platform::Host;
 use crate::uri::Uri;
 
@@ -78,12 +77,14 @@ pub(crate) fn hints(error: &Error) -> Vec<String> {
         .collect()
 }
 
-/// Show what can be done about an error that only is warned about, which goes
-/// after the warning.
-pub(crate) fn log_hints(error: &Error) {
-    for text in hints(error) {
-        hint!("{text}");
-    }
+/// What fanfare is told about stuva's errors, which is where their hints come
+/// from.
+pub fn errors() -> fanfare::Errors {
+    fanfare::Errors::new().on(|error: &Error, report| {
+        for hint in error.hints() {
+            report.hint(hint);
+        }
+    })
 }
 
 /// What takes the options that a hint tells to use.
@@ -134,8 +135,6 @@ enum Source {
     Reason(Reason),
     Random(getrandom::Error),
     Format(fmt::Error),
-    Filter(tracing_subscriber::filter::ParseError),
-    Subscriber(tracing_subscriber::util::TryInitError),
     Update(reinstallme::reinstall::Error),
 }
 
@@ -704,8 +703,8 @@ pub(crate) enum Message {
     ReadingToken,
     #[message("writing down what to show")]
     Formatting,
-    #[message("setting up logging")]
-    Logging,
+    #[message("stopped by Ctrl-C")]
+    Interrupted,
     #[message("making the changes")]
     Applying,
     #[message("determining where stuva is")]

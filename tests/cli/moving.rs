@@ -253,8 +253,7 @@ impl Env {
         let before = self.exposed();
 
         for install in ["apps@1.0", "game@1.0"] {
-            let output = self.ok(&["use", install]).await.stderr;
-            assert_eq!(output.lines().count(), 1, "{output}");
+            self.ok(&["use", install]).await.only_line();
         }
 
         assert_eq!(self.exposed(), before);
@@ -333,7 +332,7 @@ async fn entries_are_corrected() {
         "Corrected what game 1.0 exposes, which was for other directories\n  changed desktop entry /home/else/share/applications/game.desktop\n",
         "    - Path=/root/share/stuva/packages/game/current\n",
     ] {
-        assert!(output.stderr.contains(expected), "{expected}: {output:#?}");
+        assert!(output.says(expected), "{expected}: {output:#?}");
     }
 
     // None of the others had to be.
@@ -381,7 +380,7 @@ async fn from_an_earlier_version() {
         "  changed script /home/else/bin/script\n",
         "  changed script /home/else/bin/game\n",
     ] {
-        assert!(output.stderr.contains(expected), "{expected}: {output:#?}");
+        assert!(output.says(expected), "{expected}: {output:#?}");
     }
 
     assert_eq!(env.read(env.path("bin/app")), program("1.0"));

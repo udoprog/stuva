@@ -196,10 +196,10 @@ async fn nothing_else_is_used_if_it_is_gone() {
 
     // It can still be used by its path once there is no name for it.
     let output = env.ok(&["wine", "remove", "wine-11"]).await;
-    let expected = format!(
-        "vodka in vodka still is run with {wine}\nHint: use `stuva entry edit vodka vodka --wine <wine|proton|NAME|PATH>` to change that\n"
-    );
-    assert!(output.stderr.ends_with(&expected), "{output:#?}");
+    let expected = format!("vodka in vodka still is run with {wine}");
+    assert!(output.logged().ends_with(&[&expected]), "{output:#?}");
+    let hint = "use `stuva entry edit vodka vodka --wine <wine|proton|NAME|PATH>` to change that";
+    assert_eq!(output.hints(), [hint]);
     assert!(!output.stderr.contains("vodka-launcher"), "{output:#?}");
     assert_eq!(env.runs_with("vodka")[2], wine);
     env.verifies().await;
@@ -364,18 +364,27 @@ async fn refuses_what_is_not_there() {
     let env = with_vodka().await;
     env.put("/root/opt/wine-11/bin/wine", b"");
 
-    for (wine, expected) in [
-        ("other", "there is no Wine or Proton called other"),
+    for (wine, expected, hints) in [
+        ("other", "there is no Wine or Proton called other", &[][..]),
         (
             "proton-experimental",
-            "Hint: use one of these names instead",
+            "does not tell which one it is",
+            &["use one of these names instead"],
         ),
-        ("./other", "there is nothing at /root/other"),
-        ("opt/wine-11", "use the `wine` or `proton` in it"),
-        ("opt/wine-11/bin/wine", "is not something that can be run"),
+        ("./other", "there is nothing at /root/other", &[]),
+        (
+            "opt/wine-11",
+            "is a directory",
+            &["use the `wine` or `proton` in it"],
+        ),
+        (
+            "opt/wine-11/bin/wine",
+            "is not something that can be run",
+            &[],
+        ),
     ] {
         let args = ["entry", "edit", "vodka", "vodka", "--wine", wine];
-        env.fails(&args, expected).await;
+        env.fails_hinting(&args, expected, hints).await;
     }
 
     assert_eq!(env.runs_with("vodka")[2], "");

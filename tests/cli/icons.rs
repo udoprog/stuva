@@ -163,9 +163,10 @@ async fn default_for_what_has_none() {
     let output = env.run(&["verify"]).await;
     let expected = format!("  replaced {}\n", path.display());
     assert!(output.stdout.contains(&expected), "{output:#?}");
-    env.fails(
+    env.fails_hinting(
         &["entry", "edit", "apps", "tool", "--title", "x"],
-        "exists\nHint: use --force to replace what exists",
+        "exists",
+        &["use --force to replace what exists"],
     )
     .await;
     env.ok(&["install", "owner/apps", "--force"]).await;
@@ -231,7 +232,7 @@ async fn chosen_ones_belong_to_the_package() {
     };
     let args = edit(&["--icon", "pictures/mine.txt"]);
     let output = env.ok(&args).await;
-    assert!(output.stderr.contains("✓ Changed"), "{output:#?}");
+    assert!(output.told("Changed"), "{output:#?}");
     let output = env.ok(&args).await;
     assert!(
         output.stderr.contains("already is like that"),
@@ -365,9 +366,12 @@ async fn chosen_for_what_is_in_the_archive() {
     let args = ["entry", "add", "apps", "bin/tool", "--as", "t"];
     let output = env.ok(&[&args[..], &["--icon", "a.svg"]].concat()).await;
     assert!(
-        output
-            .stderr
-            .contains("which is where its icon is used\nHint: use --desktop to add"),
+        output.says("which is where its icon is used\n"),
+        "{output:#?}"
+    );
+    let hints = output.hints();
+    assert!(
+        hints.iter().any(|h| h.starts_with("use --desktop to add")),
         "{output:#?}"
     );
     assert_eq!(env.assets(), std::slice::from_ref(&path));
@@ -415,11 +419,14 @@ async fn gone_or_damaged() {
         env.apps(&format!("2.{i}"));
         let output = env.ok(&["update"]).await;
 
+        let back = "put it back with `stuva asset edit stuva://asset/apps/icon/a --path <PATH>`";
+
         for name in ["art", "app"] {
             let expected = format!(
-                "stuva://asset/apps/icon/a is gone or has changed, so another icon is used for {name}\nHint: put it back with `stuva asset edit stuva://asset/apps/icon/a --path <PATH>`"
+                "stuva://asset/apps/icon/a is gone or has changed, so another icon is used for {name}"
             );
-            assert!(output.stderr.contains(&expected), "{output:#?}");
+            assert!(output.warnings().contains(&expected), "{output:#?}");
+            assert!(output.logged().contains(&back), "{output:#?}");
         }
 
         assert_eq!(env.text(ART), before);
@@ -429,7 +436,7 @@ async fn gone_or_damaged() {
         // be done in either way.
         if damage.is_some() {
             let output = env.ok(&choose("art")).await;
-            assert!(output.stderr.contains("✓ Changed art"), "{output:#?}");
+            assert!(output.told("Changed art"), "{output:#?}");
         } else {
             let args = ["asset", "edit", "stuva://asset/apps/icon/a"];
             env.ok(&[&args[..], &["--path", "a.svg"]].concat()).await;

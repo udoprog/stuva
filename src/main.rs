@@ -3,35 +3,38 @@
 use std::process::ExitCode;
 
 use clap::Parser;
+use fanfare::App;
 use stuva::{Opts, System, Ui};
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     let opts = Opts::parse();
-    let system = System::current();
-    let ui = Ui::new(opts.plain);
 
-    let ok = tokio::select! {
-        ok = async {
-            match stuva::log_globally(&opts, &system, &ui) {
-                Ok(()) => stuva::run(opts, &system, &ui).await,
-                Err(error) => {
-                    ui.error(&error);
-                    false
-                }
-            }
-        } => ok,
-        _ = tokio::signal::ctrl_c() => {
-            ui.close();
-            // Work which blocks can't be stopped, so there is no waiting for
-            // it. What it leaves behind is cleaned up the next time around.
-            std::process::exit(130);
-        }
+    let app = App::builder("stuva")
+        .flags(opts.flags())
+        .errors(stuva::errors())
+        .start();
+
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => return app.end(Err::<(), _>(error)),
     };
 
-    if ok {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    }
+    let system = System::current();
+
+    let code = runtime.block_on(app.run_async(async move |scope| {
+        let ui = Ui::new(&scope);
+        let ok = stuva::run(opts, &system, &ui).await?;
+        Ok::<_, stuva::Error>(if ok {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        })
+    }));
+
+    // What still blocks after Ctrl-C is not waited for.
+    runtime.shutdown_background();
+    code
 }

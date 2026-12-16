@@ -84,10 +84,10 @@ async fn belong_to_the_package() {
     // It goes along with the last one.
     let output = env.ok(&["remove", "vodka@0.8.0"]).await;
     let expected = format!(
-        "✓ Removed vodka 0.8.0 and its Wine prefix in {}\n",
+        "Removed vodka 0.8.0 and its Wine prefix in {}\n",
         env.prefix("vodka").display()
     );
-    assert!(output.stderr.contains(&expected), "{output:#?}");
+    assert!(output.told(&expected), "{output:#?}");
     assert!(!env.exists(env.prefix("vodka")));
     assert_eq!(env.read(env.path("documents/mine")), b"mine");
     assert!(env.exists(env.path("config/stuva/config.toml")));
@@ -102,7 +102,7 @@ async fn are_left_alone_unless_removed() {
 
     let changed = env.package("vodka/0.6.1/settings.ini");
     env.put(&changed, b"mine");
-    env.fails(&["remove", "vodka"], "use --force to remove it")
+    env.fails_hinting(&["remove", "vodka"], "", &["use --force to remove it"])
         .await;
     assert_eq!(env.saved(), before);
     env.remove(&changed);

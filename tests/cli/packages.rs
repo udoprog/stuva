@@ -435,7 +435,8 @@ async fn windows_is_asked_about() {
         env.put(&path, pack("1.0.0"));
         let args = ["install", path.to_str().unwrap()];
 
-        env.fails(&args, "use --platform windows").await;
+        env.fails_hinting(&args, "", &["use --platform windows"])
+            .await;
 
         let output = env.answer(&args, "n\n").await;
         assert!(!output.ok, "{output:#?}");
@@ -802,7 +803,8 @@ async fn bundles_from_releases() {
     release("1.0.0");
 
     let args = ["install", "owner/tool"];
-    env.fails(&args, "use --platform windows").await;
+    env.fails_hinting(&args, "", &["use --platform windows"])
+        .await;
     let output = env.answer(&args, "y\n").await;
     assert!(output.ok, "{output:#?}");
     env.ok(&["remove", "tool"]).await;
@@ -1040,7 +1042,8 @@ async fn windows_packages_in_a_release_are_asked_about() {
     release("1.0.0");
 
     let args = ["install", "owner/tool"];
-    env.fails(&args, "use --platform windows").await;
+    env.fails_hinting(&args, "", &["use --platform windows"])
+        .await;
 
     let output = env.answer(&args, "n\n").await;
     assert!(!output.ok, "{output:#?}");

@@ -399,8 +399,8 @@ async fn is_put_back_if_it_is_gone() {
         let line = |what: &str| format!("tool 1.0: changed\n  {what:<9}{}\n", current.display());
         let output = env.run(&["verify"]).await;
         assert_eq!(output.stdout, line("missing"));
-        let expected = "Hint: use `stuva use tool@1.0` to restore what it is run from";
-        assert!(output.stderr.contains(expected), "{output:#?}");
+        let expected = "use `stuva use tool@1.0` to restore what it is run from";
+        assert_eq!(output.hints(), [expected]);
         assert!(env.described("tool").await.contains("which is not there"));
 
         env.ok(&["use", "tool@1.0"]).await;
@@ -411,12 +411,12 @@ async fn is_put_back_if_it_is_gone() {
         remove();
         env.fs.put(&current, b"mine").unwrap();
         assert_eq!(env.run(&["verify"]).await.stdout, line("replaced"));
-        env.fails(&["use", "tool@1.0"], "move it somewhere else first")
+        env.fails_hinting(&["use", "tool@1.0"], "", &["move it somewhere else first"])
             .await;
         env.remove(&current);
         env.fs.symlink(Path::new("/root"), &current).unwrap();
         assert_eq!(env.run(&["verify"]).await.stdout, line("replaced"));
-        env.fails(&["use", "tool@1.0"], "move it somewhere else first")
+        env.fails_hinting(&["use", "tool@1.0"], "", &["move it somewhere else first"])
             .await;
         env.remove(&current);
 
@@ -435,8 +435,12 @@ async fn something_else_is_in_its_place() {
     let env = Env::new().await;
     env.put(env.current("tool").join("mine"), "mine");
     env.release("tool", "1.0");
-    env.fails(&["install", "owner/tool"], "move it somewhere else first")
-        .await;
+    env.fails_hinting(
+        &["install", "owner/tool"],
+        "",
+        &["move it somewhere else first"],
+    )
+    .await;
     assert_eq!(env.read(env.current("tool").join("mine")), b"mine");
     assert!(!env.exists(env.unpacked("tool/1.0")));
     assert!(env.bin().is_empty());

@@ -127,7 +127,7 @@ async fn only_scripts_of_that_kind_have_a_prefix() {
     assert!(!env.text("bin/build.sh").contains("wine_prefix"));
 
     let edit = ["entry", "edit", "larp", "build.sh", "--prefix", "mine"];
-    env.fails(&edit, "use --kind wine-script as well if it runs")
+    env.fails_hinting(&edit, "", &["use --kind wine-script as well if it runs"])
         .await;
     env.ok(&[&edit[..], &["--kind", "wine-script"]].concat())
         .await;

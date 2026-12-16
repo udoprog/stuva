@@ -83,7 +83,7 @@ async fn everything_that_can_be_done() {
 
     let output = env.ok(&["asset", "add", "Logo.png"]).await;
     assert!(
-        output.stderr.contains("✓ Added stuva://asset/icon/logo\n"),
+        output.told("Added stuva://asset/icon/logo\n"),
         "{output:#?}"
     );
     let output = env.ok(&["asset", "add", "Logo.png"]).await;
@@ -152,9 +152,10 @@ async fn everything_that_can_be_done() {
     env.ok(&["remove", "b"]).await;
     assert_eq!(env.listed().await, listed(&[(uri, "a in a")]));
 
-    env.fails(
+    env.fails_hinting(
         &["asset", "rm", "mark"],
-        "is the icon of a in a\nHint: use --force",
+        "is the icon of a in a",
+        &["use --force"],
     )
     .await;
     env.ok(&["asset", "rm", "mark", "--force"]).await;
@@ -237,7 +238,7 @@ async fn by_name() {
         env.fails(&["asset", "info", uri], expected).await;
     }
 
-    env.fails(&["asset", "edit", "logo"], "--as or --path")
+    env.fails_hinting(&["asset", "edit", "logo"], "", &["use --as or --path"])
         .await;
     let args = ["asset", "add", "one.png", "--as", "x/y"];
     env.fails(&args, "can't be the name of an asset").await;
@@ -292,7 +293,7 @@ async fn in_the_way() {
     let before = env.fs.list(env.path("share"));
 
     let args = ["entry", "edit", "a", "a", "--icon", "one.png"];
-    env.fails(&args, "exists\nHint: use --force to replace what exists")
+    env.fails_hinting(&args, "exists", &["use --force to replace what exists"])
         .await;
     assert_eq!(env.fs.list(env.path("share")), before);
     assert!(env.listed().await.is_empty());

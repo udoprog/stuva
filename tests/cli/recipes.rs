@@ -95,9 +95,10 @@ async fn recipes_tell_what_to_expose() {
 async fn built_in_ones_can_be_changed() {
     let env = Env::new().await;
     release(&env, "1.0");
-    env.fails(
+    env.fails_hinting(
         &["recipe", "rm", "internal"],
-        "stuva recipe disable internal",
+        "",
+        &["use `stuva recipe disable internal`"],
     )
     .await;
 
@@ -180,7 +181,8 @@ async fn trying_out_a_recipe() {
 async fn opens_an_editor() {
     let mut env = Env::new().await;
     let edit = ["recipe", "edit", "internal"];
-    env.fails(&edit, "use --from with a file instead").await;
+    env.fails_hinting(&edit, "", &["use --from with a file instead"])
+        .await;
 
     let replace = "perl -pi -e 's/chrome-sandbox/mine/'";
     env.vars.push(("EDITOR", String::from(replace)));

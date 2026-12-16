@@ -11,6 +11,7 @@ use crate::expose::argument;
 use crate::hint::hint;
 use crate::icon::Image;
 use crate::kept;
+use crate::ui::Ui;
 
 impl App {
     /// Tell what files in a package are, or go back to what stuva comes up with
@@ -106,11 +107,12 @@ impl App {
 
         let is_same = edits.files.is_empty();
         task.done_with(done, edits.describe());
-        tell(name, &path, &after, &exposure);
+        tell(&self.ui, name, &path, &after, &exposure);
 
         if is_same {
             tracing::info!("nothing that is exposed is different because of it");
             hint!(
+                self.ui,
                 "see `stuva classify {} {}` for what is used",
                 argument(name),
                 argument(&path)
@@ -152,7 +154,7 @@ impl App {
 
 /// Tell about what else has been decided that goes before what a path has been
 /// classified as.
-fn tell(name: &str, path: &str, entrypoints: &Entrypoints, exposure: &Exposure) {
+fn tell(ui: &Ui, name: &str, path: &str, entrypoints: &Entrypoints, exposure: &Exposure) {
     let of = [path.to_owned()];
     let package = argument(name);
     let none = &exposure.automatic.pictures.none;
@@ -165,6 +167,7 @@ fn tell(name: &str, path: &str, entrypoints: &Entrypoints, exposure: &Exposure) 
                 entry.path
             );
             hint!(
+                ui,
                 "use `stuva entry remove {package} {}` to not have it",
                 argument(&entry.name)
             );
@@ -181,6 +184,7 @@ fn tell(name: &str, path: &str, entrypoints: &Entrypoints, exposure: &Exposure) 
         {
             tracing::info!("{program} has been removed from {name}");
             hint!(
+                ui,
                 "use `stuva entry edit {package} {} --reset` to get it back",
                 argument(program)
             );

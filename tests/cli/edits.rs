@@ -1,18 +1,27 @@
 //! What is told about what commands change.
 
 use crate::editing::ENTRY;
-use crate::{Env, release_vodka};
+use crate::{Env, Output, release_vodka};
 
 const TOOL: &[&str] = &["bin/tool", "bin/other", ENTRY];
 
 /// Make sure that the last thing that was done is `done`, and that `expected` is
 /// what is told to be different because of it.
 #[track_caller]
-fn tells(text: &str, done: &str, expected: &str) {
-    let (_, last) = text.rsplit_once('✓').unwrap();
-    let (first, details) = last.split_once('\n').unwrap();
-    assert!(first.contains(done), "{text}");
-    assert_eq!(details, expected, "{text}");
+fn tells(output: &Output, done: &str, expected: &str) {
+    let notes = output.notes();
+    let last = notes.last().unwrap_or_else(|| panic!("{output:#?}"));
+    let (first, details) = split(last);
+    assert!(first.contains(done), "{output:#?}");
+    assert_eq!(details, expected, "{output:#?}");
+}
+
+/// What a note starts with, and its details as lines.
+fn split(note: &str) -> (&str, String) {
+    match note.split_once('\n') {
+        Some((first, details)) => (first, format!("{details}\n")),
+        None => (note, String::new()),
+    }
 }
 
 async fn installed() -> Env {
@@ -22,8 +31,8 @@ async fn installed() -> Env {
     env
 }
 
-async fn run(env: &Env, args: &[&str]) -> String {
-    env.ok(args).await.stderr
+async fn run(env: &Env, args: &[&str]) -> Output {
+    env.ok(args).await
 }
 
 #[tokio::test]
@@ -32,30 +41,30 @@ async fn installing() {
     env.tool("1.0", TOOL);
     env.put(env.path("bin/other"), b"mine\n");
 
-    let text = run(&env, &["install", "owner/tool", "--force"]).await;
+    let output = run(&env, &["install", "owner/tool", "--force"]).await;
     let expected = "  changed link /root/bin/other
     - a file of 5 B
     + ../share/stuva/packages/tool/current/bin/other
   created link /root/bin/tool
   created desktop entry /root/share/applications/org.example.Tool.desktop
 ";
-    tells(&text, "Installed tool 1.0", expected);
+    tells(&output, "Installed tool 1.0", expected);
 
-    let text = run(&env, &["install", "owner/tool"]).await;
-    tells(&text, "already installed", "");
+    let output = run(&env, &["install", "owner/tool"]).await;
+    tells(&output, "already installed", "");
 
-    let text = run(&env, &["install", "owner/tool", "--stow"]).await;
+    let output = run(&env, &["install", "owner/tool", "--stow"]).await;
     let expected = "  stow: no -> yes
   removed link /root/bin/other
   removed link /root/bin/tool
   removed desktop entry /root/share/applications/org.example.Tool.desktop
 ";
-    tells(&text, "Changed how tool 1.0 is exposed", expected);
+    tells(&output, "Changed how tool 1.0 is exposed", expected);
 
     let args = ["install", "owner/tool", "--entry", "o=bin/other"];
-    let text = run(&env, &args).await;
+    let output = run(&env, &args).await;
     let expected = "  entrypoint o: none -> bin/other\n  created link /root/bin/o\n";
-    tells(&text, "Added o to tool 1.0", expected);
+    tells(&output, "Added o to tool 1.0", expected);
 }
 
 #[tokio::test]
@@ -66,19 +75,23 @@ async fn updating_and_switching() {
     env.tool("2.0", TOOL);
     tells(&run(&env, &["update"]).await, "up from 1.0", "");
 
-    let text = run(&env, &["use", "tool@1.0"]).await;
-    tells(&text, "Using tool 1.0", "  version: 2.0 -> 1.0\n");
-    let text = run(&env, &["use", "tool@1.0"]).await;
-    tells(&text, "Using tool 1.0", "");
+    let output = run(&env, &["use", "tool@1.0"]).await;
+    tells(&output, "Using tool 1.0", "  version: 2.0 -> 1.0\n");
+    let output = run(&env, &["use", "tool@1.0"]).await;
+    tells(&output, "Using tool 1.0", "");
 
     env.ok(&["entry", "edit", "tool", "other", "--as", "o"])
         .await;
     env.tool("3.0", &["bin/tool", ENTRY]);
-    let text = run(&env, &["update", "--allow-missing", "o"]).await;
-    let (_, installed) = text.split_once("✓ Installed tool 3.0").unwrap();
+    let output = run(&env, &["update", "--allow-missing", "o"]).await;
+    let notes = output.notes();
+    let installed = notes
+        .iter()
+        .find(|note| note.starts_with("Installed tool 3.0"));
+    let installed = installed.unwrap_or_else(|| panic!("{output:#?}"));
     let expected = "  entrypoint o: bin/other -> none\n  removed link /root/bin/o\n";
-    let (_, details) = installed.split_once('\n').unwrap();
-    assert!(details.starts_with(expected), "{text}");
+    let (_, details) = split(installed);
+    assert!(details.starts_with(expected), "{output:#?}");
 }
 
 #[tokio::test]
@@ -87,7 +100,7 @@ async fn generated_text() {
 
     // What is in it is not to be trusted.
     let args = ["entry", "edit", "tool", "tool", "--title", "T\x1b[1m"];
-    let text = run(&env, &args).await;
+    let output = run(&env, &args).await;
     let expected = "  title of tool: default -> T\u{fffd}[1m
   changed desktop entry /root/share/applications/org.example.Tool.desktop
     @@ -1,7 +1,6 @@
@@ -100,9 +113,9 @@ async fn generated_text() {
       Exec=/root/bin/tool --new %U
       MimeType=text/plain;
 ";
-    tells(&text, "Changed tool", expected);
+    tells(&output, "Changed tool", expected);
 
-    let text = run(&env, &["entry", "edit", "tool", "tool", "--as", "t"]).await;
+    let output = run(&env, &["entry", "edit", "tool", "tool", "--as", "t"]).await;
     let expected = "  name of tool: tool -> t
   changed desktop entry /root/share/applications/org.example.Tool.desktop
     @@ -2,9 +2,9 @@
@@ -120,15 +133,15 @@ async fn generated_text() {
   created link /root/bin/t
   removed link /root/bin/tool
 ";
-    tells(&text, "Changed tool to t", expected);
+    tells(&output, "Changed tool to t", expected);
 
-    let text = run(&env, &["entry", "edit", "tool", "t", "--no-desktop"]).await;
+    let output = run(&env, &["entry", "edit", "tool", "t", "--no-desktop"]).await;
     let expected = "  desktop of t: yes -> no
   removed desktop entry /root/share/applications/org.example.Tool.desktop
 ";
-    tells(&text, "Changed t", expected);
+    tells(&output, "Changed t", expected);
 
-    let text = run(&env, &["entry", "edit", "tool", "t", "--reset"]).await;
+    let output = run(&env, &["entry", "edit", "tool", "t", "--reset"]).await;
     let expected = "  name of t: t -> tool
   desktop of tool: no -> yes
   title of tool: T\u{fffd}[1m -> default
@@ -136,7 +149,7 @@ async fn generated_text() {
   created desktop entry /root/share/applications/org.example.Tool.desktop
   removed link /root/bin/t
 ";
-    tells(&text, "Reset t to tool", expected);
+    tells(&output, "Reset t to tool", expected);
 }
 
 #[tokio::test]
@@ -159,12 +172,12 @@ async fn links() {
     tells(&run(&env, &args).await, "already is like that", "");
 
     let expected = "  entrypoint o: bin/tool -> none\n  removed link /root/bin/o\n";
-    let text = run(&env, &["entry", "remove", "tool", "o"]).await;
-    tells(&text, "Removed o", expected);
+    let output = run(&env, &["entry", "remove", "tool", "o"]).await;
+    tells(&output, "Removed o", expected);
 
     let expected = "  entrypoint other: bin/other -> none\n  removed link /root/bin/other\n";
-    let text = run(&env, &["entry", "remove", "tool", "other"]).await;
-    tells(&text, "Removed other", expected);
+    let output = run(&env, &["entry", "remove", "tool", "other"]).await;
+    tells(&output, "Removed other", expected);
 }
 
 /// What the user has put in place of something is left alone, so it is not
@@ -175,10 +188,12 @@ async fn left_alone() {
     env.remove(env.path("bin/other"));
     env.put(env.path("bin/other"), b"mine\n");
 
-    let text = run(&env, &["entry", "remove", "tool", "other"]).await;
-    assert!(text.contains("leaving /root/bin/other alone"), "{text}");
+    let output = run(&env, &["entry", "remove", "tool", "other"]).await;
+    let warnings = output.warnings();
+    let alone = "leaving /root/bin/other alone";
+    assert!(warnings.iter().any(|w| w.starts_with(alone)), "{output:#?}");
     tells(
-        &text,
+        &output,
         "Removed other",
         "  entrypoint other: bin/other -> none\n",
     );
@@ -196,21 +211,21 @@ async fn icons_and_settings_of_packages() {
 ";
     tells(&run(&env, &args).await, "Installed vodka", expected);
 
-    let text = run(&env, &["install", "owner/vodka", "--desktop"]).await;
+    let output = run(&env, &["install", "owner/vodka", "--desktop"]).await;
     let expected = "  desktop: no -> yes
   created desktop entry /root/share/applications/vodka-launcher.desktop
   created icon /root/share/stuva/icons/vodka-launcher.png
 ";
-    tells(&text, "Changed how vodka 0.6.1 is exposed", expected);
+    tells(&output, "Changed how vodka 0.6.1 is exposed", expected);
 
     let icon = env.path("share/stuva/icons/vodka-launcher.png");
     let before = env.read(&icon).len();
     release_vodka(&env, "0.6.2", 2);
-    let text = run(&env, &["update"]).await;
+    let output = run(&env, &["update"]).await;
     let after = env.read(&icon).len();
     let icon = icon.display();
     let expected = format!("  changed icon {icon} ({before} B -> {after} B)\n");
-    tells(&text, "Installed vodka 0.6.2", &expected);
+    tells(&output, "Installed vodka 0.6.2", &expected);
 }
 
 #[tokio::test]
@@ -227,8 +242,8 @@ async fn files() {
         ("ignore", &["a"], "  a: kept -> ignored\n"),
         ("forget", &["a"], "  a: ignored -> undecided\n"),
     ] {
-        let text = run(&env, &[&["files", decision, "tool"], paths].concat()).await;
-        tells(&text, "a", expected);
+        let output = run(&env, &[&["files", decision, "tool"], paths].concat()).await;
+        tells(&output, "a", expected);
     }
 }
 
@@ -238,8 +253,7 @@ async fn quiet() {
 
     for option in ["-q", "--quiet"] {
         let args = ["entry", "edit", "tool", "tool", "--title", "x", option];
-        let text = run(&env, &args).await;
-        assert_eq!(text.lines().count(), 1, "{text}");
+        run(&env, &args).await.only_line();
         env.ok(&["entry", "edit", "tool", "tool", "--reset"]).await;
     }
 }
@@ -263,8 +277,14 @@ async fn failing() {
             if !output.ok {
                 failures += 1;
 
-                for told in ["✓ Changed", "✓ Removed", " -> ", "  created", "  removed"] {
-                    assert!(!output.stderr.contains(told), "{output:#?}");
+                for note in output.notes() {
+                    for told in ["Changed", "Removed"] {
+                        assert!(!note.starts_with(told), "{output:#?}");
+                    }
+
+                    for told in [" -> ", "\n  created", "\n  removed"] {
+                        assert!(!note.contains(told), "{output:#?}");
+                    }
                 }
             }
         }
@@ -276,7 +296,10 @@ async fn failing() {
     env.put(env.path("bin/mine"), b"mine");
     let args = ["entry", "edit", "tool", "tool", "--as", "mine"];
     let output = env
-        .fails(&args, "Hint: use --force to replace what exists")
+        .fails_hinting(&args, "", &["use --force to replace what exists"])
         .await;
-    assert!(!output.stderr.contains("->"), "{output:#?}");
+    assert!(
+        !output.notes().iter().any(|n| n.contains("->")),
+        "{output:#?}"
+    );
 }

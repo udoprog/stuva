@@ -21,15 +21,13 @@ use crate::strategy::LinkKind;
 use crate::ui::{Line, Role, Theme, Tone, sanitize};
 use crate::wine::RUNNERS;
 
-/// What hints are logged as coming from, which is how they are told apart from
-/// everything else.
-pub const TARGET: &str = "stuva::hint";
-
-/// Tell the user what they can do next. This is the only way that should be done,
-/// so that all of them look the same.
+/// Tell the user what they can do next through a [`Ui`]. This is the only way
+/// that should be done, so that all of them look the same.
+///
+/// [`Ui`]: crate::ui::Ui
 macro_rules! hint {
-    ($($arg:tt)*) => {
-        tracing::info!(target: $crate::hint::TARGET, $($arg)*)
+    ($ui:expr, $($arg:tt)*) => {
+        $ui.hint(format_args!($($arg)*))
     };
 }
 

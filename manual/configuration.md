@@ -155,5 +155,7 @@ stuva cache clear
   that you have [chosen](windows.md#using-another-prefix) as well.
 * `RUST_LOG` changes what is logged, such as `RUST_LOG=stuva=debug`. This takes
   precedence over `-v`.
-* `NO_COLOR` turns off colors. There are none either if the output does not go to
-  a terminal.
+* `STUVA_PLAIN=1` does the same as `--plain`.
+* `STUVA_COLOR` is when to use colors: `auto`, `always` or `never`. `NO_COLOR`
+  turns them off, and `CLICOLOR_FORCE` or `FORCE_COLOR` turns them on even if
+  the output does not go to a terminal, which otherwise has none.

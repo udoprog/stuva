@@ -32,7 +32,6 @@ use crate::error::{Message, Result};
 use crate::exe::{self, Bundled};
 use crate::format::{HEAD, is_graphical};
 use crate::fs::optional;
-use crate::hint::hint;
 use crate::icon::find::{self, Candidate, Type, Wanted};
 use crate::icon::{self, Image};
 use crate::strategy::{Area, Link, LinkKind, themed_name};
@@ -180,7 +179,7 @@ impl<'a> Icons<'a> {
 
         if sizes.is_none() {
             tracing::warn!("{asset} is gone or has changed, so another icon is used for {command}");
-            hint!("put it back with `stuva asset edit {asset} --path <PATH>`");
+            tracing::info!("put it back with `stuva asset edit {asset} --path <PATH>`");
         }
 
         let found = sizes.map(|sizes| {

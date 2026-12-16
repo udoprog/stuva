@@ -32,10 +32,7 @@ async fn renames_package_and_regenerates_exposed() {
     env.verifies().await;
 
     let output = env.ok(&["rename", "tool", "mytool"]).await;
-    assert!(
-        output.stderr.contains("✓ Renamed tool to mytool\n"),
-        "{output:#?}"
-    );
+    assert!(output.told("Renamed tool to mytool\n"), "{output:#?}");
     assert!(
         output.stderr.contains("name: tool -> mytool"),
         "{output:#?}"
@@ -340,10 +337,7 @@ async fn stowed_and_inactive_packages_rename_cleanly() {
     env.ok(&["install", "owner/kit", "--stow"]).await;
 
     let output = env.ok(&["rename", "kit", "box"]).await;
-    assert!(
-        output.stderr.contains("✓ Renamed kit to box\n"),
-        "{output:#?}"
-    );
+    assert!(output.told("Renamed kit to box\n"), "{output:#?}");
     assert!(output.stderr.contains("name: kit -> box"), "{output:#?}");
     assert!(!output.stderr.contains("changed "), "{output:#?}");
     assert!(env.bin().is_empty());
@@ -359,10 +353,7 @@ async fn stowed_and_inactive_packages_rename_cleanly() {
     assert!(env.bin().is_empty());
 
     let output = env.ok(&["rename", "tool", "renamed"]).await;
-    assert!(
-        output.stderr.contains("✓ Renamed tool to renamed\n"),
-        "{output:#?}"
-    );
+    assert!(output.told("Renamed tool to renamed\n"), "{output:#?}");
     assert!(!output.stderr.contains("changed "), "{output:#?}");
     assert!(env.bin().is_empty());
     assert!(env.exists(env.package("renamed/1.0")));
@@ -462,8 +453,12 @@ async fn validation_and_conflicts() {
     // Exposed file replaced by an untracked file requires --force.
     env.remove(env.path("bin/tool"));
     env.put(env.path("bin/tool"), b"mine");
-    env.fails(&["rename", "tool", "MyTool"], "use --force to replace")
-        .await;
+    env.fails_hinting(
+        &["rename", "tool", "MyTool"],
+        "",
+        &["use --force to replace"],
+    )
+    .await;
     assert!(env.exists(env.package("tool/1.0")));
     assert_eq!(env.read(env.path("bin/tool")), b"mine");
 

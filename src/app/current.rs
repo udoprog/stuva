@@ -11,7 +11,7 @@ use super::{App, Changes, Force, STAGING};
 use crate::blocking::run_blocking;
 use crate::current::{self, Base, CURRENT, How, Merge, Snapshot, Switch, Tree};
 use crate::db::{FileRow, Install, InstallId};
-use crate::error::{self, Error, Message, Result, fail};
+use crate::error::{Error, Message, Result, fail};
 use crate::fs::optional;
 use crate::hint::hint;
 use crate::kept::{self, Conflict, Decision, Difference, Place, Rules};
@@ -729,11 +729,13 @@ impl App {
         };
 
         if let Err(e) = result.await {
-            tracing::warn!(
-                "{name} might not work, since it could not be exposed again after being interrupted: {e:#}"
+            self.ui.warn(
+                format_args!(
+                    "{name} might not work, since it could not be exposed again after being interrupted: {e:#}"
+                ),
+                &e,
             );
-            error::log_hints(&e);
-            hint!("use `stuva use {name}@<version>` to fix it");
+            hint!(self.ui, "use `stuva use {name}@<version>` to fix it");
         }
     }
 

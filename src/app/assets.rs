@@ -11,12 +11,13 @@ use crate::assets::{self, Address, Asset, Kind, clean_name};
 use crate::blocking::run_blocking;
 use crate::db::{Changes, Db};
 use crate::edit::Edits;
-use crate::error::{self, Error, Message, Result, fail};
+use crate::error::{Error, Message, Result, fail};
 use crate::expose::argument;
 use crate::hint::hint;
 use crate::icon::Image;
 use crate::identify;
 use crate::system::Env;
+use crate::ui::Ui;
 
 /// An asset, and everything that there is to know about it.
 pub struct Described {
@@ -163,6 +164,7 @@ impl App {
         }
 
         hint!(
+            self.ui,
             "use it with `stuva entry edit <package> <name> --icon {}`",
             argument(&asset.address.name)
         );
@@ -244,7 +246,7 @@ impl App {
 
         let details = edits.iter().flat_map(Edits::describe).collect();
         task.done_with(format!("Changed {before}{renamed}"), details);
-        failed(&after, errors)
+        failed(&self.ui, &after, errors)
     }
 
     /// Remove an asset. What it is used for goes back to the icon that it would
@@ -276,7 +278,7 @@ impl App {
 
         let details = edits.iter().flat_map(Edits::describe).collect();
         task.done_with(format!("Removed {asset}"), details);
-        failed(&asset, errors)
+        failed(&self.ui, &asset, errors)
     }
 
     /// Put what is in an asset in place. Returns whether it was not there.
@@ -339,7 +341,7 @@ fn check_name(name: &str) -> Result<String> {
 }
 
 /// Tell about the packages that still are like they were before.
-fn failed(asset: &Asset, errors: Vec<(String, Error)>) -> Result<()> {
+fn failed(ui: &Ui, asset: &Asset, errors: Vec<(String, Error)>) -> Result<()> {
     let mut errors = errors.into_iter();
 
     let Some((package, error)) = errors.next() else {
@@ -347,8 +349,10 @@ fn failed(asset: &Asset, errors: Vec<(String, Error)>) -> Result<()> {
     };
 
     for (package, e) in errors {
-        tracing::warn!("{package} could not be changed along with {asset}: {e:#}");
-        error::log_hints(&e);
+        ui.warn(
+            format_args!("{package} could not be changed along with {asset}: {e:#}"),
+            &e,
+        );
     }
 
     Err(error).with_context(|| Message::AlongWith {

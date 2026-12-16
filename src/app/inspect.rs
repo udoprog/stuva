@@ -33,6 +33,7 @@ impl App {
             if let Ok(Some(install)) = install {
                 tracing::info!("{text} is also installed, but this is the file with that name");
                 hint!(
+                    self.ui,
                     "use {}@{} for what is installed",
                     install.name,
                     install.version

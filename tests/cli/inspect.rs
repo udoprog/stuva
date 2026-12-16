@@ -124,8 +124,12 @@ async fn versions() {
         .await;
     env.fails(&["inspect", "other"], "other is not installed")
         .await;
-    env.fails(&["inspect", "ed", "--as", "x"], "leave out the options")
-        .await;
+    env.fails_hinting(
+        &["inspect", "ed", "--as", "x"],
+        "",
+        &["leave out the options"],
+    )
+    .await;
 }
 
 /// A file goes before what is installed by the same name.

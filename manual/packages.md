@@ -461,8 +461,9 @@ only if everything went well.
 Questions are only asked in a terminal. What to do about them otherwise is in
 [Programs for Windows](windows.md#deciding-up-front).
 
-Use `-v` to see more of what is going on. It can be repeated up to three times,
-and includes what is logged by the libraries which stuva uses.
+Use `-v` to see more of what is going on: every step, and with `-vv` and `-vvv`
+what stuva logs to debug it. What the libraries that stuva uses log is shown
+with `RUST_LOG`, such as `RUST_LOG=reqwest=debug`.
 
 ## Next
 

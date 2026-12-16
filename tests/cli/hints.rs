@@ -9,8 +9,8 @@ const DESKTOP: &str = "share/applications/a.desktop";
 /// The only command with `--force` that is hinted at.
 #[track_caller]
 fn forced(output: &Output) -> Vec<String> {
-    let hints = output.stderr.lines().filter(|l| l.starts_with("Hint: "));
-    let mut hints = hints.filter(|l| l.contains("--force"));
+    let hints = output.hints();
+    let mut hints = hints.iter().filter(|hint| hint.contains("--force"));
     let hint = hints.next().unwrap_or_else(|| panic!("{output:#?}"));
     assert_eq!(hints.next(), None, "{output:#?}");
 
@@ -58,7 +58,9 @@ async fn changing_assets() {
         env.with_icon().await;
         env.replace(DESKTOP);
 
-        let output = env.fails(args, "a.desktop exists\nHint: use `stuva").await;
+        let output = env
+            .fails_hinting(args, "a.desktop exists", &["use `stuva"])
+            .await;
         assert_eq!(env.text(DESKTOP), "mine");
         env.follows(&output, "use a@1.0 --force").await;
         assert!(env.text(DESKTOP).contains("[Desktop Entry]"));
@@ -78,7 +80,11 @@ async fn keeping_files() {
 
     let output = env.ok(&["files", "keep", "tool", "notes.txt"]).await;
     let warning = "tool: could not make what is exposed again: ";
-    assert!(output.stderr.contains(warning), "{output:#?}");
+    let warnings = output.warnings();
+    assert!(
+        warnings.iter().any(|w| w.starts_with(warning)),
+        "{output:#?}"
+    );
     assert_eq!(env.text("bin/tool"), "mine");
     env.follows(&output, "use tool@2.0 --force").await;
     assert_eq!(env.bin(), pairs(&[("tool", "tool/2.0/tool")]));
@@ -144,7 +150,7 @@ async fn installing_again() {
     env.replace("bin/tool");
 
     let args = ["install", "owner/tool"];
-    env.fails(&args, "exists\nHint: use --force to replace what exists")
+    env.fails_hinting(&args, "exists", &["use --force to replace what exists"])
         .await;
     env.ok(&["install", "owner/tool", "--force"]).await;
     assert_eq!(env.bin(), pairs(&[("tool", "tool/2.0/tool")]));
@@ -161,14 +167,22 @@ async fn updating_what_can_not_be_exposed() {
     let assets = vec![Asset::new(&file, archive)];
     env.server.release("owner/tool", "v2.0", assets);
 
-    env.fails(
+    env.fails_hinting(
         &["update"],
-        "Hint: these are options of `stuva install owner/tool@v2.0`",
+        "",
+        &["these are options of `stuva install owner/tool@v2.0`"],
     )
     .await;
     let output = env.run(&["install", "owner/tool"]).await;
-    assert!(output.stderr.contains("Hint: use --stow"), "{output:#?}");
-    assert!(!output.stderr.contains("are options of"), "{output:#?}");
+    let hints = output.hints();
+    assert!(
+        hints.iter().any(|h| h.starts_with("use --stow")),
+        "{output:#?}"
+    );
+    assert!(
+        !hints.iter().any(|h| h.contains("are options of")),
+        "{output:#?}"
+    );
     env.ok(&["install", "owner/tool@v2.0", "--stow"]).await;
 }
 
@@ -191,7 +205,7 @@ async fn cleaning_up_after_updates() {
     env.put(env.package("tool/2.0/notes.txt"), "mine");
     env.ok(&["update"]).await;
     for args in [&["prune"][..], &["remove", "tool@2.0"]] {
-        env.fails(args, "Hint: use --force to remove it anyway")
+        env.fails_hinting(args, "", &["use --force to remove it anyway"])
             .await;
     }
 }
@@ -205,12 +219,18 @@ async fn choosing_prefixes() {
     let inside = inside.to_str().unwrap();
 
     let args = ["entry", "add", "tool", "tool", "--as", "x", "--prefix"];
-    env.fails(
+    env.fails_hinting(
         &[&args[..], &[inside]].concat(),
-        "Hint: use one that is somewhere else, or leave out --prefix for",
+        "",
+        &["use one that is somewhere else, or leave out --prefix for"],
     )
     .await;
 
     let args = ["entry", "edit", "tool", "tool", "--prefix", inside];
-    env.fails(&args, "or --no-prefix for the one").await;
+    env.fails_hinting(
+        &args,
+        "",
+        &["use one that is somewhere else, or --no-prefix for the one"],
+    )
+    .await;
 }

@@ -37,7 +37,8 @@ use crate::wine::{Origin, VARIABLE, Wines};
 #[derive(Parser)]
 #[command(version = crate::VERSION, about, max_term_width = 80)]
 pub struct Opts {
-    /// Show more of what is going on. Can be repeated.
+    /// Show more of what is going on: every step, then debug and trace logs.
+    /// Can be repeated.
     #[arg(short, long, global = true, action = ArgAction::Count)]
     pub verbose: u8,
 
@@ -52,6 +53,18 @@ pub struct Opts {
 
     #[command(subcommand)]
     command: Command,
+}
+
+impl Opts {
+    /// What decides how much fanfare shows, and how.
+    pub fn flags(&self) -> fanfare::Flags {
+        let mut flags = fanfare::Flags::default();
+        flags.plain = self.plain;
+        flags.verbose = self.verbose >= 1;
+        flags.debug = self.verbose >= 2;
+        flags.trace = self.verbose >= 3;
+        flags
+    }
 }
 
 #[derive(Subcommand)]
@@ -1407,7 +1420,10 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 ui.print(&table(rows.collect()));
 
                 if any {
-                    hint!("use `stuva entry info <name>` to see how to change one of them");
+                    hint!(
+                        ui,
+                        "use `stuva entry info <name>` to see how to change one of them"
+                    );
                 }
 
                 Ok(true)
@@ -1481,6 +1497,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
 
                     if any {
                         hint!(
+                            ui,
                             "use `stuva files edit <package>` or `stuva files keep|ignore|forget <package> <path>` to change what is decided"
                         );
                     }
@@ -1537,7 +1554,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 {
                     let Install { name, version, .. } = other;
                     tracing::info!("{name} {version} is still installed");
-                    hint!("use `stuva use {name}@{version}` to run it again");
+                    hint!(ui, "use `stuva use {name}@{version}` to run it again");
                 }
             }
 
@@ -1627,6 +1644,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
 
             if let Some(name) = name {
                 hint!(
+                    ui,
                     "use `stuva files edit {name}` to choose what to keep or ignore out of what has changed"
                 );
             }
@@ -1692,7 +1710,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 });
 
                 ui.print(&table(rows.collect()));
-                tell_default(&wines);
+                tell_default(ui, &wines);
                 Ok(true)
             }
             WineCommand::Add { path, name, .. } => {
@@ -1795,7 +1813,7 @@ async fn run_asset(command: AssetCommand, app: &App, env: &Env, ui: &Ui) -> Resu
 
             if assets.is_empty() {
                 tracing::info!("there are no assets");
-                hint!("use `stuva asset add <path>` to add one");
+                hint!(ui, "use `stuva asset add <path>` to add one");
             }
 
             Ok(true)
@@ -1878,7 +1896,7 @@ fn resolve(dirs: &Dirs, text: &str) -> Result<PathBuf> {
 }
 
 /// Tell what decides which Wine or Proton is used, and how to use another one.
-fn tell_default(wines: &Wines) {
+fn tell_default(ui: &Ui, wines: &Wines) {
     let used = wines.list.iter().find(|wine| wine.default);
 
     match (&wines.variable, used) {
@@ -1896,12 +1914,13 @@ fn tell_default(wines: &Wines) {
 
             if let Some(other) = other {
                 hint!(
+                    ui,
                     "run something with another one by using `stuva entry edit <package> <name> --wine {}`",
                     argument(&other.name)
                 );
             } else if used.is_none() {
                 tracing::info!("there is no Wine in your PATH nor any Proton in Steam");
-                hint!("use `stuva wine add` for one which is somewhere else");
+                hint!(ui, "use `stuva wine add` for one which is somewhere else");
             }
         }
     }

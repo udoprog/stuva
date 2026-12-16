@@ -34,18 +34,27 @@ mod windows;
 mod wine;
 
 use std::ffi::OsString;
+use std::fmt;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use clap::Parser;
+use fanfare::Severity;
+use fanfare::testing::{Described, DescribedResult, Recorder};
 use stuva::{Db, Opts, Runner, System, Ui};
 use terrarium::{Filesystem, MemoryFs};
+use tracing::Level;
 use tracing::instrument::WithSubscriber;
+use tracing_subscriber::filter::Targets;
+use tracing_subscriber::prelude::*;
 
 use crate::fixtures::{Item, program, tar_gz, tar_xz, tar_zst, target, zip};
 use crate::server::{Asset, Server};
 use crate::windows::{Id, windows_program, windows_program_with};
+
+/// What is hinted at when something is in the way.
+const REPLACE: &str = "use --force to replace what exists";
 
 /// Where everything is.
 const ROOT: &str = "/root";
@@ -125,11 +134,129 @@ struct Way {
     basic: bool,
 }
 
-#[derive(Debug)]
 struct Output {
     ok: bool,
     stdout: String,
+    /// The questions that were asked, as they were written.
+    asked: String,
+    /// The questions that were asked followed by everything that was described,
+    /// for what is not about anything in particular.
     stderr: String,
+    described: Described,
+}
+
+impl Output {
+    /// What was told to have been done, each with its details on the lines
+    /// after it.
+    fn notes(&self) -> Vec<&str> {
+        self.described.notes()
+    }
+
+    /// Whether something was told to have been done, going by how it starts.
+    /// What ends with a newline is all of the first line.
+    fn told(&self, start: &str) -> bool {
+        let notes = self.notes().into_iter();
+        notes
+            .map(|note| format!("{note}\n"))
+            .any(|note| note.starts_with(start))
+    }
+
+    /// Every hint, including those of warnings and errors.
+    fn hints(&self) -> Vec<&str> {
+        let described = &self.described;
+        let mut hints = described.hints();
+        hints.extend(described.warnings().iter().flat_map(|w| w.hints()));
+        hints.extend(described.diagnostics().iter().flat_map(|d| d.hints()));
+        hints
+    }
+
+    /// The errors which were shown, each followed by what caused it as `{:#}`
+    /// writes them, and ending with a newline.
+    fn errors(&self) -> Vec<String> {
+        let errors = self.described.diagnostics().into_iter();
+        let errors = errors.filter(|d| d.severity() == Severity::Error);
+
+        errors
+            .map(|error| {
+                let mut text = error.message().to_owned();
+
+                for note in error.notes() {
+                    text.push_str(": ");
+                    text.push_str(note);
+                }
+
+                text.push('\n');
+                text
+            })
+            .collect()
+    }
+
+    /// Make sure that only one line was told, and nothing else.
+    #[track_caller]
+    fn only_line(&self) {
+        let notes = self.notes();
+
+        let [note] = notes[..] else {
+            panic!("{self:#?}");
+        };
+
+        assert!(!note.contains('\n'), "{self:#?}");
+        assert!(self.hints().is_empty(), "{self:#?}");
+        assert!(self.warnings().is_empty(), "{self:#?}");
+        assert!(self.logged().is_empty(), "{self:#?}");
+        assert!(self.described.diagnostics().is_empty(), "{self:#?}");
+    }
+
+    /// Whether nothing was told, apart from the result.
+    fn told_nothing(&self) -> bool {
+        self.asked.is_empty()
+            && self.notes().is_empty()
+            && self.hints().is_empty()
+            && self.warnings().is_empty()
+            && self.logged().is_empty()
+            && self.described.diagnostics().is_empty()
+            && self.described.questions().is_empty()
+    }
+
+    /// Whether `text` is in what was told to have been done or was logged along
+    /// with it, each of which ends with a newline.
+    fn says(&self, text: &str) -> bool {
+        let notes = self.notes().into_iter().chain(self.logged());
+        notes
+            .map(|note| format!("{note}\n"))
+            .any(|note| note.contains(text))
+    }
+
+    /// What stuva logged to be shown along with what was done, such as how much
+    /// space was freed.
+    fn logged(&self) -> Vec<&str> {
+        let logs = self.described.logs().into_iter();
+        let logs =
+            logs.filter(|log| log.level() == Level::INFO && log.target().starts_with("stuva"));
+        logs.map(|log| log.message()).collect()
+    }
+
+    /// The warnings, whether they were given or logged.
+    fn warnings(&self) -> Vec<String> {
+        let described = &self.described;
+        let given = described
+            .warnings()
+            .into_iter()
+            .map(|w| w.message().to_owned());
+        let logs = described.logs().into_iter();
+        let logs = logs.filter(|log| log.level() == Level::WARN);
+        given
+            .chain(logs.map(|log| log.message().to_owned()))
+            .collect()
+    }
+}
+
+impl fmt::Debug for Output {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(f, "ok: {}", self.ok)?;
+        writeln!(f, "stdout:\n{}", self.stdout)?;
+        write!(f, "stderr:\n{}", self.stderr)
+    }
 }
 
 #[derive(Default, Clone)]
@@ -341,25 +468,52 @@ impl Env {
         }
 
         let opts = Opts::try_parse_from(["stuva"].iter().chain(&args)).unwrap();
-        let (stdout, stderr) = (Buffer::default(), Buffer::default());
+        let recorder = Recorder::new().errors(stuva::errors());
+        let questions = Buffer::default();
 
         let ui = match answers {
-            Some(answers) => Ui::with_answers(stdout.clone(), stderr.clone(), answers.as_bytes()),
-            None => Ui::with_output(stdout.clone(), stderr.clone()),
+            Some(answers) => Ui::with_answers(&recorder, questions.clone(), answers.as_bytes()),
+            None => Ui::with_output(&recorder, questions.clone()),
         };
 
-        let subscriber = stuva::subscriber(&opts, &system, &ui).unwrap();
+        let logs = Targets::new()
+            .with_default(Level::WARN)
+            .with_target("stuva", Level::INFO);
+        let subscriber =
+            tracing_subscriber::registry().with(recorder.log_layer().with_filter(logs));
 
-        let ok = stuva::run(opts, &system, &ui)
+        let ok = match stuva::run(opts, &system, &ui)
             .with_subscriber(subscriber)
-            .await;
+            .await
+        {
+            Ok(ok) => ok,
+            Err(error) => {
+                ui.error(&error);
+                false
+            }
+        };
+
+        drop(ui);
+        let described = recorder.end();
+
+        let mut stdout = Vec::new();
+
+        for result in described.results() {
+            if let DescribedResult::Data(data) = result {
+                stdout.extend_from_slice(data.bytes());
+            }
+        }
 
         self.check_stored(&args);
 
+        let asked = questions.take();
+
         Output {
             ok,
-            stdout: stdout.take(),
-            stderr: stderr.take(),
+            stdout: String::from_utf8(stdout).unwrap(),
+            stderr: format!("{asked}{described}"),
+            asked,
+            described,
         }
     }
 
@@ -372,7 +526,26 @@ impl Env {
     async fn fails(&self, args: &[&str], expected: &str) -> Output {
         let output = self.run(args).await;
         assert!(!output.ok, "{args:?}: {output:#?}");
-        assert!(output.stderr.contains(expected), "{args:?}: {output:#?}");
+
+        assert!(
+            expected.is_empty() || output.errors().iter().any(|error| error.contains(expected)),
+            "{args:?} does not fail with {expected:?}: {output:#?}"
+        );
+
+        output
+    }
+
+    /// The same as [`Env::fails`], with hints that start with each of `hints`.
+    async fn fails_hinting(&self, args: &[&str], expected: &str, hints: &[&str]) -> Output {
+        let output = self.fails(args, expected).await;
+
+        for hint in hints {
+            assert!(
+                output.hints().iter().any(|h| h.starts_with(hint)),
+                "{args:?} does not hint at {hint:?}: {output:#?}"
+            );
+        }
+
         output
     }
 
@@ -508,7 +681,7 @@ async fn life_cycle() {
     env.release("tool", "1.0.0");
 
     let output = env.ok(&["install", "owner/tool"]).await;
-    assert!(output.stderr.contains("✓ Installed tool 1.0.0 (tool)"));
+    assert!(output.told("Installed tool 1.0.0 (tool)"), "{output:#?}");
     assert!(!output.stderr.contains("PATH"), "{output:#?}");
     assert_eq!(output.stdout, "");
     assert_eq!(env.bin(), pairs(&[("tool", "tool/1.0.0/tool")]));
@@ -626,11 +799,8 @@ async fn leaves_others_alone() {
 
     env.put(env.path("bin/tool"), b"mine");
 
-    env.fails(
-        &["install", "owner/tool"],
-        "exists\nHint: use --force to replace what exists",
-    )
-    .await;
+    let output = env.fails(&["install", "owner/tool"], "exists").await;
+    assert_eq!(output.hints(), [REPLACE]);
     assert_eq!(env.read(env.path("bin/tool")), b"mine");
     assert_eq!(env.ok(&["list"]).await.stdout, "");
     assert!(!env.exists(env.package("tool")));
@@ -1292,11 +1462,11 @@ async fn prunes_old_versions() {
     env.ok(&["install", "owner/tool"]).await;
     assert_eq!(env.versions("tool").await.len(), 5);
 
-    env.fails(
-        &["prune", "other", "tool@1.0"],
-        "use `stuva remove tool@1.0`",
-    )
-    .await;
+    let output = env.fails(&["prune", "other", "tool@1.0"], "").await;
+    assert_eq!(
+        output.hints(),
+        ["use `stuva remove tool@1.0` to remove a specific version"]
+    );
     env.fails(&["prune", "other", "missing"], "missing is not installed")
         .await;
     assert_eq!(env.versions("other").await.len(), 3);
@@ -1304,16 +1474,14 @@ async fn prunes_old_versions() {
     // Each version is a program of 67 bytes, along with files of 6 and 8.
     let output = env.ok(&["prune", "tool"]).await;
     assert_eq!(
-        output.stderr,
-        "✓ Removed tool 1.0
-  removed directory /root/share/stuva/packages/tool/1.0
-✓ Removed tool 2.0
-  removed directory /root/share/stuva/packages/tool/2.0
-✓ Removed tool 3.0
-  removed directory /root/share/stuva/packages/tool/3.0
-· freed 243 B
-"
+        output.notes(),
+        [
+            "Removed tool 1.0\n  removed directory /root/share/stuva/packages/tool/1.0",
+            "Removed tool 2.0\n  removed directory /root/share/stuva/packages/tool/2.0",
+            "Removed tool 3.0\n  removed directory /root/share/stuva/packages/tool/3.0",
+        ]
     );
+    assert_eq!(output.logged(), ["freed 243 B"]);
     assert_eq!(env.versions("tool").await, ["4.0", "5.0"]);
     assert_eq!(env.versions("other").await.len(), 3);
     assert_eq!(env.bin().len(), 2);
@@ -1323,7 +1491,8 @@ async fn prunes_old_versions() {
     assert_eq!(env.versions("other").await, ["2.0", "3.0"]);
 
     let output = env.ok(&["prune"]).await;
-    assert_eq!(output.stderr, "· there is nothing to remove\n");
+    assert_eq!(output.notes(), [] as [&str; 0]);
+    assert_eq!(output.logged(), ["there is nothing to remove"]);
     env.ok(&["verify"]).await;
 }
 
@@ -1356,17 +1525,18 @@ async fn pruning_takes_archives_along() {
 
     env.configure("keep_archives = 0\n");
     let output = env.ok(&["prune"]).await;
+    let [note] = &output.notes()[..] else {
+        panic!("{output:#?}");
+    };
+    assert!(note.starts_with("Removed 1 file ("), "{output:#?}");
     assert!(
-        output.stderr.starts_with("✓ Removed 1 file ("),
+        note.contains("\n  removed file /root/cache/stuva/archives/"),
         "{output:#?}"
     );
-    assert!(
-        output
-            .stderr
-            .contains("\n  removed file /root/cache/stuva/archives/"),
-        "{output:#?}"
-    );
-    assert!(output.stderr.contains(" of it in the cache"), "{output:#?}");
+    let [freed] = &output.logged()[..] else {
+        panic!("{output:#?}");
+    };
+    assert!(freed.ends_with(" of it in the cache"), "{output:#?}");
     assert_eq!(env.cached(), [name("2.0"), name("3.0")]);
 
     // The same goes for what is removed by an update.
@@ -1422,18 +1592,16 @@ async fn updating_removes_old_versions() {
     // else is touched.
     env.release("tool", "4.0");
     let output = env.ok(&["update"]).await;
+    let notes = output.notes();
     assert!(
-        output.stderr.ends_with(
-            "✓ Installed tool 4.0, up from 3.0 (tool)
-✓ Removed tool 2.0
-  removed directory /root/share/stuva/packages/tool/2.0
-✓ Removed tool 3.0
-  removed directory /root/share/stuva/packages/tool/3.0
-· freed 162 B
-"
-        ),
+        notes.ends_with(&[
+            "Installed tool 4.0, up from 3.0 (tool)",
+            "Removed tool 2.0\n  removed directory /root/share/stuva/packages/tool/2.0",
+            "Removed tool 3.0\n  removed directory /root/share/stuva/packages/tool/3.0",
+        ]),
         "{output:#?}"
     );
+    assert_eq!(output.logged(), ["freed 162 B"]);
     assert_eq!(env.versions("tool").await, ["1.0", "4.0"]);
     assert_eq!(env.versions("other").await.len(), 3);
 
@@ -1512,21 +1680,25 @@ async fn warnings_show_what_can_be_done() {
     env.release("tool", "2.0");
 
     let output = env.ok(&["update"]).await;
-    let (_, shown) = output
-        .stderr
-        .split_once("warning: could not clean up old installs: ")
-        .unwrap();
+    let warnings = output.described.warnings();
+    let [warning] = &warnings[..] else {
+        panic!("{output:#?}");
+    };
 
     assert_eq!(
-        shown.lines().collect::<Vec<_>>(),
+        warning.message(),
+        "could not clean up old installs: tool 1.0 has changed since it was installed:\n  notes.txt (added)",
+    );
+    assert_eq!(
+        warning.hints(),
         [
-            "tool 1.0 has changed since it was installed:   notes.txt (added)",
-            "Hint: use `stuva files keep tool notes.txt` to keep what was added or changed in the version that is in use, or `stuva files ignore tool notes.txt` if it does not matter",
-            "Hint: use `stuva files edit tool` to choose for each of them",
-            "Hint: use `stuva prune tool --force` to remove it anyway",
-            "Hint: use `stuva prune` to try again",
+            "use `stuva files keep tool notes.txt` to keep what was added or changed in the version that is in use, or `stuva files ignore tool notes.txt` if it does not matter",
+            "use `stuva files edit tool` to choose for each of them",
+            "use `stuva prune tool --force` to remove it anyway",
         ]
     );
+    let again = "use `stuva prune` to try again";
+    assert!(output.described.hints().ends_with(&[again]), "{output:#?}");
 }
 
 /// What is asked about a project which is only for Windows.
@@ -1627,7 +1799,9 @@ async fn windows_is_asked_about_once() {
 
     // There is no one to ask.
     let args = ["install", "owner/vodka"];
-    let output = env.fails(&args, "use --platform windows").await;
+    let output = env
+        .fails_hinting(&args, "", &["use --platform windows"])
+        .await;
     assert!(output.stderr.contains("vodka-win64.zip"), "{output:#?}");
     assert!(!output.stderr.contains("[y/N]"), "{output:#?}");
 
@@ -1736,7 +1910,7 @@ async fn windows_from_a_file() {
     env.put(&path, vodka_zip(1));
     let path = path.to_str().unwrap();
 
-    env.fails(&["install", path], "use --platform windows")
+    env.fails_hinting(&["install", path], "", &["use --platform windows"])
         .await;
     let output = env.ok(&["inspect", path]).await;
     assert!(output.stdout.contains("--platform windows"), "{output:#?}");
@@ -1861,8 +2035,7 @@ async fn menu_entries_do_not_replace_others() {
         "windows",
         "--desktop",
     ];
-    env.fails(&args, "exists\nHint: use --force to replace what exists")
-        .await;
+    env.fails_hinting(&args, "exists", &[REPLACE]).await;
     assert_eq!(env.text(DESKTOP), "mine");
     assert!(env.bin().is_empty());
     assert_eq!(env.ok(&["list"]).await.stdout, "");

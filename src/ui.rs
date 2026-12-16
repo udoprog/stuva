@@ -1,48 +1,35 @@
 //! Feedback while work is in progress.
 //!
-//! Everything which wants to tell the user something goes through a [`Ui`],
-//! which owns the terminal on a thread of its own. Work is represented by a
-//! [`Task`], and what is logged through [`tracing`] arrives here as well (see
-//! [`crate::logging`]), so nothing ever writes over anything else.
-//!
-//! When the output is a terminal, tasks are shown with spinners and progress
-//! bars at the bottom of it, while what is done and logged scrolls by above
-//! them. Otherwise only the latter is written, one line at a time.
+//! Transitional: [`Ui`] is a bridge from what stuva reports onto the fanfare
+//! [`Scope`] that it is given, until commands are given a scope of their own.
+//! Questions and pickers are still asked here, while fanfare leaves the terminal
+//! to them.
 
 mod picker;
 mod render;
-mod term;
 mod theme;
 
 pub use self::picker::{AssetItem, PickedAsset, PickedRelease, ReleaseItem};
 pub use self::theme::{Role, Theme};
 
-use std::collections::VecDeque;
+use std::error::Error as StdError;
+use std::fmt;
 use std::io::{self, BufRead, BufReader, IsTerminal, Write};
+use std::iter;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use self::term::Term;
-use crate::error::{self, Error};
+use fanfare::{Data, Diagnostic, Scope, Step, Stream};
 
-/// How often what is shown is updated.
-const TICK: Duration = Duration::from_millis(80);
+use crate::error::{self, Error};
 
 /// What a line that is written tells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
-    Done,
-    Failed,
-    Error,
     Warn,
-    Info,
     /// What can be done next.
     Hint,
-    Debug,
-    Trace,
     /// Something that follows from the line before it, as do those below.
     Detail,
     Created,
@@ -66,14 +53,6 @@ pub struct Line {
 }
 
 impl Line {
-    fn hint(text: String) -> Self {
-        Self {
-            tone: Tone::Hint,
-            origin: None,
-            text,
-        }
-    }
-
     /// What is written to a terminal, or to something else with a theme that is
     /// plain.
     pub(crate) fn painted(&self, theme: Theme) -> String {
@@ -81,34 +60,13 @@ impl Line {
     }
 }
 
-enum Event {
-    /// Lines which belong together.
-    Lines(Vec<Line>),
-    Start(Arc<State>),
-    End(u64),
-    /// Leave the terminal alone until told to resume, and tell when that is.
-    Pause(Sender<()>),
-    Resume,
-    Close,
-}
-
 /// How far along a task is.
 struct Phase {
     /// What is being done, such as `Downloading`.
     verb: &'static str,
     started: Instant,
-    /// Whether what is counted are bytes, for which a rate makes sense.
+    /// Whether what is counted are bytes.
     bytes: bool,
-}
-
-/// The state of a task, shared with the thread which shows it.
-struct State {
-    id: u64,
-    subject: Mutex<String>,
-    phase: Mutex<Phase>,
-    done: AtomicU64,
-    /// Zero if it is not known.
-    total: AtomicU64,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -121,137 +79,71 @@ pub struct Ui {
     shared: Arc<Shared>,
 }
 
-/// Where things are written.
-struct Output {
-    out: Mutex<Box<dyn Write + Send>>,
-    err: Mutex<Box<dyn Write + Send>>,
-    /// What that which is written to each of them looks like.
-    out_theme: Theme,
-    err_theme: Theme,
-}
-
-impl Output {
-    /// Something which is not a terminal.
-    fn plain(out: impl Write + Send + 'static, err: impl Write + Send + 'static) -> Self {
-        Self {
-            out: Mutex::new(Box::new(out)),
-            err: Mutex::new(Box::new(err)),
-            out_theme: Theme::PLAIN,
-            err_theme: Theme::PLAIN,
-        }
-    }
-
-    fn line(&self, line: &Line) {
-        // There is nowhere left to report it if this fails.
-        _ = writeln!(lock(&self.err), "{}", render::painted(line, self.err_theme));
-    }
-
-    fn lines(&self, lines: &mut VecDeque<Line>) {
-        for line in lines.drain(..) {
-            self.line(&line);
-        }
-    }
-}
-
 /// Where answers to questions come from.
 type Input = Box<dyn BufRead + Send>;
 
 struct Shared {
-    output: Arc<Output>,
+    scope: Scope,
+    /// Where questions are written.
+    err: Mutex<Box<dyn Write + Send>>,
     /// Set if there is someone to ask.
     input: Option<Mutex<Input>>,
-    /// Whether stdin, stdout and stderr are a real terminal and `--plain` was
-    /// not passed.
+    /// Whether pickers can be drawn on the terminal.
     interactive: bool,
-    tx: Sender<Event>,
-    ids: AtomicU64,
     /// Whether to leave out the details of what is done.
     quiet: AtomicBool,
     /// Whether what is done is not really being done.
     dry_run: AtomicBool,
-    thread: Mutex<Option<JoinHandle<()>>>,
+    out_theme: Theme,
+    err_theme: Theme,
 }
 
 impl Ui {
-    /// Construct a new ui. Unless `plain` is set it is interactive if it has a
-    /// terminal to itself.
-    pub fn new(plain: bool) -> Self {
-        // Both have to be the terminal: the ui is drawn to standard error, but
-        // asking the terminal where the cursor is goes over standard output.
-        let interactive = !plain
-            && io::stdout().is_terminal()
-            && io::stderr().is_terminal()
-            && std::env::var_os("TERM").is_none_or(|term| term != "dumb");
-
-        let out_theme = Theme::new(!plain && io::stdout().is_terminal());
-        let err_theme = Theme::new(!plain && io::stderr().is_terminal());
-
+    /// Report to `scope`, asking questions in the terminal if there is one.
+    pub fn new(scope: &Scope) -> Self {
         // Questions are written to standard error.
         let asks = io::stdin().is_terminal() && io::stderr().is_terminal();
         let input = asks.then(|| Box::new(BufReader::new(io::stdin())) as Input);
 
-        let output = Output {
-            out: Mutex::new(Box::new(io::stdout())),
-            err: Mutex::new(Box::new(io::stderr())),
-            out_theme,
-            err_theme,
-        };
+        // Pickers ask the terminal where the cursor is over standard output.
+        let interactive = scope.is_live() && io::stdout().is_terminal();
 
-        Self::start(interactive, output, input)
+        Self::start(scope, interactive, Box::new(io::stderr()), input)
     }
 
-    /// Construct a ui which is not interactive, and writes to what is given
-    /// rather than to standard output and standard error.
-    pub fn with_output(out: impl Write + Send + 'static, err: impl Write + Send + 'static) -> Self {
-        Self::start(false, Output::plain(out, err), None)
+    /// Report to `scope`, with questions written to `err` and nobody to answer
+    /// them.
+    pub fn with_output(scope: &Scope, err: impl Write + Send + 'static) -> Self {
+        Self::start(scope, false, Box::new(err), None)
     }
 
     /// The same as [`Ui::with_output`], with the answers to anything that is
     /// asked being read from `input`.
     pub fn with_answers(
-        out: impl Write + Send + 'static,
+        scope: &Scope,
         err: impl Write + Send + 'static,
         input: impl BufRead + Send + 'static,
     ) -> Self {
-        Self::start(false, Output::plain(out, err), Some(Box::new(input)))
+        Self::start(scope, false, Box::new(err), Some(Box::new(input)))
     }
 
-    fn start(interactive: bool, output: Output, input: Option<Input>) -> Self {
-        let output = Arc::new(output);
-        let shared = output.clone();
-        let (tx, rx) = mpsc::channel();
-
-        // Failing to start the thread leaves nothing to receive what is sent,
-        // in which case lines are written directly.
-        let thread = thread::Builder::new()
-            .name(String::from("ui"))
-            .spawn(move || run(&rx, interactive, &shared))
-            .ok();
-
+    fn start(
+        scope: &Scope,
+        interactive: bool,
+        err: Box<dyn Write + Send>,
+        input: Option<Input>,
+    ) -> Self {
         Self {
             shared: Arc::new(Shared {
-                output,
+                out_theme: Theme::new(scope.is_colored(Stream::Stdout)),
+                err_theme: Theme::new(scope.is_colored(Stream::Stderr)),
+                scope: scope.clone(),
+                err: Mutex::new(err),
                 interactive: interactive && input.is_some(),
                 input: input.map(Mutex::new),
-                tx,
-                ids: AtomicU64::new(0),
                 quiet: AtomicBool::new(false),
                 dry_run: AtomicBool::new(false),
-                thread: Mutex::new(thread),
             }),
-        }
-    }
-
-    /// Write a line.
-    pub(crate) fn line(&self, line: Line) {
-        self.lines(vec![line]);
-    }
-
-    /// Write lines without anything else in between them.
-    fn lines(&self, lines: Vec<Line>) {
-        if let Err(mpsc::SendError(Event::Lines(lines))) = self.shared.tx.send(Event::Lines(lines))
-        {
-            self.shared.output.lines(&mut lines.into());
         }
     }
 
@@ -268,35 +160,46 @@ impl Ui {
     /// Tell that something is done, followed by the details of it unless those
     /// are not wanted.
     pub(crate) fn done_with(&self, text: impl Into<String>, details: Vec<Line>) {
-        let mut text = text.into();
+        self.note(&self.shared.scope, text.into(), details);
+    }
 
+    fn note(&self, scope: &Scope, mut text: String, details: Vec<Line>) {
         if self.shared.dry_run.load(Ordering::Relaxed) {
             text.insert_str(0, "Dry run: ");
         }
 
-        let mut lines = vec![Line {
-            tone: Tone::Done,
-            origin: None,
-            text,
-        }];
-
         if !self.shared.quiet.load(Ordering::Relaxed) {
-            lines.extend(details);
+            for line in details {
+                text.push('\n');
+                text.push_str(&line.painted(Theme::PLAIN));
+            }
         }
 
-        self.lines(lines);
+        scope.note(text);
     }
 
-    /// Write the result of a command, where there might not be anyone left to
-    /// read it. The ui has to be closed.
+    /// Tell what the user can do next.
+    pub(crate) fn hint(&self, hint: impl fmt::Display) {
+        self.shared.scope.hint(hint);
+    }
+
+    /// Warn about an error, with what can be done about it.
+    pub(crate) fn warn(&self, warning: impl fmt::Display, error: &Error) {
+        let mut warning = self.shared.scope.warning(warning);
+
+        for hint in error::hints(error) {
+            warning = warning.hint(hint);
+        }
+    }
+
+    /// Write the result of a command.
     pub(crate) fn print(&self, text: &str) {
         self.print_bytes(text.as_bytes());
     }
 
     /// The same for what does not have to be text, such as paths.
     pub(crate) fn print_bytes(&self, data: &[u8]) {
-        let mut out = lock(&self.shared.output.out);
-        _ = out.write_all(data).and_then(|()| out.flush());
+        self.shared.scope.print(Data::new(data));
     }
 
     /// Whether an interactive TUI prompt can be shown on the terminal.
@@ -328,16 +231,8 @@ impl Ui {
         };
 
         let _guard = lock(input);
-        let (tx, rx) = mpsc::channel();
-
-        if self.shared.tx.send(Event::Pause(tx)).is_ok() {
-            _ = rx.recv();
-        }
-
-        let result = picker::run(title, tag, items, initial_selected, self.theme());
-
-        _ = self.shared.tx.send(Event::Resume);
-        result
+        let _terminal = self.shared.scope.interactive().reads_input();
+        picker::run(title, tag, items, initial_selected, self.theme())
     }
 
     /// Show an inline TUI picker to select a release and confirm an update
@@ -357,32 +252,15 @@ impl Ui {
         };
 
         let _guard = lock(input);
-        let (tx, rx) = mpsc::channel();
-
-        if self.shared.tx.send(Event::Pause(tx)).is_ok() {
-            _ = rx.recv();
-        }
-
-        let result = picker::run_release(title, items, initial_selected, self.theme());
-
-        _ = self.shared.tx.send(Event::Resume);
-        result
+        let _terminal = self.shared.scope.interactive().reads_input();
+        picker::run_release(title, items, initial_selected, self.theme())
     }
 
-    /// Write plain text to standard error, pausing active tasks first.
+    /// Write plain text to standard error, while nothing else is drawn.
     pub(crate) fn write_err(&self, text: &str) {
-        let (tx, rx) = mpsc::channel();
-
-        if self.shared.tx.send(Event::Pause(tx)).is_ok() {
-            _ = rx.recv();
-        }
-
-        {
-            let mut err = lock(&self.shared.output.err);
-            _ = err.write_all(text.as_bytes()).and_then(|()| err.flush());
-        }
-
-        _ = self.shared.tx.send(Event::Resume);
+        let _terminal = self.shared.scope.interactive();
+        let mut err = lock(&self.shared.err);
+        _ = err.write_all(text.as_bytes()).and_then(|()| err.flush());
     }
 
     /// Write the guided GitHub token setup instructions to standard error.
@@ -403,16 +281,8 @@ impl Ui {
             let styled = self.theme().paint(Role::Strong, &sanitize(prompt));
 
             let _guard = lock(input);
-            let (tx, rx) = mpsc::channel();
-
-            if self.shared.tx.send(Event::Pause(tx)).is_ok() {
-                _ = rx.recv();
-            }
-
-            let result = read_secret_tty(&styled, &self.shared.output.err);
-
-            _ = self.shared.tx.send(Event::Resume);
-            return result;
+            let _terminal = self.shared.scope.interactive().reads_input();
+            return read_secret_tty(&styled, &self.shared.err);
         }
 
         match self.prompt(|ask| ask(prompt))? {
@@ -507,25 +377,18 @@ impl Ui {
     /// Leave the terminal to something else for as long as `f` runs.
     pub(crate) fn suspend<T>(&self, f: impl FnOnce() -> T) -> T {
         let _guard = self.shared.input.as_ref().map(lock);
-        let (tx, rx) = mpsc::channel();
-
-        if self.shared.tx.send(Event::Pause(tx)).is_ok() {
-            _ = rx.recv();
-        }
-
-        let out = f();
-        _ = self.shared.tx.send(Event::Resume);
-        out
+        let _terminal = self.shared.scope.interactive();
+        f()
     }
 
     /// The theme of what is written to standard error, as questions are.
     pub(crate) fn theme(&self) -> Theme {
-        self.shared.output.err_theme
+        self.shared.err_theme
     }
 
     /// The theme of what is written to standard output, for [`Ui::print`].
     pub(crate) fn out_theme(&self) -> Theme {
-        self.shared.output.out_theme
+        self.shared.out_theme
     }
 
     /// Ask whether to stow an archive that has no automatically discovered
@@ -595,16 +458,11 @@ impl Ui {
         };
 
         let mut input = lock(input);
-        let (tx, rx) = mpsc::channel();
-
-        // Fails once nothing is being shown, which is just as well.
-        if self.shared.tx.send(Event::Pause(tx)).is_ok() {
-            _ = rx.recv();
-        }
+        let _terminal = self.shared.scope.interactive().reads_input();
 
         let result = f(&mut |text| {
             {
-                let mut err = lock(&self.shared.output.err);
+                let mut err = lock(&self.shared.err);
                 write!(err, "{text}").and_then(|()| err.flush())?;
             }
 
@@ -613,30 +471,46 @@ impl Ui {
             Ok((read > 0).then(|| answer.trim().to_owned()))
         });
 
-        _ = self.shared.tx.send(Event::Resume);
         result.map(Some)
     }
 
-    /// Stop showing things and write an error, which can be several lines
-    /// long. What can be done about it comes last.
+    /// Show an error without ending the run, along with what caused it and what
+    /// can be done about it.
     pub fn error(&self, error: &Error) {
-        self.close();
+        let mut diagnostic = Diagnostic::error(error);
+        let mut previous = error.to_string();
 
-        let text = format!("{error:#}");
-        let text = text.lines().map(sanitize).collect::<Vec<_>>().join("\n");
-        let prefix = self.theme().paint_mark(Role::Bad, "error:");
-        _ = writeln!(lock(&self.shared.output.err), "{prefix} {text}");
+        for cause in iter::successors(error.source(), |&cause| cause.source()) {
+            let cause = cause.to_string();
+
+            if cause != previous {
+                diagnostic = diagnostic.note(&cause);
+            }
+
+            previous = cause;
+        }
 
         for hint in error::hints(error) {
-            self.shared.output.line(&Line::hint(hint));
+            diagnostic = diagnostic.hint(hint);
         }
+
+        self.shared.scope.emit(diagnostic);
+    }
+
+    /// Resolves once the user has asked for the run to stop.
+    pub(crate) async fn interrupted(&self) {
+        self.shared.scope.interrupt().wait_async().await;
     }
 
     /// Start a task, which is shown for as long as it is kept around.
     pub(crate) fn task(&self, verb: &'static str, subject: impl Into<String>) -> Task {
+        let subject = subject.into();
+        let step = self.shared.scope.step(&subject);
+
         let state = Arc::new(State {
-            id: self.shared.ids.fetch_add(1, Ordering::Relaxed),
-            subject: Mutex::new(subject.into()),
+            scope: Scope::clone(&step),
+            name: subject.clone(),
+            subject: Mutex::new(subject),
             phase: Mutex::new(Phase {
                 verb,
                 started: Instant::now(),
@@ -646,67 +520,113 @@ impl Ui {
             total: AtomicU64::new(0),
         });
 
-        _ = self.shared.tx.send(Event::Start(state.clone()));
+        state.show_activity();
 
         Task {
             ui: self.clone(),
+            step: Some(step),
             state,
+            failed: AtomicBool::new(false),
         }
     }
 
-    /// Stop showing things, leaving the terminal as it was found. Lines are
-    /// written directly from here on.
-    pub fn close(&self) {
-        _ = self.shared.tx.send(Event::Close);
+    /// Nothing is left to do here, since fanfare leaves the terminal as it was
+    /// found once the run is over.
+    pub fn close(&self) {}
+}
 
-        if let Some(thread) = lock(&self.shared.thread).take() {
-            _ = thread.join();
+/// The state of a task, shared with what counts its progress.
+struct State {
+    scope: Scope,
+    /// What its step is called.
+    name: String,
+    subject: Mutex<String>,
+    phase: Mutex<Phase>,
+    done: AtomicU64,
+    /// Zero if it is not known.
+    total: AtomicU64,
+}
+
+impl State {
+    fn show_activity(&self) {
+        let verb = lock(&self.phase).verb;
+        let subject = lock(&self.subject);
+
+        if *subject == self.name {
+            self.scope.activity(verb);
+        } else {
+            self.scope.activity(format_args!("{verb} {subject}"));
+        }
+    }
+
+    fn show_progress(&self) {
+        let done = self.done.load(Ordering::Relaxed);
+        let total = Some(self.total.load(Ordering::Relaxed)).filter(|total| *total > 0);
+
+        if lock(&self.phase).bytes {
+            self.scope.progress_bytes(done, total);
+        } else {
+            let done = usize::try_from(done).unwrap_or(usize::MAX);
+            let total = total.map(|total| usize::try_from(total).unwrap_or(usize::MAX));
+            self.scope.progress(done, total);
         }
     }
 }
 
-/// Something that takes a while.
+/// Something that takes a while, which is a fanfare step.
 pub struct Task {
     ui: Ui,
+    step: Option<Step>,
     state: Arc<State>,
+    failed: AtomicBool,
 }
 
 impl Task {
     /// Change who or what the task is about.
     pub fn subject(&self, subject: impl Into<String>) {
         *lock(&self.state.subject) = subject.into();
+        self.state.show_activity();
     }
 
     /// Move on to something else, the extent of which is not known.
     pub fn phase(&self, verb: &'static str) {
         self.enter(verb, 0, false);
+        self.state.scope.clear_progress();
     }
 
     /// Move on to something that deals with a number of things.
     pub fn items(&self, verb: &'static str, total: usize) {
         self.enter(verb, total as u64, false);
+        self.state.show_progress();
     }
 
     /// Move on to something that deals with a number of bytes, which is zero
     /// if it is not known.
     pub fn bytes(&self, verb: &'static str, total: u64) {
         self.enter(verb, total, true);
+        self.state.show_progress();
     }
 
     fn enter(&self, verb: &'static str, total: u64, bytes: bool) {
-        let mut phase = lock(&self.state.phase);
-        self.state.done.store(0, Ordering::Relaxed);
-        self.state.total.store(total, Ordering::Relaxed);
-        *phase = Phase {
-            verb,
-            started: Instant::now(),
-            bytes,
-        };
+        {
+            let mut phase = lock(&self.state.phase);
+            self.state.done.store(0, Ordering::Relaxed);
+            self.state.total.store(total, Ordering::Relaxed);
+
+            *phase = Phase {
+                verb,
+                started: Instant::now(),
+                bytes,
+            };
+        }
+
+        self.state.show_activity();
     }
 
     /// Count some progress.
     pub fn advance(&self, amount: u64) {
         self.state.done.fetch_add(amount, Ordering::Relaxed);
+        self.state.show_progress();
     }
 
     /// A handle to count progress with from another thread.
@@ -719,6 +639,7 @@ impl Task {
     /// Set the progress, for when it is counted elsewhere.
     pub fn set(&self, done: u64) {
         self.state.done.store(done, Ordering::Relaxed);
+        self.state.show_progress();
     }
 
     /// The time since the current phase started.
@@ -734,26 +655,20 @@ impl Task {
     /// Tell that a part of the task is done, followed by the details of it
     /// unless those are not wanted.
     pub fn done_with(&self, text: impl Into<String>, details: Vec<Line>) {
-        self.ui.done_with(text, details);
+        self.ui.note(&self.state.scope, text.into(), details);
     }
 
     /// Tell that something has been put in the cache, which it is even if
     /// nothing else is changed.
     pub fn fetched(&self, text: impl Into<String>) {
-        self.ui.line(Line {
-            tone: Tone::Done,
-            origin: None,
-            text: text.into(),
-        });
+        self.state.scope.note(text.into());
     }
 
-    /// Tell that the task failed.
+    /// Tell that the task failed. Why is shown with the error it failed with,
+    /// so what is said here goes along with that.
     pub fn failed(&self, text: impl Into<String>) {
-        self.ui.line(Line {
-            tone: Tone::Failed,
-            origin: None,
-            text: text.into(),
-        });
+        self.state.scope.result(text.into());
+        self.failed.store(true, Ordering::Relaxed);
     }
 }
 
@@ -766,106 +681,20 @@ impl Counter {
     /// Count some progress.
     pub fn advance(&self, amount: u64) {
         self.state.done.fetch_add(amount, Ordering::Relaxed);
+        self.state.show_progress();
     }
 }
 
 impl Drop for Task {
     fn drop(&mut self) {
-        _ = self.ui.shared.tx.send(Event::End(self.state.id));
-    }
-}
-
-/// The main loop of the thread which owns the terminal.
-fn run(rx: &Receiver<Event>, interactive: bool, output: &Output) {
-    let mut tasks = Vec::<Arc<State>>::new();
-    let mut lines = VecDeque::new();
-    let mut interactive = interactive;
-    let mut term = None::<Term>;
-    let started = Instant::now();
-    let mut drawn = None::<Instant>;
-    let mut paused = false;
-
-    loop {
-        let event = if term.is_some() {
-            let wait = drawn.map_or(Duration::ZERO, |at| TICK.saturating_sub(at.elapsed()));
-
-            match rx.recv_timeout(wait) {
-                Ok(event) => Some(event),
-                Err(RecvTimeoutError::Timeout) => None,
-                Err(RecvTimeoutError::Disconnected) => break,
+        if let Some(step) = self.step.take() {
+            if self.failed.load(Ordering::Relaxed) {
+                step.fail();
+            } else {
+                step.ok();
             }
-        } else {
-            match rx.recv() {
-                Ok(event) => Some(event),
-                Err(..) => break,
-            }
-        };
-
-        let due = event.is_none();
-
-        match event {
-            Some(Event::Lines(new)) => lines.extend(new),
-            Some(Event::Start(task)) => tasks.push(task),
-            Some(Event::End(id)) => tasks.retain(|task| task.id != id),
-            Some(Event::Pause(ready)) => {
-                if let Some(mut term) = term.take() {
-                    _ = term.insert(&mut lines);
-                    _ = term.close();
-                }
-
-                output.lines(&mut lines);
-                paused = true;
-                _ = ready.send(());
-            }
-            Some(Event::Resume) => paused = false,
-            Some(Event::Close) => break,
-            None => {}
-        }
-
-        if paused {
-            continue;
-        }
-
-        if interactive && term.is_none() && !tasks.is_empty() {
-            // Not being able to is not worth failing over, or telling anyone
-            // about.
-            term = Term::open(output.err_theme).ok();
-            interactive = term.is_some();
-        }
-
-        let Some(open) = &mut term else {
-            output.lines(&mut lines);
-            continue;
-        };
-
-        // Lines are held back until it is time to draw, so that a flood of them
-        // does not make the terminal fall behind.
-        if !due && drawn.is_some_and(|at| at.elapsed() < TICK) {
-            continue;
-        }
-
-        let result = open.update(&mut lines, &tasks, started.elapsed());
-        drawn = Some(Instant::now());
-
-        if result.is_err() {
-            // The terminal is gone, or does something unexpected.
-            term = None;
-            interactive = false;
-            output.lines(&mut lines);
         }
     }
-
-    if paused {
-        // Interrupted in the middle of a question.
-        _ = writeln!(lock(&output.err));
-    }
-
-    if let Some(mut term) = term {
-        _ = term.insert(&mut lines);
-        _ = term.close();
-    }
-
-    output.lines(&mut lines);
 }
 
 fn read_secret_tty(prompt: &str, err: &Mutex<Box<dyn Write + Send>>) -> io::Result<Option<String>> {

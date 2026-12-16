@@ -10,8 +10,8 @@ use crate::editing::ENTRY;
 use crate::fixtures::{Item, program, tar_gz, tar_xz, tar_zst, zip};
 use crate::{Env, Output, icon, release_vodka, windows_program};
 
-const NOTHING: &str = "· nothing was changed, since this is a dry run\n";
-const ONLY_CACHED: &str = "· nothing was changed apart from the cache, since this is a dry run\n";
+const NOTHING: &str = "nothing was changed, since this is a dry run";
+const ONLY_CACHED: &str = "nothing was changed apart from the cache, since this is a dry run";
 
 /// Everything there is, which is a line for each file and row.
 #[derive(Debug, PartialEq, Eq)]
@@ -106,14 +106,15 @@ impl Env {
         let before = self.everything(is_cached);
 
         let args = [args, &["--dry-run"]].concat();
-        let mut output = self.run_with(&args, answers).await;
+        let output = self.run_with(&args, answers).await;
 
         let after = self.everything(is_cached);
         assert_eq!(before, after, "{args:?}: {output:#?}");
 
         let told = if is_cached { NOTHING } else { ONLY_CACHED };
-        assert_eq!(output.stderr.matches(told).count(), 1, "{output:#?}");
-        output.stderr = output.stderr.replace(told, "");
+        let logged = output.logged();
+        let count = logged.iter().filter(|line| **line == told).count();
+        assert_eq!(count, 1, "{output:#?}");
         output
     }
 
@@ -126,28 +127,54 @@ impl Env {
         let tried = self.tries(args, answers).await;
         let output = self.run_with(args, answers).await;
 
-        // That is only done once.
-        let told = |text: &str| {
-            text.lines()
-                .filter(|line| !line.starts_with("✓ Downloaded "))
-                .map(|line| format!("{}\n", line.replace("✓ Dry run: ", "✓ ")))
-                .collect::<String>()
-        };
-
-        assert_eq!(told(&tried.stderr), told(&output.stderr), "{args:?}");
+        assert_eq!(told(&tried), told(&output), "{args:?}");
         assert_eq!(tried.stdout, output.stdout, "{args:?}");
         assert_eq!(tried.ok, output.ok, "{args:?}");
 
+        let logged = output.logged();
+        assert!(!logged.contains(&NOTHING), "{output:#?}");
+        assert!(!logged.contains(&ONLY_CACHED), "{output:#?}");
+
         // All of it says that it was not done.
-        for line in tried.stderr.lines().filter(|line| line.starts_with('✓')) {
+        for note in tried.notes() {
             assert!(
-                line.starts_with("✓ Dry run: ") || line.starts_with("✓ Downloaded "),
+                note.starts_with("Dry run: ") || note.starts_with("Downloaded "),
                 "{tried:#?}"
             );
         }
 
         output
     }
+}
+
+/// What is told about something being done, which is the same whether it is
+/// only tried or not. What is downloaded is only told once.
+type Told = (
+    String,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+);
+
+fn told(output: &Output) -> Told {
+    let notes = output.notes().into_iter();
+    let notes = notes.filter(|note| !note.starts_with("Downloaded "));
+    let notes = notes.map(|note| note.strip_prefix("Dry run: ").unwrap_or(note));
+
+    let logged = output.logged().into_iter();
+    let logged = logged.filter(|line| ![NOTHING, ONLY_CACHED].contains(line));
+    let owned = |texts: Vec<&str>| texts.into_iter().map(str::to_owned).collect();
+
+    (
+        output.asked.clone(),
+        notes.map(str::to_owned).collect(),
+        logged.map(str::to_owned).collect(),
+        owned(output.hints()),
+        output.warnings(),
+        output.errors(),
+    )
 }
 
 const TOOL: &[&str] = &["bin/tool", "bin/other", ENTRY];
@@ -172,9 +199,7 @@ async fn without_anything_installed() {
     let output = env.tries(&["install", "owner/tool"], None).await;
     assert!(output.ok, "{output:#?}");
     assert!(
-        output.stderr.contains(
-            "✓ Dry run: Installed tool 1.0 (other, tool)\n  created link /root/bin/other\n"
-        ),
+        output.told("Dry run: Installed tool 1.0 (other, tool)\n  created link /root/bin/other\n"),
         "{output:#?}"
     );
     assert!(!env.exists(env.path("share")));
@@ -189,8 +214,9 @@ async fn without_anything_installed() {
     ] {
         let output = env.tries(args, None).await;
         assert!(!output.ok, "{output:#?}");
+        let errors = output.errors();
         assert!(
-            output.stderr.contains("tool is not installed"),
+            errors.iter().any(|e| e.contains("tool is not installed")),
             "{output:#?}"
         );
     }
@@ -213,11 +239,8 @@ async fn installing() {
     env.put(env.path("bin/other"), "mine");
 
     let output = env.does(&["install", "owner/tool"]).await;
-    assert!(
-        output
-            .stderr
-            .contains("Hint: use --force to replace what exists")
-    );
+    let hint = "use --force to replace what exists";
+    assert!(output.hints().contains(&hint), "{output:#?}");
     assert!(env.does(&["install", "owner/tool", "--force"]).await.ok);
     assert!(env.does(&["install", "owner/tool"]).await.ok);
     assert!(env.does(&["install", "owner/tool", "--stow"]).await.ok);
@@ -245,10 +268,7 @@ async fn answering() {
     let args = ["install", "owner/vodka"];
     // There are no lines between the questions.
     let output = env.tries(&args, Some("y\ny\n")).await;
-    assert!(
-        output.stderr.contains("✓ Dry run: Installed vodka 1.0"),
-        "{output:#?}"
-    );
+    assert!(output.told("Dry run: Installed vodka 1.0"), "{output:#?}");
     assert!(
         env.does_with(&args, Some("n\n"))
             .await
@@ -269,15 +289,17 @@ async fn updating() {
     let output = env.does(&["update"]).await;
     assert!(output.ok, "{output:#?}");
 
-    for expected in [
-        "kept saves/ (1 file) from 2.0",
-        "✓ Installed tool 3.0, up from 2.0",
-        "✓ Removed tool 1.0\n",
-        "freed ",
-        "tool 2.0 has changed since it was installed",
-    ] {
-        assert!(output.stderr.contains(expected), "{expected}: {output:#?}");
+    for expected in ["kept saves/ (1 file) from 2.0", "freed "] {
+        assert!(output.says(expected), "{expected}: {output:#?}");
     }
+
+    for expected in ["Installed tool 3.0, up from 2.0", "Removed tool 1.0\n"] {
+        assert!(output.told(expected), "{expected}: {output:#?}");
+    }
+
+    let warnings = output.warnings();
+    let expected = "tool 2.0 has changed since it was installed";
+    assert!(warnings.iter().any(|w| w.contains(expected)), "{output:#?}");
 
     assert!(env.does(&["update"]).await.ok);
 }
@@ -292,13 +314,17 @@ async fn switching() {
     // Not even what programs have saved is touched if something is in the way.
     let before = env.everything(true);
     let output = env.does(&["use", "tool@1.0"]).await;
-    assert!(output.stderr.contains("/root/bin/other exists"));
+    let errors = output.errors();
+    assert!(
+        errors.iter().any(|e| e.contains("/root/bin/other exists")),
+        "{output:#?}"
+    );
     assert_eq!(env.everything(true), before);
 
     let output = env.does(&["use", "tool@1.0", "--force"]).await;
     assert!(output.ok, "{output:#?}");
-    assert!(output.stderr.contains("kept saves/ (1 file) from 2.0"));
-    assert!(output.stderr.contains("version: 2.0 -> 1.0"));
+    assert!(output.says("kept saves/ (1 file) from 2.0"), "{output:#?}");
+    assert!(output.says("version: 2.0 -> 1.0"), "{output:#?}");
     assert_eq!(env.read(env.package("tool/1.0/saves/a")), b"a");
 }
 
@@ -320,10 +346,7 @@ async fn entrypoints() {
     ];
     let output = env.does(&args).await;
     assert!(output.ok, "{output:#?}");
-    assert!(
-        output.stderr.contains("icon of m: default -> "),
-        "{output:#?}"
-    );
+    assert!(output.says("icon of m: default -> "), "{output:#?}");
 
     for args in [
         &["entry", "edit", "tool", "m", "--title", "More"][..],
@@ -366,7 +389,7 @@ async fn classifying() {
     ] {
         let output = env.does(args).await;
         assert!(output.ok, "{output:#?}");
-        assert!(output.stderr.contains("link /root/bin/more"), "{output:#?}");
+        assert!(output.says("link /root/bin/more"), "{output:#?}");
     }
 }
 
@@ -404,7 +427,7 @@ async fn removing() {
         "  removed icon /root/share/stuva/",
         "  removed directory /root/share/stuva/packages/vodka/1.0\n",
     ] {
-        assert!(output.stderr.contains(expected), "{expected}: {output:#?}");
+        assert!(output.says(expected), "{expected}: {output:#?}");
     }
 }
 
@@ -413,18 +436,13 @@ async fn pruning() {
     let env = versions().await;
     env.configure("keep_versions = 1\nkeep_archives = 0\n");
     let output = env.does(&["prune"]).await;
-    assert!(
-        output.stderr.contains("✓ Removed tool 1.0\n"),
-        "{output:#?}"
-    );
-    assert!(output.stderr.contains("✓ Removed 1 file ("), "{output:#?}");
+    assert!(output.told("Removed tool 1.0\n"), "{output:#?}");
+    assert!(output.told("Removed 1 file ("), "{output:#?}");
     assert_eq!(env.cached().len(), 1);
 
     let output = env.does(&["cache", "clear"]).await;
     assert!(
-        output
-            .stderr
-            .contains(" from the cache\n  removed file /root/cache/stuva/archives/"),
+        output.says(" from the cache\n  removed file /root/cache/stuva/archives/"),
         "{output:#?}"
     );
     assert!(env.cached().is_empty());
@@ -447,7 +465,7 @@ async fn verifying() {
 
     let output = env.does(&["verify"]).await;
     assert!(
-        output.stderr.contains("✓ Corrected what vodka 1.0 exposes"),
+        output.told("Corrected what vodka 1.0 exposes"),
         "{output:#?}"
     );
     assert!(output.stdout.contains("tool 2.0: changed\n"), "{output:#?}");
@@ -494,10 +512,7 @@ async fn large_files() {
             .does(&["install", path, "--entry", "launcher.exe"])
             .await;
         assert!(output.ok, "{output:#?}");
-        assert!(
-            output.stderr.contains("created desktop entry"),
-            "{output:#?}"
-        );
+        assert!(output.says("created desktop entry"), "{output:#?}");
     }
 }
 

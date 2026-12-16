@@ -69,7 +69,7 @@ async fn stowing_exposes_nothing() {
     assert!(output.stderr.contains("use --stow to"), "{output:#?}");
 
     let output = env.ok(&["install", "owner/kit", "--stow"]).await;
-    assert!(output.stderr.contains("✓ Stowed kit 1.0\n"), "{output:#?}");
+    assert!(output.told("Stowed kit 1.0\n"), "{output:#?}");
     assert!(
         output.stderr.contains("use `stuva entry add kit <path>`"),
         "{output:#?}"
@@ -85,10 +85,7 @@ async fn stowing_exposes_nothing() {
     // Which is remembered, even for what could be exposed.
     env.kit("2.0", &["kit"]);
     let output = env.ok(&["update"]).await;
-    assert!(
-        output.stderr.contains("✓ Stowed kit 2.0, up from 1.0\n"),
-        "{output:#?}"
-    );
+    assert!(output.told("Stowed kit 2.0, up from 1.0\n"), "{output:#?}");
     assert!(env.bin().is_empty());
     let output = env.ok(&["inspect", "owner/kit"]).await;
     assert!(output.stdout.contains("\nexposes nothing\n"), "{output:#?}");
@@ -131,10 +128,7 @@ async fn interactive_install_asks_to_stow_when_no_entrypoints_found() {
     let accepted = env.answer(&["install", "owner/kit"], "\n").await;
     assert!(accepted.ok, "{accepted:#?}");
     assert!(accepted.stderr.contains("[Y/n]"), "{accepted:#?}");
-    assert!(
-        accepted.stderr.contains("✓ Stowed kit 1.0\n"),
-        "{accepted:#?}"
-    );
+    assert!(accepted.told("Stowed kit 1.0\n"), "{accepted:#?}");
     assert!(
         accepted.stderr.contains("use `stuva entry add kit <path>`"),
         "{accepted:#?}"
@@ -149,10 +143,7 @@ async fn interactive_install_asks_to_stow_when_no_entrypoints_found() {
     env.ok(&["remove", "kit"]).await;
     let explicit_yes = env.answer(&["install", "owner/kit"], "y\n").await;
     assert!(explicit_yes.ok, "{explicit_yes:#?}");
-    assert!(
-        explicit_yes.stderr.contains("✓ Stowed kit 1.0\n"),
-        "{explicit_yes:#?}"
-    );
+    assert!(explicit_yes.told("Stowed kit 1.0\n"), "{explicit_yes:#?}");
     assert!(env.exists(env.package("kit/1.0/tools/run")));
 }
 
@@ -190,7 +181,7 @@ async fn interactive_install_asks_for_missing_name_and_version() {
         "{installed:#?}"
     );
     assert!(
-        installed.stderr.contains("✓ Installed tool 1.2 (tool)\n"),
+        installed.told("Installed tool 1.2 (tool)\n"),
         "{installed:#?}"
     );
     assert_eq!(env.read(env.path("bin/tool")), program("1.2"));
@@ -209,10 +200,7 @@ async fn interactive_install_asks_for_missing_name_and_version() {
         ),
         "{both:#?}"
     );
-    assert!(
-        both.stderr.contains("✓ Installed mycli 2.0 (mycli)\n"),
-        "{both:#?}"
-    );
+    assert!(both.told("Installed mycli 2.0 (mycli)\n"), "{both:#?}");
     assert_eq!(env.read(env.path("bin/mycli")), program("2.0"));
 }
 
@@ -241,9 +229,7 @@ async fn interactive_entry_add_picks_from_candidates() {
     let added = env.answer(&["entry", "add", "kit"], "4\n").await;
     assert!(added.ok, "{added:#?}");
     assert!(
-        added
-            .stderr
-            .contains("✓ Added run to kit 1.0, which links to tools/run\n"),
+        added.told("Added run to kit 1.0, which links to tools/run\n"),
         "{added:#?}"
     );
     assert_eq!(env.read(env.path("bin/run")), program("1.0"));
@@ -253,18 +239,24 @@ async fn interactive_entry_add_picks_from_candidates() {
 async fn stowing_still_needs_to_be_safe() {
     let env = Env::new().await;
 
-    for (file, item, expected) in [
+    for (file, item, expected, hints) in [
         (
             "bad-1.0.tar.gz",
             Item::Raw("../x", b"x"),
             "can't be unpacked",
+            &[][..],
         ),
-        ("bad.tar.gz", Item::File("x", b"x"), "use --as bad@"),
+        (
+            "bad.tar.gz",
+            Item::File("x", b"x"),
+            "could not install",
+            &["use --as bad@"],
+        ),
     ] {
         let path = env.path(file);
         env.put(&path, tar_gz(&[item, Item::File("y", b"y")]));
         let args = ["install", path.to_str().unwrap(), "--stow"];
-        env.fails(&args, expected).await;
+        env.fails_hinting(&args, expected, hints).await;
     }
 
     assert_eq!(env.ok(&["list"]).await.stdout, "");
@@ -277,8 +269,8 @@ async fn kinds_are_worked_out() {
     env.ok(&["install", "owner/kit", "--stow"]).await;
 
     let output = env.ok(&["entry", "add", "kit", "./tools/run"]).await;
-    let expected = "✓ Added run to kit 1.0, which links to tools/run\n";
-    assert!(output.stderr.contains(expected), "{output:#?}");
+    let expected = "Added run to kit 1.0, which links to tools/run\n";
+    assert!(output.told(expected), "{output:#?}");
     assert_eq!(env.read(env.path("bin/run")), program("1.0"));
 
     let args = ["entry", "add", "kit", "tools/go.sh", "--as", "go"];
@@ -339,7 +331,7 @@ async fn kinds_are_worked_out() {
     }
 
     let args = ["entry", "add", "kit", "extra/app.exe", "--no-desktop"];
-    env.fails(&args, "use `stuva entry edit kit app` to change it")
+    env.fails_hinting(&args, "", &["use `stuva entry edit kit app` to change it"])
         .await;
     assert!(env.exists(&desktop));
 
@@ -385,7 +377,12 @@ async fn explains_what_can_not_be_run() {
         let output = env.fails(args, "these look like programs:").await;
         let expected =
             "\n  extra/app.exe\n  tools/go.sh\n  tools/other\n  tools/other.sh\n  tools/run\n";
-        assert!(output.stderr.ends_with(expected), "{output:#?}");
+        let errors = output.errors();
+        let last = errors.last().map(String::as_str);
+        assert!(
+            last.is_some_and(|last| last.ends_with(expected)),
+            "{output:#?}"
+        );
     }
 
     for (path, expected) in [
@@ -405,8 +402,12 @@ async fn explains_what_can_not_be_run() {
 
     let args = ["entry", "add", "kit", "tools/run", "--as", "../run"];
     env.fails(&args, "can't be the name of a program").await;
-    env.fails(&["entry", "add", "kit@1.0", "tools/run"], "leave out")
-        .await;
+    env.fails_hinting(
+        &["entry", "add", "kit@1.0", "tools/run"],
+        "",
+        &["leave out which one it is"],
+    )
+    .await;
     env.fails(&["entry", "remove", "kit", "run"], "does not have any")
         .await;
     assert!(env.bin().is_empty());
@@ -482,7 +483,7 @@ async fn go_before_automatic_ones() {
     env.fails(&args, "belongs to tool").await;
     env.put(env.path("bin/mine"), b"mine");
     let args = ["entry", "add", "kit", "kit", "--as", "mine"];
-    env.fails(&args, "exists\nHint: use --force to replace what exists")
+    env.fails_hinting(&args, "exists", &["use --force to replace what exists"])
         .await;
     assert_eq!(env.read(env.path("bin/mine")), b"mine");
     assert_eq!(env.entries().await, "tool  tool  link  automatic  tool\n");
@@ -556,12 +557,17 @@ async fn updates_do_not_lose_any() {
     env.kit("2.0", &["extra/app.exe"]);
     env.release("tool", "2.0");
     let output = env.fails(&["update"], "would disappear with kit 2.0").await;
-    for expected in [
-        "\n  go.sh: there is no file at tools/go.sh\n  run: there is no file at tools/run\n",
-        "use --allow-missing go.sh --allow-missing run to",
-    ] {
-        assert!(output.stderr.contains(expected), "{output:#?}");
-    }
+    let expected =
+        "\n  go.sh: there is no file at tools/go.sh\n  run: there is no file at tools/run\n";
+    assert!(
+        output.errors().iter().any(|e| e.contains(expected)),
+        "{output:#?}"
+    );
+    let hint = "use --allow-missing go.sh --allow-missing run to";
+    assert!(
+        output.hints().iter().any(|h| h.starts_with(hint)),
+        "{output:#?}"
+    );
     assert_eq!(env.entries().await, before);
     assert!(env.text("bin/go.sh").contains("kit/1.1/tools/go.sh"));
     assert!(!env.exists(env.package("kit/2.0")));
@@ -570,8 +576,12 @@ async fn updates_do_not_lose_any() {
 
     // Some of them is not enough, and all of them are still named.
     let some = ["update", "--allow-missing", "run"];
-    env.fails(&some, "--allow-missing go.sh --allow-missing run")
-        .await;
+    env.fails_hinting(
+        &some,
+        "",
+        &["use --allow-missing go.sh --allow-missing run"],
+    )
+    .await;
     assert_eq!(env.entries().await, before);
 
     // One that is not missing does not matter.
@@ -609,7 +619,8 @@ async fn other_ways_to_switch_do_not_lose_any() {
         &["install", "owner/kit@v1.0", "--force"],
         &["install", "owner/kit@v1.0", "--stow"],
     ] {
-        env.fails(args, "use --allow-missing run").await;
+        env.fails_hinting(args, "", &["use --allow-missing run"])
+            .await;
         assert_eq!(env.bin(), before);
         env.verifies().await;
     }
@@ -669,9 +680,9 @@ async fn without_a_version_in_use() {
     assert!(env.bin().is_empty());
 
     assert!(env.entries().await.contains("kit  run    -  explicit"));
-    let expected =
-        "only installed: 1.0\nHint: use one of them first with `stuva use kit@<version>`";
-    env.fails(&["entry", "add", "kit", "tools/other"], expected)
+    let args = ["entry", "add", "kit", "tools/other"];
+    let hint = "use one of them first with `stuva use kit@<version>`";
+    env.fails_hinting(&args, "only installed: 1.0", &[hint])
         .await;
     env.ok(&["use", "kit@1.0"]).await;
     assert_eq!(env.commands(), ["app", "go.sh", "run"]);

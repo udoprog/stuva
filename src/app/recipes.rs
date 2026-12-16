@@ -171,15 +171,19 @@ impl App {
                 tracing::warn!(
                     "{name} is not used, since there is something wrong with it: {reason}"
                 );
-                hint!("{again}");
+                hint!(self.ui, "{again}");
             }
             State::Conflict(reason) => {
                 tracing::warn!("{name}: {reason}");
-                hint!("{again}");
+                hint!(self.ui, "{again}");
             }
             _ if recipe.disabled => {
                 tracing::info!("{name} is disabled");
-                hint!("use `stuva recipe enable {}` to use it", argument(name));
+                hint!(
+                    self.ui,
+                    "use `stuva recipe enable {}` to use it",
+                    argument(name)
+                );
             }
             _ => {}
         }

@@ -354,12 +354,13 @@ impl App {
             let chosen = match answer {
                 Some(true) => recommended,
                 Some(false) => {
-                    hint!("use `{give}` if you change your mind");
+                    hint!(self.ui, "use `{give}` if you change your mind");
                     Capabilities::NONE
                 }
                 None => {
                     tracing::info!("{name} might need {recommended} to work");
                     hint!(
+                        self.ui,
                         "use `{give}` to give it that, or `{}` to not be told again",
                         choose("--no-capabilities")
                     );
@@ -499,7 +500,7 @@ impl App {
 
         let Some(sudo) = sudo.filter(|_| agreed) else {
             tracing::warn!("the capabilities of {names} are not as chosen");
-            hint!("use this to change that: {command}");
+            hint!(self.ui, "use this to change that: {command}");
             return Ok(true);
         };
 
@@ -542,7 +543,7 @@ impl App {
 
         if !is_done {
             tracing::warn!("the capabilities of {names} are not as chosen");
-            hint!("use this to try again: {command}");
+            hint!(self.ui, "use this to try again: {command}");
         }
 
         Ok(is_done)

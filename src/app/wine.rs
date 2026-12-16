@@ -208,6 +208,7 @@ impl App {
         }
 
         hint!(
+            self.ui,
             "run something with it by using `stuva entry edit <package> <name> --wine {}`",
             argument(&wine.name)
         );
@@ -240,6 +241,7 @@ impl App {
         for (package, name) in users {
             tracing::info!("{name} in {package} still is run with {path}");
             hint!(
+                self.ui,
                 "use `stuva entry edit {} {} --wine {RUNNERS}` to change that",
                 argument(&package),
                 argument(&name)

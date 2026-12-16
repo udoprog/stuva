@@ -154,7 +154,6 @@ mod icon;
 mod identify;
 mod info;
 mod kept;
-mod logging;
 mod platform;
 mod recipe;
 mod report;
@@ -171,8 +170,7 @@ mod wine;
 
 pub use crate::cli::Opts;
 pub use crate::db::Db;
-pub use crate::error::Error;
-pub use crate::logging::{log_globally, subscriber};
+pub use crate::error::{Error, errors};
 pub use crate::system::{Env, RealRunner, Runner, System};
 pub use crate::ui::Ui;
 
@@ -183,16 +181,14 @@ const VERSION: &str = match option_env!("STUVA_VERSION") {
 };
 
 /// Run a command. Returns whether everything went well, with anything that did
-/// not having been written to `ui`, which is closed.
-pub async fn run(opts: Opts, system: &System, ui: &Ui) -> bool {
-    let result = cli::run(opts, system, ui).await;
-    ui.close();
-
-    match result {
-        Ok(ok) => ok,
-        Err(error) => {
-            ui.error(&error);
-            false
-        }
+/// not having been shown through `ui`, or the error it ended with.
+///
+/// It ends as soon as the user asks it to stop. Work which blocks can't be
+/// stopped, so it is not waited for, and what it leaves behind is cleaned up the
+/// next time around.
+pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool, Error> {
+    tokio::select! {
+        result = cli::run(opts, system, ui) => result,
+        () = ui.interrupted() => Err(Error::from(error::Message::Interrupted)),
     }
 }

@@ -141,8 +141,12 @@ async fn pick_command_sets_and_resets_pattern() {
 
     // What it was called before.
     for args in [&["asset", "tool"][..], &["asset", "tool", "--reset"]] {
-        env.fails(args, "Hint: use `stuva pick` to pick a file from a release")
-            .await;
+        env.fails_hinting(
+            args,
+            "",
+            &["use `stuva pick` to pick a file from a release"],
+        )
+        .await;
     }
     let info = env.ok(&["info", "tool"]).await.stdout;
     assert!(!info.contains("tool-*-portable.tar"), "{info}");

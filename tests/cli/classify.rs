@@ -6,7 +6,7 @@ use crate::editing::ENTRY;
 use crate::fixtures::{Item, program, tar_gz, target};
 use crate::info::{hints, split};
 use crate::server::Asset;
-use crate::{Env, icon, pairs, release_vodka};
+use crate::{Env, Output, icon, pairs, release_vodka};
 
 const SVG: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
 const OWN: &str = "share/applications/ed.desktop";
@@ -36,11 +36,11 @@ impl Env {
     }
 
     /// Classify something, and return what was told.
-    async fn classify(&self, args: &[&str]) -> String {
+    async fn classify(&self, args: &[&str]) -> Output {
         let output = self.ok(&[&["classify", "ed"], args].concat()).await;
         self.verifies().await;
         self.agrees().await;
-        output.stderr
+        output
     }
 
     /// What is used as the icon in the menu, as the file that it leads to.
@@ -98,20 +98,20 @@ async fn icons() {
     let env = installed().await;
     assert_eq!(env.menu_icon(), THEMED);
 
-    let text = env.classify(&["art/new.svg", "--as", "icon"]).await;
+    let output = env.classify(&["art/new.svg", "--as", "icon"]).await;
     assert!(
-        text.contains(
-            "✓ Classified art/new.svg in ed 1.0 as icon\n  class of art/new.svg: default -> icon\n"
+        output.told(
+            "Classified art/new.svg in ed 1.0 as icon\n  class of art/new.svg: default -> icon\n"
         ),
-        "{text}"
+        "{output:#?}"
     );
-    assert!(text.contains("changed desktop entry"), "{text}");
+    assert!(output.says("changed desktop entry"), "{output:#?}");
     assert_eq!(env.menu_icon(), "art/new.svg");
     let expected = "* icon 2000000 art/new.svg for ed, classified by you";
     assert_eq!(env.line("icon", "art/new.svg").await.unwrap(), expected);
 
-    let text = env.classify(&["art/new.svg", "--as", "icon"]).await;
-    assert!(text.contains("already is like that"), "{text}");
+    let output = env.classify(&["art/new.svg", "--as", "icon"]).await;
+    assert!(output.says("already is like that"), "{output:#?}");
 
     // Compared to the others by what those are shown to have.
     let shown = env.line("icon", THEMED).await.unwrap();
@@ -134,18 +134,18 @@ async fn icons() {
     env.classify(&[THEMED, "--as", "icon"]).await;
     assert!(env.exists(env.path(THEMED)));
 
-    let text = env.classify(&[THEMED, "--as", "none"]).await;
-    assert!(text.contains("icon -> none"), "{text}");
+    let output = env.classify(&[THEMED, "--as", "none"]).await;
+    assert!(output.says("icon -> none"), "{output:#?}");
     assert!(!env.exists(env.path(THEMED)));
     assert!(env.menu_icon().ends_with("stuva/icons/ed.svg"));
 
     let entry = ["entry", "edit", "ed", "ed", "--icon", "mine.svg"];
     env.put(env.path("mine.svg"), SVG);
     env.ok(&entry).await;
-    let text = env.classify(&["art/new.svg", "--as", "icon"]).await;
+    let output = env.classify(&["art/new.svg", "--as", "icon"]).await;
     assert!(
-        text.contains("nothing that is exposed is different"),
-        "{text}"
+        output.says("nothing that is exposed is different"),
+        "{output:#?}"
     );
     assert_eq!(env.menu_icon(), "stuva-ed");
 }
@@ -225,22 +225,22 @@ async fn programs() {
     }
 
     env.ok(&["entry", "remove", "ed", "w"]).await;
-    let text = env.classify(&["lib/worker", "--reset"]).await;
+    let output = env.classify(&["lib/worker", "--reset"]).await;
     assert!(
-        text.contains("nothing that is exposed is different"),
-        "{text}"
+        output.says("nothing that is exposed is different"),
+        "{output:#?}"
     );
-    let text = env.classify(&["lib/worker", "--as", "entry"]).await;
-    let hint = "Hint: use `stuva entry edit ed worker --reset` to get it back";
-    assert!(text.contains(hint), "{text}");
+    let output = env.classify(&["lib/worker", "--as", "entry"]).await;
+    let hint = "use `stuva entry edit ed worker --reset` to get it back";
+    assert!(output.hints().contains(&hint), "{output:#?}");
     env.ok(&["entry", "edit", "ed", "worker", "--reset"]).await;
     assert_eq!(env.commands(), ["ed", "worker"]);
 
     // What depends on a program goes with it, other than what the user named.
     env.ok(&["entry", "add", "ed", "bin/ed", "--as", "mine"])
         .await;
-    let text = env.classify(&["bin/ed", "--as", "none"]).await;
-    assert!(text.contains("mine still runs bin/ed"), "{text}");
+    let output = env.classify(&["bin/ed", "--as", "none"]).await;
+    assert!(output.says("mine still runs bin/ed"), "{output:#?}");
     assert_eq!(env.commands(), ["mine", "worker"]);
     assert!(!env.exists(env.path(OWN)));
     env.classify(&["bin/ed", "--reset"]).await;
@@ -482,8 +482,13 @@ async fn follows_the_version_in_use() {
     assert_eq!(env.commands(), ["ed", "worker"]);
 
     // What is only in another version can be told as well.
-    let text = env.classify(&["art/old.svg", "--as", "icon"]).await;
-    assert!(text.contains("it makes no difference to ed 3.0"), "{text}");
+    let output = env.classify(&["art/old.svg", "--as", "icon"]).await;
+    let warnings = output.warnings();
+    let expected = "it makes no difference to ed 3.0";
+    assert!(
+        warnings.iter().any(|w| w.starts_with(expected)),
+        "{output:#?}"
+    );
     env.classify(&["art/old.svg", "--reset"]).await;
 
     for args in [

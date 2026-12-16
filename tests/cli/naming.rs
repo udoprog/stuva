@@ -33,10 +33,7 @@ async fn stows_and_names() {
         "go=tools/go.sh",
     ];
     let output = env.ok(&args).await;
-    assert!(
-        output.stderr.contains("✓ Stowed kit 1.0 (go, run)\n"),
-        "{output:#?}"
-    );
+    assert!(output.told("Stowed kit 1.0 (go, run)\n"), "{output:#?}");
     assert!(!output.stderr.contains("entry add"), "{output:#?}");
 
     let expected =
@@ -57,7 +54,8 @@ async fn stows_and_names() {
     assert!(env.text("bin/go").contains("kit/2.0/tools/go.sh"));
 
     env.kit("3.0", &["tools/run"]);
-    env.fails(&["update"], "use --allow-missing go to").await;
+    env.fails_hinting(&["update"], "", &["use --allow-missing go to"])
+        .await;
 }
 
 #[tokio::test]
@@ -66,7 +64,7 @@ async fn names_along_with_automatic_ones() {
     env.kit("1.0", &["kit", "tools/run"]);
     let args = ["install", "owner/kit", "--entry", "tools/run"];
     let output = env.ok(&args).await;
-    assert!(output.stderr.contains("✓ Installed kit 1.0"), "{output:#?}");
+    assert!(output.told("Installed kit 1.0"), "{output:#?}");
     assert_eq!(
         env.entries().await,
         "kit  kit  link  automatic  kit\nkit  run  link  explicit   tools/run\n"
@@ -84,7 +82,7 @@ async fn naming_is_not_a_strategy() {
     let env = Env::new().await;
     env.kit("1.0", KIT);
     let args = ["install", "owner/kit", "--entry", "tools/run"];
-    env.fails(&args, "use --stow to only unpack it, and --entry")
+    env.fails_hinting(&args, "", &["use --stow to only unpack it, and --entry"])
         .await;
     nothing_is_left(&env).await;
 }
@@ -119,9 +117,11 @@ async fn nothing_is_installed_if_one_does_not_work() {
         ];
         let output = env.answer(&args, "y\n").await;
         assert!(!output.ok, "{output:#?}");
-        assert!(output.stderr.contains(expected), "{entry}: {output:#?}");
+        let errors = output.errors();
+        let has = |text: &str| errors.iter().any(|e| e.contains(text));
+        assert!(has(expected), "{entry}: {output:#?}");
         assert!(!output.stderr.contains("[y/N]"), "{entry}: {output:#?}");
-        assert_eq!(output.stderr.contains(programs), listed, "{output:#?}");
+        assert_eq!(has(programs), listed, "{output:#?}");
         nothing_is_left(&env).await;
     }
 
@@ -175,9 +175,7 @@ async fn adds_to_what_is_installed() {
     let first = ["install", "owner/kit@v1.0", "--entry", "tools/run"];
     let output = env.ok(&first).await;
     assert!(
-        output
-            .stderr
-            .contains("✓ Added run to kit 1.0, which was already installed\n"),
+        output.told("Added run to kit 1.0, which was already installed\n"),
         "{output:#?}"
     );
     assert_eq!(env.bin(), pairs(&[("run", "kit/1.0/tools/run")]));
@@ -213,13 +211,14 @@ async fn adds_to_what_is_installed() {
 
     let before = state(&env).await;
     let args = ["install", "owner/kit@v1.0", "--entry", "run=tools/other"];
-    env.fails(&args, "use `stuva entry edit kit run` to change it")
+    env.fails_hinting(&args, "", &["use `stuva entry edit kit run` to change it"])
         .await;
 
     // What somebody has removed is not linked to.
     env.remove(env.package("kit/1.0/tools/go.sh"));
     let args = ["install", "owner/kit@v1.0", "--entry", "tools/go.sh"];
-    env.fails(&args, "install it again with --force").await;
+    env.fails_hinting(&args, "", &["install it again with --force"])
+        .await;
     assert_eq!(state(&env).await, before);
     env.ok(&[&args[..], &["--force"]].concat()).await;
     assert_eq!(env.commands(), ["go.sh", "other", "run"]);
@@ -238,7 +237,7 @@ async fn does_not_take_what_belongs_to_others() {
     let args = [&install[..], &["tool=tools/run", "--force"]].concat();
     env.fails(&args, "belongs to tool").await;
     let args = [&install[..], &["mine=tools/run"]].concat();
-    env.fails(&args, "exists\nHint: use --force to replace what exists")
+    env.fails_hinting(&args, "exists", &["use --force to replace what exists"])
         .await;
 
     assert_eq!(state(&env).await, before);
@@ -256,7 +255,8 @@ async fn names_what_has_moved() {
     env.kit("2.0", &["bin2/run"]);
     let args = ["install", "owner/kit", "--entry", "bin2/run"];
     let before = state(&env).await;
-    env.fails(&args, "use --allow-missing run to").await;
+    env.fails_hinting(&args, "", &["use --allow-missing run to"])
+        .await;
     assert_eq!(state(&env).await, before);
 
     env.ok(&[&args[..], &["--allow-missing", "run"]].concat())

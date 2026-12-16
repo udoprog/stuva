@@ -48,7 +48,7 @@ use crate::entry::{
     self, Choices, Entrypoint, Entrypoints, Exposure, File, Missing, Modified, Names, Origin,
     Wanted,
 };
-use crate::error::{self, Command, Error, Message, Result, fail};
+use crate::error::{Command, Error, Message, Result, fail};
 use crate::expose::{self, Occupant, Ready, argument};
 use crate::fs::optional;
 use crate::github::{self, Github, Pick};
@@ -1121,7 +1121,7 @@ impl App {
         }
 
         for hint in &plan.hints {
-            hint!("{hint}");
+            hint!(self.ui, "{hint}");
         }
 
         forgotten(&name, &missing);
@@ -1155,7 +1155,10 @@ impl App {
         );
 
         if commands.is_empty() && options.previous.is_none() {
-            hint!("use `stuva entry add {name} <path>` to name something to run in it");
+            hint!(
+                self.ui,
+                "use `stuva entry add {name} <path>` to name something to run in it"
+            );
         }
 
         Ok(())
@@ -1835,7 +1838,10 @@ impl App {
         if let Some(asset_name) = picked_asset
             && install.asset.as_deref() != Some(asset_name.as_str())
         {
-            hint!("run `stuva install {repo} --force` to install {asset_name} now");
+            hint!(
+                self.ui,
+                "run `stuva install {repo} --force` to install {asset_name} now"
+            );
         }
 
         Ok(())
@@ -2899,9 +2905,13 @@ impl App {
         let arguments = kept::arguments(shown);
 
         hint!(
+            self.ui,
             "use `stuva files keep {name}{arguments}` to bring them along, or `stuva files ignore {name}{arguments}` if they do not matter"
         );
-        hint!("use `stuva files edit {name}` to choose for each of them");
+        hint!(
+            self.ui,
+            "use `stuva files edit {name}` to choose for each of them"
+        );
     }
 
     /// Decide about what is added or changed in a package. What is kept is
@@ -3040,8 +3050,10 @@ impl App {
         };
 
         result.await.unwrap_or_else(|e| {
-            tracing::warn!("{name}: could not make what is exposed again: {e:#}");
-            error::log_hints(&e);
+            self.ui.warn(
+                format_args!("{name}: could not make what is exposed again: {e:#}"),
+                &e,
+            );
             Vec::new()
         })
     }
@@ -3872,7 +3884,10 @@ impl App {
         entry.choices.desktop = self.ask(question, task).await?;
 
         if entry.choices.desktop.is_none() {
-            hint!("use --desktop to add {name} to the menu of applications");
+            hint!(
+                self.ui,
+                "use --desktop to add {name} to the menu of applications"
+            );
         }
 
         Ok(())
@@ -4295,7 +4310,7 @@ impl App {
                     tracing::info!(
                         "{name} is not in the menu of applications, which is where {unused} used"
                     );
-                    hint!("use --desktop to add {name} to it");
+                    hint!(self.ui, "use --desktop to add {name} to it");
                 }
 
                 String::new()
@@ -4896,9 +4911,9 @@ impl App {
         }
 
         for e in errors {
-            tracing::warn!("could not clean up old installs: {e:#}");
-            error::log_hints(&e);
-            hint!("use `stuva prune` to try again");
+            self.ui
+                .warn(format_args!("could not clean up old installs: {e:#}"), &e);
+            hint!(self.ui, "use `stuva prune` to try again");
         }
     }
 
@@ -4964,7 +4979,10 @@ impl App {
                     Some((path, _, false)) => {
                         let Install { name, version, .. } = &install;
 
-                        hint!("use `stuva use {name}@{version}` to restore what it is run from");
+                        hint!(
+                            app.ui,
+                            "use `stuva use {name}@{version}` to restore what it is run from"
+                        );
                         Some(path)
                     }
                     _ => None,

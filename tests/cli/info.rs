@@ -467,14 +467,22 @@ async fn entries() {
 
     env.ok(&["entry", "remove", "vodka", "vodka"]).await;
     let get_back = "use `stuva entry edit vodka vodka --reset` to get it back";
-    env.fails(&["entry", "info", "vodka", "vodka"], get_back)
+    env.fails_hinting(&["entry", "info", "vodka", "vodka"], "", &[get_back])
         .await;
-    env.fails(&["entry", "info", "vodka"], "see `stuva entry list vodka`")
-        .await;
+    env.fails_hinting(
+        &["entry", "info", "vodka"],
+        "",
+        &["see `stuva entry list vodka`"],
+    )
+    .await;
     env.fails(&["entry", "info", "vodka", "no"], "not an entrypoint of")
         .await;
-    env.fails(&["entry", "info", "no"], "see `stuva entry list` for")
-        .await;
+    env.fails_hinting(
+        &["entry", "info", "no"],
+        "",
+        &["see `stuva entry list` for"],
+    )
+    .await;
     env.fails(&["entry", "info", "no", "start"], "no is not installed")
         .await;
 }
@@ -533,9 +541,13 @@ async fn entries_that_are_not_exposed() {
     env.release("run", "1.0");
     env.ok(&["install", "owner/run"]).await;
 
-    env.fails(
+    env.fails_hinting(
         &["entry", "info", "run"],
-        "several packages have run\nHint: use `stuva entry info kit run` for the one in kit\nHint: use `stuva entry info run run` for the one in run\n",
+        "several packages have run",
+        &[
+            "use `stuva entry info kit run` for the one in kit",
+            "use `stuva entry info run run` for the one in run",
+        ],
     )
     .await;
 
