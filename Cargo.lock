@@ -746,8 +746,6 @@ dependencies = [
 [[package]]
 name = "fanfare"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7d08c991f83155fcb3e3bbe6db061e87f27e7863f4f252a931fb7ba63ac7617"
 dependencies = [
  "because 0.2.3",
  "ctrlc",

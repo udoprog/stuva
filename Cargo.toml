@@ -67,3 +67,6 @@ string_slice = "deny"
 unreachable = "deny"
 todo = "deny"
 unimplemented = "deny"
+
+[patch.crates-io]
+fanfare = { path = "../fanfare" }
