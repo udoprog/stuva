@@ -2003,8 +2003,24 @@ async fn windows_from_a_file() {
     assert!(!output.ok, "{output:#?}");
     assert!(output.stderr.contains("declined"), "{output:#?}");
 
+    // Input which ends decides nothing about the menu, so it is asked again.
+    let output = env
+        .answer(&["install", path], &[(ASKS_WINDOWS, "yes")])
+        .await;
+    assert!(output.ok, "{output:#?}");
+    assert_eq!(output.asked, [ASKS_WINDOWS, ASKS_DESKTOP]);
+    let instead = "use --desktop to add vodka-launcher to the menu of applications";
+    let hints = output.hints();
+    assert_eq!(
+        hints.iter().filter(|h| **h == instead).count(),
+        1,
+        "{output:#?}"
+    );
+    assert!(!env.exists(env.path(DESKTOP)));
+
     let answers = [(ASKS_WINDOWS, "yes"), (ASKS_DESKTOP, "no")];
-    let output = env.answer(&["install", path], &answers).await;
+    let output = env.answer(&["install", path, "--force"], &answers).await;
+    assert_eq!(output.asked, [ASKS_DESKTOP], "{output:#?}");
     assert!(output.ok, "{output:#?}");
     assert_eq!(env.commands(), ["vodka", "vodka-launcher"]);
     assert!(!env.exists(env.path(DESKTOP)));

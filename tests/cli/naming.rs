@@ -152,6 +152,21 @@ async fn asks_about_the_menu() {
     assert!(env.exists(&desktop));
 
     env.ok(&["remove", "kit"]).await;
+
+    // Input which ends decides nothing, so it is asked again.
+    let output = env.answer(&args, &[]).await;
+    assert!(output.ok, "{output:#?}");
+    assert_eq!(output.asked, [MENU]);
+    let instead = "use --desktop to add app to the menu of applications";
+    let hints = output.hints();
+    assert_eq!(
+        hints.iter().filter(|h| **h == instead).count(),
+        1,
+        "{output:#?}"
+    );
+    assert!(!env.exists(&desktop));
+
+    env.ok(&["remove", "kit"]).await;
     let output = env.answer(&args, &[(MENU, "y")]).await;
     assert!(output.ok, "{output:#?}");
     assert_eq!(output.asked, [MENU]);

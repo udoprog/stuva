@@ -346,6 +346,11 @@ impl App {
 
             let choose = |option: &str| choose(package, &name, option);
             let give = choose(&format!("--capabilities {}", recommended.argument()));
+            let instead = format!(
+                "use `{give}` to give it that, or `{}` to not be told again",
+                choose("--no-capabilities")
+            );
+            let mut asked = false;
 
             let answer = match recommend {
                 Recommend::Ask if scope.can_ask() => {
@@ -361,9 +366,9 @@ impl App {
                     scope.note(text);
 
                     let question = format!("give {name} these capabilities?");
-                    let confirm =
-                        scope.confirm(question, format_args!("use `{give}` to give them"));
-                    Some(confirm.ask_or_async(false).await.context(Message::Asking)?)
+                    let confirm = scope.confirm(question, &instead);
+                    asked = true;
+                    confirm.try_ask_async().await.context(Message::Asking)?
                 }
                 Recommend::Ask | Recommend::Tell | Recommend::Ignore => None,
             };
@@ -376,11 +381,11 @@ impl App {
                 }
                 None => {
                     self.done(scope, format!("{name} might need {recommended} to work"));
-                    hint!(
-                        scope,
-                        "use `{give}` to give it that, or `{}` to not be told again",
-                        choose("--no-capabilities")
-                    );
+
+                    if !asked {
+                        scope.hint(&instead);
+                    }
+
                     continue;
                 }
             };

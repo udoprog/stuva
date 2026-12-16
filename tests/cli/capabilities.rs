@@ -108,17 +108,23 @@ async fn never_given_without_asking() {
     let expected = format!("none, but {NAMES} is recommended");
     assert_eq!(env.allowed("sniffnet").await, expected);
 
-    // Input which ends is a no, which says how to give them after all.
+    // Input which ends decides nothing, unlike a no, and says how to choose.
     let install = ["install", "owner/sniffnet", "--force"];
     let output = env.answer(&install, &[]).await;
     assert!(output.ok, "{output:#?}");
-    let give = "use `stuva entry edit sniffnet sniffnet --capabilities cap_net_admin,cap_net_raw` to give them";
-    assert!(output.hints().contains(&give), "{output:#?}");
-    assert_eq!(env.allowed("sniffnet").await, "none, as chosen");
+    assert_eq!(output.asked, [GIVE]);
+    let hints = output.hints();
+    let instead = "use `stuva entry edit sniffnet sniffnet --capabilities cap_net_admin,cap_net_raw` to give it that, or `stuva entry edit sniffnet sniffnet --no-capabilities` to not be told again";
+    assert_eq!(
+        hints.iter().filter(|h| **h == instead).count(),
+        1,
+        "{output:#?}"
+    );
+    assert_eq!(env.allowed("sniffnet").await, expected);
 
-    env.ok(&["entry", "edit", "sniffnet", "sniffnet", "--reset"])
-        .await;
+    // So it is asked again.
     let output = env.answer(&install, &[(GIVE, "")]).await;
+    assert_eq!(output.asked, [GIVE]);
     assert!(
         output.stderr.contains("if you change your mind"),
         "{output:#?}"

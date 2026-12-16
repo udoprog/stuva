@@ -374,7 +374,7 @@ impl App {
             let tell = &mut |text: String| scope_.note(text);
             let ask = &mut |question: &str| {
                 let input = scope_.input(question, &instead).default("");
-                input.ask_or("").context(Message::Asking)
+                input.ask_or("q").context(Message::Asking)
             };
 
             asking::ask(rows, tell, ask)

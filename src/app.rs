@@ -1463,8 +1463,9 @@ impl App {
         }
     }
 
-    /// Ask a question, which is `None` if there is no one to ask. Where the
-    /// input ends it is a no, and `instead` is shown as a hint.
+    /// Ask a question, which is `None` if there is no one to ask or the input
+    /// ends, so that nothing is decided. Where it was asked, `instead` has then
+    /// been shown as a hint.
     async fn ask(&self, question: String, instead: String, scope: &Scope) -> Result<Option<bool>> {
         if !scope.can_ask() {
             return Ok(None);
@@ -1472,8 +1473,7 @@ impl App {
 
         tell::phase(scope, "waiting");
         let confirm = scope.confirm(question, instead);
-        let answer = confirm.ask_or_async(false).await.context(Message::Asking)?;
-        Ok(Some(answer))
+        confirm.try_ask_async().await.context(Message::Asking)
     }
 
     /// Ask whether to stow an archive that has no automatically discovered
@@ -2519,12 +2519,14 @@ impl App {
 
                 let instead = format!("use --desktop to add {names} to the menu of applications");
 
-                if asks && desktop.is_none() {
+                let asked = asks && desktop.is_none() && scope.can_ask();
+
+                if asked {
                     let question = format!("add {names} to the menu of applications?");
                     desktop = self.ask(question, instead.clone(), scope).await?;
                 }
 
-                if desktop.is_none() {
+                if desktop.is_none() && !asked {
                     plan.hints.push(instead);
                 }
             }
@@ -4020,7 +4022,7 @@ impl App {
         let instead = format!("use --desktop to add {name} to the menu of applications");
         entry.choices.desktop = self.ask(question, instead.clone(), scope).await?;
 
-        if entry.choices.desktop.is_none() {
+        if entry.choices.desktop.is_none() && !scope.can_ask() {
             scope.hint(instead);
         }
 
