@@ -594,3 +594,39 @@ async fn failing_restores_everything() {
 
     assert!(failures > 4, "{failures}");
 }
+
+#[tokio::test]
+async fn tells_what_is_not_in_the_menu() {
+    let env = Env::new().await;
+    let items = [
+        Item::Program("bin/tool", program("1.0")),
+        Item::Program("bin/other", program("1.0")),
+        Item::File("share/applications/tool.desktop", DESKTOP),
+    ];
+    let archive = format!("tool-1.0-{}.tar.gz", target());
+    env.server.release(
+        "owner/tool",
+        "v1.0",
+        vec![Asset::new(&archive, tar_gz(&items))],
+    );
+    env.ok(&["install", "owner/tool"]).await;
+    env.ok(&["entry", "edit", "tool", "tool", "--as", "t"])
+        .await;
+    env.ok(&[
+        "entry",
+        "edit",
+        "tool",
+        "other",
+        "--as",
+        "tool",
+        "--desktop",
+    ])
+    .await;
+
+    let output = env.ok(&["rename", "tool", "mytool"]).await;
+    let expected = "tool is not in the menu of applications, since something else";
+    assert!(
+        output.warnings().iter().any(|w| w.starts_with(expected)),
+        "{output:#?}"
+    );
+}

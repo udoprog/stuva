@@ -702,3 +702,39 @@ async fn saving_after_being_killed_while_switching() {
 async fn saving_after_being_killed_while_installing_again() {
     saving_after(&["install", "owner/tool@v1.0", "--force"]).await;
 }
+
+#[tokio::test]
+async fn what_was_put_back_is_told_when_replacing_fails() {
+    let mut told = 0;
+
+    for after in 0..40 {
+        let env = Env::new().await;
+        env.release("tool", "1.0");
+        env.ok(&["install", "owner/tool"]).await;
+        env.release("tool", "2.0");
+        env.ok(&["update"]).await;
+
+        // Changed in both places, which there is a warning about.
+        env.put(env.current("tool").join("notes.txt"), "from current");
+        env.put(env.unpacked("tool/2.0/notes.txt"), "from the install");
+
+        env.fs.fail(after, 1);
+        let output = env.run(&["use", "tool@1.0"]).await;
+        env.fs.fail(0, 0);
+
+        let failed_to_replace = output
+            .stderr
+            .contains("creating /root/share/stuva/packages/tool/current");
+
+        if failed_to_replace {
+            let warnings = output.warnings();
+            assert!(
+                warnings.iter().any(|w| w.contains("was changed in both")),
+                "{after}: {output:#?}"
+            );
+            told += 1;
+        }
+    }
+
+    assert!(told > 0);
+}

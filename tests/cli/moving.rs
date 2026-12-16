@@ -572,3 +572,28 @@ async fn icons_that_are_gone() {
     env.ok(&["remove", "draw", "--force"]).await;
     assert!(env.fs.list(env.path("share/stuva/icons")).is_empty());
 }
+
+#[tokio::test]
+async fn warnings_are_told_once_when_corrected() {
+    let mut env = apps().await;
+    env.put(
+        env.path("a.svg"),
+        "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n",
+    );
+    env.ok(&["entry", "edit", "apps", "app", "--icon", "a.svg"])
+        .await;
+
+    for path in env.fs.list(env.path("share/stuva/assets/apps")) {
+        env.remove(&path);
+    }
+
+    env.move_to("/home/else");
+
+    let output = env.run(&["verify"]).await;
+    assert!(output.stderr.contains("Corrected"), "{output:#?}");
+    let warnings = output.warnings();
+    let gone = warnings
+        .iter()
+        .filter(|w| w.contains("is gone or has changed"));
+    assert_eq!(gone.count(), 1, "{output:#?}");
+}

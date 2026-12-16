@@ -344,13 +344,21 @@ impl App {
         self.dirs.packages.join(STAGING).join(name)
     }
 
-    /// Replace `current`. If this fails it is as it was.
-    pub(super) async fn replace(&self, mut replacing: Replacing, to: Target) -> Result<Replaced> {
+    /// Replace `current`. If this fails it is as it was, and what there is to
+    /// tell about getting ready for it is told in `scope`.
+    pub(super) async fn replace(
+        &self,
+        scope: &Scope,
+        mut replacing: Replacing,
+        to: Target,
+    ) -> Result<Replaced> {
         let dir = self.switching(&replacing.name);
         let current = self.dirs.current(&replacing.name);
         let fs = self.fs.clone();
+        // Kept here so that it is not lost if this fails.
+        let mut told = mem::take(&mut replacing.told);
 
-        run_blocking(move || {
+        let result = run_blocking(move || {
             let before = match &replacing.from {
                 Some(from) => Some(Tree::read(&*fs, &from.dir, &from.base(), &|_| {})?),
                 None => None,
@@ -387,7 +395,19 @@ impl App {
                 snapshot: built.snapshot,
             })
         })
-        .await
+        .await;
+
+        match result {
+            Ok(mut replaced) => {
+                told.append(mem::take(&mut replaced.replacing.told));
+                replaced.replacing.told = told;
+                Ok(replaced)
+            }
+            Err(e) => {
+                told.tell(scope);
+                Err(e)
+            }
+        }
     }
 
     /// Where something is while it is being switched.

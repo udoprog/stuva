@@ -9,7 +9,7 @@ use fanfare::Scope;
 use terrarium::Filesystem;
 
 use super::staging::Exposing;
-use super::{App, Before, path_text};
+use super::{App, Before, not_in_menu, path_text};
 
 use crate::blocking::run_blocking;
 use crate::db::{Install, InstallId, PackageRename, RewrittenChoice};
@@ -170,11 +170,13 @@ impl App {
                 };
 
                 let mut missing = Vec::new();
+                let mut left_out = Vec::new();
 
                 let mut main_prepared = match active {
                     Some(active) => {
                         let exposure = self.exposure_as(active, &to, main_entrypoints).await?;
                         missing = exposure.missing;
+                        left_out = exposure.left_out;
 
                         let dir = self.live(active).await?;
                         let install = if active.through_current {
@@ -373,6 +375,7 @@ impl App {
                     ));
                 }
 
+                not_in_menu(scope, &left_out);
                 self.done_with(scope, format!("Renamed {from} to {to}"), edits.describe());
                 Ok(())
             })

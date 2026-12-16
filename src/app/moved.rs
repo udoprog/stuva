@@ -17,7 +17,7 @@ use crate::error::{Error, Message, Result};
 use crate::expose::moved::{Correction, Exposed};
 use crate::expose::{self, Ready};
 use crate::strategy::LinkKind;
-use crate::tell;
+use crate::tell::{self, Told};
 
 /// The paths of what is for other directories than those in use, by what has
 /// them exposed.
@@ -35,11 +35,13 @@ impl App {
         let mut moved = Vec::new();
 
         for install in installs {
-            let correction = self.correction(scope, install).await?;
+            let (correction, told) = self.correction(install).await?;
 
+            // What has been moved is looked at again, and told about then.
             if correction.placed.is_some() {
                 moved.push(install);
             } else {
+                told.tell(scope);
                 stale.insert(install.id, correction.stale);
             }
         }
@@ -61,7 +63,8 @@ impl App {
                 continue;
             };
 
-            let mut correction = self.correction(scope, install).await?;
+            let (mut correction, told) = self.correction(install).await?;
+            told.tell(scope);
             let left = stale.entry(install.id).or_default();
             left.append(&mut correction.stale);
 
@@ -88,11 +91,11 @@ impl App {
     }
 
     /// Determine what to correct for an install, without changing anything.
-    async fn correction(&self, scope: &Scope, install: &Install) -> Result<Correction> {
+    async fn correction(&self, install: &Install) -> Result<(Correction, Told)> {
         let placed = self.db.exposed(install.id).await?;
 
         if placed.is_empty() {
-            return Ok(Correction::default());
+            return Ok((Correction::default(), Told::default()));
         }
 
         let exposed = Arc::new(Exposed {
@@ -109,32 +112,29 @@ impl App {
         };
 
         // What is missing from the package is told about on its own.
-        let ready = match self
-            .generate(scope, install, &exposed.install, entries)
-            .await
-        {
-            Ok(ready) => ready,
+        let (ready, told) = match self.generate(install, &exposed.install, entries).await {
+            Ok(generated) => generated,
             Err(e) => {
                 tracing::debug!(
                     "{}: could not generate what is exposed: {e:#}",
                     install.name
                 );
-                Arc::default()
+                Default::default()
             }
         };
 
-        run_blocking(move || Ok(exposed.correct(&ready))).await
+        let correction = run_blocking(move || Ok(exposed.correct(&ready))).await?;
+        Ok((correction, told))
     }
 
     /// Generate what an install exposes, with or without its desktop `entries`
     /// and the icons for those.
     async fn generate(
         &self,
-        scope: &Scope,
         install: &Install,
         exposes: &Path,
         entries: bool,
-    ) -> Result<Arc<[Ready]>> {
+    ) -> Result<(Arc<[Ready]>, Told)> {
         let name = &install.name;
         let entrypoints = self.db.entrypoints(name).await?;
         let Exposure {
@@ -146,7 +146,7 @@ impl App {
 
         let dir = self.live(install).await?;
         let files = self.db.files(install.id).await?;
-        self.prepare(scope, name, &dir, exposes, &files, (links, names))
+        self.prepare_untold(name, &dir, exposes, &files, (links, names))
             .await
     }
 

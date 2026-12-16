@@ -1050,7 +1050,7 @@ impl App {
                     snapshot: Snapshot::unpacked(unpacked_at),
                 };
 
-                switched = Some(self.replace(replacing, to).await?);
+                switched = Some(self.replace(scope, replacing, to).await?);
             }
 
             let placed = self.expose(scope, exposing).await?;
@@ -3231,8 +3231,24 @@ impl App {
         dir: &Path,
         install: &Path,
         files: &[FileRow],
-        (links, names): (Vec<Link>, Names),
+        exposure: (Vec<Link>, Names),
     ) -> Result<Arc<[Ready]>> {
+        let (ready, told) = self
+            .prepare_untold(name, dir, install, files, exposure)
+            .await?;
+        told.tell(scope);
+        Ok(ready)
+    }
+
+    /// Like `prepare`, but what there is to tell is left to the caller.
+    async fn prepare_untold(
+        &self,
+        name: &str,
+        dir: &Path,
+        install: &Path,
+        files: &[FileRow],
+        (links, names): (Vec<Link>, Names),
+    ) -> Result<(Arc<[Ready]>, Told)> {
         let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
         let name = name.to_owned();
         let (dir, install) = (dir.to_owned(), install.to_owned());
@@ -3253,10 +3269,7 @@ impl App {
             expose::prepare(&*fs, &dirs, &name, &from, &links, &names)
         })
         .await
-        .map(|(ready, told)| {
-            told.tell(scope);
-            Arc::from(ready)
-        })
+        .map(|(ready, told)| (Arc::from(ready), told))
     }
 
     /// Prepare to expose something that is in place already, without changing
@@ -3512,7 +3525,7 @@ impl App {
         let result = async {
             if let Some(replacing) = replacing {
                 let to = self.made_from(same).await?;
-                let replaced = self.replace(replacing, to).await?;
+                let replaced = self.replace(scope, replacing, to).await?;
 
                 if let Some(snapshot) = replaced.snapshot() {
                     install.snapshot = snapshot;
@@ -3805,7 +3818,7 @@ impl App {
         let result = async {
             if let Some(replacing) = replacing {
                 let to = self.made_from(install).await?;
-                switched = Some(self.replace(replacing, to).await?);
+                switched = Some(self.replace(scope, replacing, to).await?);
             }
 
             let placed = self.expose(scope, exposing).await?;
