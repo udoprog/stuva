@@ -961,28 +961,16 @@ async fn conflicts_do_not_move_what_is_kept(way: Way) {
     env.runs_in("2.0").await;
 }
 
-/// What an editor is given, which is put next to everything else.
-fn editing(env: &mut Env, script: &str) -> std::path::PathBuf {
-    let seen = std::env::temp_dir().join(format!(
-        "stuva-test-{}-{:p}",
-        std::process::id(),
-        &raw const *env
-    ));
-    let command = format!("f() {{ cat \"$1\" > '{}'; {script}; }}; f", seen.display());
-    env.vars.retain(|(name, _)| *name != "EDITOR");
-    env.vars.push(("EDITOR", command));
-    seen
-}
-
-fn take(path: &Path) -> String {
-    let text = std::fs::read_to_string(path).unwrap();
-    std::fs::remove_file(path).unwrap();
-    text
+/// Change a line, which has to be there.
+fn change_line(text: &str, line: &str, with: &str) -> String {
+    assert!(text.lines().any(|l| l == line), "{line:?} is not in {text}");
+    let lines = text.lines().map(|l| if l == line { with } else { l });
+    lines.map(|line| format!("{line}\n")).collect()
 }
 
 #[tokio::test]
 async fn decides_in_an_editor() {
-    let mut env = Env::new().await;
+    let env = Env::new().await;
     env.install_app().await;
     let edit = &["files", "edit", "app"];
     env.fails_hinting(
@@ -991,6 +979,7 @@ async fn decides_in_an_editor() {
         &["use `stuva files keep|ignore|forget app <path>` instead"],
     )
     .await;
+    assert!(env.editor.given().is_empty());
 
     env.ok(&["files", "keep", "app", "*.cfg"]).await;
     env.save("1.0/user.cfg", "1");
@@ -999,13 +988,19 @@ async fn decides_in_an_editor() {
     env.save("1.0/logs/b.log", "b");
     env.save("1.0/data/save #1", "1");
 
-    let change = "perl -pi -e 's{^(logs/\\s+)u\\b}{${1}i}; s{^(\"data/save #1\"\\s+)u\\b}{${1}k}; s{^(\\*\\.cfg\\s+)k\\b}{${1}u}' \"$1\"; echo 'cache/*.tmp ignore' >> \"$1\"";
-    let seen = editing(&mut env, change);
+    env.editing(|text| {
+        let text = change_line(text, "logs/ u", "logs/ i");
+        let text = change_line(&text, "\"data/save #1\" u", "\"data/save #1\" k");
+        let text = change_line(&text, "*.cfg k", "*.cfg u");
+        Some(text + "cache/*.tmp ignore\n")
+    });
 
     // Nothing is decided on if it is only tried out.
     let output = env.answer(&["files", "edit", "app", "--dry-run"], "").await;
     assert!(output.ok, "{output:#?}");
-    let text = take(&seen);
+    let [text] = &env.editor.given()[..] else {
+        panic!("{output:#?}");
+    };
     let rows = text.lines().filter(|line| !line.starts_with('#'));
 
     assert_eq!(
@@ -1027,31 +1022,37 @@ async fn decides_in_an_editor() {
     let output = env.answer(edit, "").await;
     let expected = "Keeping data/save #1; ignoring cache/*.tmp, logs; forgot about *.cfg in app\n  *.cfg: kept -> undecided\n  cache/*.tmp: undecided -> ignored\n  data/save #1: undecided -> kept\n  logs: undecided -> ignored\n";
     assert!(output.told(expected), "{output:#?}");
-    take(&seen);
 
     let expected = "app  1.0  undecided  modified  app.ini\napp  1.0  kept       added     data/save #1\napp  1.0  ignored    added     logs/a.log\napp  1.0  ignored    added     logs/b.log\napp  1.0  undecided  added     user.cfg\n";
     assert_eq!(env.ok(&["files", "ls"]).await.stdout, expected);
 
     // Neither leaving it as it is nor removing everything changes anything.
-    for script in ["true", "true > \"$1\""] {
-        let seen = editing(&mut env, script);
+    for empties in [false, true] {
+        env.editing(move |text| {
+            Some(match empties {
+                true => String::new(),
+                false => text.to_owned(),
+            })
+        });
+        env.editor.given();
         let output = env.answer(edit, "").await;
         assert!(output.ok, "{output:#?}");
         let same = "nothing was changed in app";
         assert!(output.stderr.contains(same), "{output:#?}");
-        assert!(take(&seen).contains("\nlogs "), "{script}");
+        let given = env.editor.given();
+        assert!(given.iter().any(|t| t.contains("\nlogs ")), "{given:?}");
         assert_eq!(env.ok(&["files", "ls"]).await.stdout, expected);
     }
 
     // Deciding on a directory applies to its files unless one has its own decision.
     env.save("1.0/mods/a.dll", "a");
     env.save("1.0/mods/b.dll", "b");
-    let override_file =
-        "perl -pi -e 's{^(mods/\\s+)u\\b}{${1}i}; s{^(mods/b\\.dll\\s+)u\\b}{${1}k}' \"$1\"";
-    let seen = editing(&mut env, override_file);
+    env.editing(|text| {
+        let text = change_line(text, "mods/ u", "mods/ i");
+        Some(change_line(&text, "mods/b.dll u", "mods/b.dll k"))
+    });
     let output = env.answer(edit, "").await;
     assert!(output.ok, "{output:#?}");
-    take(&seen);
     let listed = env.ok(&["files", "ls"]).await.stdout;
     assert!(
         listed.contains("app  1.0  ignored    added     mods/a.dll\n"),
@@ -1062,40 +1063,48 @@ async fn decides_in_an_editor() {
         "{listed}"
     );
 
-    let seen = editing(&mut env, "false");
+    env.editing(|_| None);
     let output = env.answer(edit, "").await;
     assert!(!output.ok && output.stderr.contains("did not succeed"));
-    take(&seen);
+    assert_eq!(env.editor.left(), Default::default());
 }
 
 #[tokio::test]
 async fn mistakes_in_an_editor_can_be_corrected() {
-    let mut env = Env::new().await;
+    let env = Env::new().await;
     env.install_app().await;
     env.save("1.0/a", "a");
     env.save("1.0/b", "b");
     let edit = &["files", "edit", "app"];
 
     // The first time it makes a mistake, and then corrects it.
-    let script = "perl -pi -e 's/^(a\\s+)u\\b/${1}keep/; s/^(b\\s+)(ignroe|u)\\b/$2 eq \"ignroe\" ? \"${1}ignore\" : \"${1}ignroe\"/e' \"$1\"";
-    let seen = editing(&mut env, script);
+    env.editing(|text| {
+        Some(match text.lines().any(|line| line == "b ignroe") {
+            true => change_line(text, "b ignroe", "b ignore"),
+            false => change_line(&change_line(text, "a u", "a keep"), "b u", "b ignroe"),
+        })
+    });
     let output = env.answer(edit, "y\n").await;
     assert!(output.ok, "{output:#?}");
     let expected = "expected keep, ignore or undecided, but got ignroe";
     assert!(output.stderr.contains(expected), "{output:#?}");
     let expected = "Keeping a; ignoring b in app\n";
     assert!(output.told(expected), "{output:#?}");
-    assert!(take(&seen).contains("\na keep\n"));
 
-    let seen = editing(&mut env, "echo nope >> \"$1\"");
+    // What was written is what there is to correct.
+    let given = env.editor.given();
+    assert_eq!(given.len(), 2, "{given:?}");
+    assert!(given.iter().any(|t| t.contains("\na keep\n")), "{given:?}");
+    assert_eq!(env.editor.left(), Default::default());
+
+    env.editing(|text| Some(format!("{text}nope\n")));
     let output = env.answer(edit, "n\n").await;
     assert!(!output.ok, "{output:#?}");
     let (_, dir) = output.stderr.split_once("is still in ").unwrap();
-    let dir = Path::new(dir.trim());
-    let text = std::fs::read_to_string(dir.join("app.conf")).unwrap();
+    let path = Path::new(dir.trim()).join("app.conf");
+    let left = env.editor.left();
+    let text = left.get(&path).unwrap();
     assert!(text.ends_with("nope\n"), "{text}");
-    std::fs::remove_dir_all(dir).unwrap();
-    take(&seen);
 }
 
 #[tokio::test]
@@ -1181,7 +1190,7 @@ async fn verifying_tells_how_to_decide() {
 
 #[tokio::test]
 async fn edits_only_what_is_extra() {
-    let mut env = Env::new().await;
+    let env = Env::new().await;
     env.install_app().await;
     env.ok(&["files", "keep", "app", "saves", "app.ini", "nothing"])
         .await;
@@ -1190,14 +1199,24 @@ async fn edits_only_what_is_extra() {
     env.save("1.0/saves/a", "a");
     env.save("1.0/notes", "b");
 
-    let seen = editing(
-        &mut env,
-        "perl -pi -e 's/^([^#\\s]+\\s+)[ku]\\b/${1}i/' \"$1\"",
-    );
+    env.editing(|text| {
+        let ignored = |line: &str| {
+            let row = line.strip_suffix(" u").or_else(|| line.strip_suffix(" k"));
+
+            match row {
+                Some(path) if !line.starts_with('#') => format!("{path} i\n"),
+                _ => format!("{line}\n"),
+            }
+        };
+
+        Some(text.lines().map(ignored).collect())
+    });
     let edit = &["files", "edit", "app", "--extra"];
     let output = env.answer(edit, "").await;
     assert!(output.ok, "{output:#?}");
-    let text = take(&seen);
+    let [text] = &env.editor.given()[..] else {
+        panic!("{output:#?}");
+    };
     let rows = text
         .lines()
         .filter(|line| !line.starts_with('#') && !line.is_empty());

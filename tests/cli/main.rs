@@ -8,6 +8,7 @@ mod choosing;
 mod classify;
 mod current;
 mod editing;
+mod editor;
 mod edits;
 mod entrypoints;
 mod env;
@@ -49,6 +50,7 @@ use tracing::instrument::WithSubscriber;
 use tracing_subscriber::filter::Targets;
 use tracing_subscriber::prelude::*;
 
+use crate::editor::Editor;
 use crate::fixtures::{Item, program, tar_gz, tar_xz, tar_zst, target, zip};
 use crate::server::{Asset, Server};
 use crate::windows::{Id, windows_program, windows_program_with};
@@ -78,6 +80,8 @@ struct Env {
     unused: bool,
     /// What is run instead of other programs.
     sudo: Sudo,
+    /// What the user changes text with.
+    editor: Editor,
 }
 
 /// Does what `sudo setcap` would, but in memory.
@@ -302,6 +306,7 @@ impl Env {
             vars: Vec::new(),
             home: Some(PathBuf::from(ROOT)),
             unused: false,
+            editor: Editor::default(),
         };
 
         env.fs.basic(way.basic);
@@ -457,6 +462,7 @@ impl Env {
             db: (!self.unused).then(|| self.db.clone()),
             proxy: false,
             runner: Arc::new(self.sudo.clone()),
+            editor: Arc::new(self.editor.clone()),
         };
 
         let mut args = args.to_vec();

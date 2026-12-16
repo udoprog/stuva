@@ -176,16 +176,14 @@ async fn trying_out_a_recipe() {
     assert!(!env.exists(env.path("config/stuva/recipes")));
 }
 
-/// Editors are run for real, but have nothing to do with what is in memory.
 #[tokio::test]
 async fn opens_an_editor() {
-    let mut env = Env::new().await;
+    let env = Env::new().await;
     let edit = ["recipe", "edit", "internal"];
     env.fails_hinting(&edit, "", &["use --from with a file instead"])
         .await;
 
-    let replace = "perl -pi -e 's/chrome-sandbox/mine/'";
-    env.vars.push(("EDITOR", String::from(replace)));
+    env.editing(|text| Some(text.replace("chrome-sandbox", "mine")));
     let output = env.answer(&edit, "").await;
     assert!(
         output.ok && output.stderr.contains("Changed internal"),
@@ -200,12 +198,12 @@ async fn opens_an_editor() {
     assert!(output.stderr.contains("Nothing was added"), "{output:#?}");
     assert_eq!(env.state("new").await, "none");
 
-    // This one goes first.
-    env.vars.push(("VISUAL", String::from("false")));
+    env.editing(|_| None);
     let output = env.answer(&edit, "").await;
     assert!(!output.ok, "{output:#?}");
     assert!(
         output.stderr.contains("false did not succeed"),
         "{output:#?}"
     );
+    assert_eq!(env.editor.left(), Default::default());
 }

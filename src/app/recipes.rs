@@ -63,7 +63,8 @@ impl App {
                 self.ui.close();
 
                 let (env, file, text) = (env.clone(), format!("{name}.toml"), text.to_owned());
-                let (text, dir) = run_blocking(move || edit(&env, &file, &text)).await?;
+                let editor = self.editor.clone();
+                let (text, dir) = run_blocking(move || edit(&*editor, &env, &file, &text)).await?;
                 (text, Some(dir))
             }
         };
@@ -71,7 +72,7 @@ impl App {
         let task = self.ui.task("Saving", name);
 
         if edited == text && from.is_none() {
-            discard(temporary);
+            discard(&*self.editor, temporary);
 
             task.done(match before {
                 Some(..) => format!("Nothing was changed in {name}"),
@@ -93,7 +94,7 @@ impl App {
         }
 
         saved?;
-        discard(temporary);
+        discard(&*self.editor, temporary);
 
         self.tell_recipe(name, before.as_ref(), &task).await
     }

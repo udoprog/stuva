@@ -242,9 +242,7 @@ async fn what_is_hinted_at_works() {
                 .replace("<NAME>", "vodka");
             assert!(!filled.contains('<'), "{command}");
 
-            let mut env = changed_vodka().await;
-            // Leaves what it is given as it is.
-            env.vars.push(("EDITOR", String::from("true")));
+            let env = changed_vodka().await;
             let before = env.ok(&["list"]).await.stdout;
             let args = split(&filled);
             let args = args.iter().map(String::as_str).collect::<Vec<_>>();

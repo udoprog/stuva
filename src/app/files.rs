@@ -390,11 +390,12 @@ impl App {
 
         let decided = loop {
             let (env, file, before) = (env.clone(), format!("{name}.conf"), text);
-            let (edited, dir) = run_blocking(move || edit(&env, &file, &before)).await?;
+            let editor = self.editor.clone();
+            let (edited, dir) = run_blocking(move || edit(&*editor, &env, &file, &before)).await?;
 
             match listing::parse(&name, &edited) {
                 Ok(decided) => {
-                    discard(Some(dir));
+                    discard(&*self.editor, Some(dir));
                     break decided;
                 }
                 Err(e) => {
@@ -411,7 +412,7 @@ impl App {
                         fail!(Message::StillIn { dir });
                     }
 
-                    discard(Some(dir));
+                    discard(&*self.editor, Some(dir));
                     text = edited;
                 }
             }

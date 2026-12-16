@@ -2,14 +2,17 @@
 
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
-use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::sync::Arc;
+use std::{env, fs, io};
 
+use because::Context as _;
 use terrarium::{Filesystem, RealFs};
 
 use crate::db::Db;
+use crate::error::{Error, Message, Result};
+use crate::hex;
 
 /// The system to run on.
 ///
@@ -25,6 +28,8 @@ pub struct System {
     pub proxy: bool,
     /// What runs other programs.
     pub runner: Arc<dyn Runner>,
+    /// What the user changes text with.
+    pub editor: Arc<dyn Editor>,
 }
 
 /// Runs other programs, which have the terminal to themselves.
@@ -43,6 +48,100 @@ impl Runner for RealRunner {
     }
 }
 
+/// Has the user change text in their editor, which has the terminal to itself.
+pub trait Editor: Send + Sync + 'static {
+    /// Have the user edit `text` in something called `file`, and wait for them.
+    fn edit(&self, env: &Env, file: &str, text: &str) -> Result<Edited, Error>;
+
+    /// Remove a directory that [`Editor::edit`] left text in.
+    fn discard(&self, dir: &Path);
+}
+
+/// How editing went.
+#[derive(Debug)]
+pub enum Edited {
+    /// What the text was changed to, which stays in `dir` until it is
+    /// discarded.
+    Saved { text: String, dir: PathBuf },
+    /// The editor did not succeed, and nothing is left behind.
+    Failed { editor: PathBuf, status: ExitStatus },
+}
+
+/// Runs the editor that the user has set up, on a temporary file.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct RealEditor;
+
+impl RealEditor {
+    fn chosen(env: &Env) -> &OsStr {
+        ["VISUAL", "EDITOR"]
+            .into_iter()
+            .find_map(|name| env.var(name))
+            .unwrap_or("vi".as_ref())
+    }
+}
+
+impl Editor for RealEditor {
+    /// Editors only know about the actual filesystem, so this does not go
+    /// through any other.
+    fn edit(&self, env: &Env, file: &str, text: &str) -> Result<Edited, Error> {
+        let editor = Self::chosen(env);
+
+        let mut unique = [0; 8];
+        getrandom::fill(&mut unique).context(Message::NamingTemporary)?;
+
+        let dir = env::temp_dir().join(format!("stuva-{}", hex::encode(&unique)));
+        let path = dir.join(file);
+
+        let edited = fs::create_dir(&dir)
+            .and_then(|()| fs::write(&path, text))
+            .with_context(|| Message::Writing {
+                path: path.to_owned(),
+            })
+            .and_then(|()| {
+                // It can have arguments, like `code --wait`.
+                let status = Command::new("/bin/sh")
+                    .args(["-c", r#"eval "$STUVA_EDITOR \"\$1\"""#, "stuva"])
+                    .arg(&path)
+                    .env("STUVA_EDITOR", editor)
+                    .status()
+                    .with_context(|| Message::Running {
+                        program: editor.into(),
+                    })?;
+
+                if !status.success() {
+                    return Ok(Err(status));
+                }
+
+                let text = fs::read_to_string(&path).with_context(|| Message::Reading {
+                    path: path.to_owned(),
+                })?;
+
+                Ok(Ok(text))
+            });
+
+        match edited {
+            Ok(Ok(text)) => Ok(Edited::Saved { text, dir }),
+            Ok(Err(status)) => {
+                self.discard(&dir);
+                Ok(Edited::Failed {
+                    editor: editor.into(),
+                    status,
+                })
+            }
+            Err(e) => {
+                self.discard(&dir);
+                Err(e)
+            }
+        }
+    }
+
+    fn discard(&self, dir: &Path) {
+        if let Err(e) = fs::remove_dir_all(dir) {
+            tracing::debug!("could not remove {}: {e}", dir.display());
+        }
+    }
+}
+
 impl System {
     /// The actual system.
     pub fn current() -> Self {
@@ -52,6 +151,7 @@ impl System {
             db: None,
             proxy: true,
             runner: Arc::new(RealRunner),
+            editor: Arc::new(RealEditor),
         }
     }
 }
@@ -85,5 +185,25 @@ impl Env {
     pub(crate) fn var(&self, name: &str) -> Option<&OsStr> {
         let value = self.vars.get(OsStr::new(name))?;
         (!value.is_empty()).then_some(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Env, RealEditor};
+
+    #[test]
+    fn chooses_an_editor() {
+        let mut env = Env::default();
+        assert_eq!(RealEditor::chosen(&env), "vi");
+
+        env.set("EDITOR", "nano");
+        assert_eq!(RealEditor::chosen(&env), "nano");
+
+        env.set("VISUAL", "");
+        assert_eq!(RealEditor::chosen(&env), "nano");
+
+        env.set("VISUAL", "code --wait");
+        assert_eq!(RealEditor::chosen(&env), "code --wait");
     }
 }

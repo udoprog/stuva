@@ -171,7 +171,7 @@ mod wine;
 pub use crate::cli::Opts;
 pub use crate::db::Db;
 pub use crate::error::{Error, errors};
-pub use crate::system::{Env, RealRunner, Runner, System};
+pub use crate::system::{Edited, Editor, Env, RealEditor, RealRunner, Runner, System};
 pub use crate::ui::Ui;
 
 /// The version of releases, which are built with it set.

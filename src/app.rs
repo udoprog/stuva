@@ -64,7 +64,7 @@ use crate::recipe::{Covers, Heuristics};
 use crate::report::{self, Inspection};
 use crate::source::{self, Source};
 use crate::strategy::{self, Area, Link, LinkKind, Outcome, Plan};
-use crate::system::{Env, Runner, System};
+use crate::system::{Editor, Env, Runner, System};
 use crate::tree::{NodeKind, Tree, confine};
 use crate::ui::{self, Task, Ui};
 use crate::unpack::{self, Change};
@@ -429,6 +429,7 @@ pub struct App {
     github: Github,
     heuristics: Arc<OnceCell<Arc<Heuristics>>>,
     runner: Arc<dyn Runner>,
+    editor: Arc<dyn Editor>,
     /// The packages that might not have the capabilities they should, see
     /// [`capabilities`].
     touched: Arc<Mutex<AllTouched>>,
@@ -515,6 +516,7 @@ impl App {
             db,
             heuristics: Arc::default(),
             runner: system.runner.clone(),
+            editor: system.editor.clone(),
             touched: Arc::default(),
             commit: Arc::default(),
             used: Arc::default(),
