@@ -26,20 +26,23 @@ const DEMOS: &[Demo] = &[
         title: "Name it, and it's installed",
         about: "Give stuva a GitHub repository and it picks the file made for your computer. Ask for several and it works on them at the same time.",
         transcript: "> stuva install BurntSushi/ripgrep@14.1.0 sharkdp/fd
-✓ Downloaded fd-v10.5.2-x86_64-unknown-linux-gnu.tar.gz (1.7 MiB in 34ms)
-✓ Installed fd 10.5.2 (fd)
-  created link /home/you/.local/bin/fd
-  created link /home/you/.local/share/bash-completion/completions/fd
-  created link /home/you/.local/share/fish/vendor_completions.d/fd.fish
-  created link /home/you/.local/share/man/man1/fd.1
-  created link /home/you/.local/share/zsh/site-functions/_fd
-✓ Downloaded ripgrep-14.1.0-x86_64-unknown-linux-musl.tar.gz (2.4 MiB in 54ms)
-✓ Installed ripgrep 14.1.0 (rg)
-  created link /home/you/.local/bin/rg
-  created link /home/you/.local/share/bash-completion/completions/rg
-  created link /home/you/.local/share/fish/vendor_completions.d/rg.fish
-  created link /home/you/.local/share/man/man1/rg.1
-  created link /home/you/.local/share/zsh/site-functions/_rg",
+    note sharkdp/fd                Downloaded fd-v10.5.2-x86_64-unknown-linux-gnu.tar.gz (1.7 MiB in 48ms)
+    note BurntSushi/ripgrep@14.1.0 Downloaded ripgrep-14.1.0-x86_64-unknown-linux-musl.tar.gz (2.4 MiB in 56ms), and verified it with its .sha256
+    note sharkdp/fd                Installed fd 10.5.2 (fd)
+                                     created link /home/you/.local/bin/fd
+                                     created link /home/you/.local/share/bash-completion/completions/fd
+                                     created link /home/you/.local/share/fish/vendor_completions.d/fd.fish
+                                     created link /home/you/.local/share/man/man1/fd.1
+                                     created link /home/you/.local/share/zsh/site-functions/_fd
+✓   0.8s sharkdp/fd                install 1/2
+    note BurntSushi/ripgrep@14.1.0 Installed ripgrep 14.1.0 (rg)
+                                     created link /home/you/.local/bin/rg
+                                     created link /home/you/.local/share/bash-completion/completions/rg
+                                     created link /home/you/.local/share/fish/vendor_completions.d/rg.fish
+                                     created link /home/you/.local/share/man/man1/rg.1
+                                     created link /home/you/.local/share/zsh/site-functions/_rg
+✓   1.0s BurntSushi/ripgrep@14.1.0 install 2/2
+✓   1.0s stuva install · 2 ok",
         chapter: ("packages", "Managing packages"),
     },
     Demo {
@@ -47,11 +50,18 @@ const DEMOS: &[Demo] = &[
         title: "One command for every update",
         about: "See what has a newer release, then bring everything you installed from GitHub up to date.",
         transcript: "> stuva outdated
-ripgrep  14.1.0  ->  16.0.0
+✓   0.7s ripgrep 14.1.0 from BurntSushi/ripgrep look for updates 1/2
+✓   0.7s fd 10.5.2 from sharkdp/fd              look for updates 2/2
+NAME     INSTALLED  LATEST
+ripgrep  14.1.0     16.0.0
 
 > stuva update
-✓ Downloaded ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz (2.1 MiB in 46ms)
-✓ Installed ripgrep 16.0.0, up from 14.1.0 (rg)",
+✓   0.1s fd 10.5.2 from sharkdp/fd              look for updates 1/2
+✓   0.1s ripgrep 14.1.0 from BurntSushi/ripgrep look for updates 2/2
+✓   0.1s stuva look for updates · 2 ok
+    note Downloaded ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz (2.1 MiB in 58ms), and verified it with its .sha256
+    note Installed ripgrep 16.0.0, up from 14.1.0 (rg)
+✓   0.8s stuva update ripgrep",
         chapter: ("packages#updating", "Updating"),
     },
     Demo {
@@ -59,13 +69,15 @@ ripgrep  14.1.0  ->  16.0.0
         title: "Changed your mind? Go back",
         about: "The previous version is still there after an update, so going back to it doesn't download anything.",
         transcript: "> stuva use ripgrep@14.1.0
-✓ Using ripgrep 14.1.0
-  version: 16.0.0 -> 14.1.0
+    note Using ripgrep 14.1.0
+           version: 16.0.0 -> 14.1.0
+✓   0.1s stuva switching to ripgrep 14.1.0
 
 > stuva list
-*  fd       10.5.2  github.com/sharkdp/fd
-*  ripgrep  14.1.0  github.com/BurntSushi/ripgrep
-   ripgrep  16.0.0  github.com/BurntSushi/ripgrep",
+   NAME     VERSION  SOURCE
+*  fd       10.5.2   github.com/sharkdp/fd
+*  ripgrep  14.1.0   github.com/BurntSushi/ripgrep
+   ripgrep  16.0.0   github.com/BurntSushi/ripgrep",
         chapter: (
             "packages#switching-between-versions",
             "Switching between versions",
@@ -92,16 +104,18 @@ exposes:
         title: "Only for Windows? That works too",
         about: "stuva asks first, then sets it up to run through Wine, or Proton from Steam. Your answers are remembered for updates.",
         transcript: "> stuva install skuza-oss/vodka
-v0.6.1 of skuza-oss/vodka is for Windows, and not x86_64-linux. Install it to be run through Wine? [y/N] y
-✓ Downloaded vodka-win64.zip (16.5 MiB in 492ms)
-Add vodka-launcher to the menu of applications? [y/N] y
-✓ Installed vodka 0.6.1 (vodka, vodka-launcher)
-  platform: default -> windows
-  desktop: no -> yes
-  created script /home/you/.local/bin/vodka
-  created script /home/you/.local/bin/vodka-launcher
-  created desktop entry /home/you/.local/share/applications/vodka-launcher.desktop
-  created icon /home/you/.local/share/stuva/icons/vodka-launcher.png",
+!   warn v0.7.6 of skuza-oss/vodka is for Windows, not x86_64-linux
+?    ask install it to be run through Wine? [y/N] y
+    note Downloaded vodka-win64.zip (19.4 MiB in 575ms), and verified it with SHA256SUMS.txt
+?    ask add vodka-launcher to the menu of applications? [y/N] y
+    note Installed vodka 0.7.6 (vodka, vodka-launcher)
+           platform: default -> windows
+           desktop: no -> yes
+           created script /home/you/.local/bin/vodka
+           created script /home/you/.local/bin/vodka-launcher
+           created desktop entry /home/you/.local/share/applications/vodka-launcher.desktop
+           created icon /home/you/.local/share/stuva/icons/vodka-launcher.png
+✓  28.4s stuva install skuza-oss/vodka",
         chapter: ("windows", "Programs for Windows"),
     },
     Demo {
@@ -109,6 +123,10 @@ Add vodka-launcher to the menu of applications? [y/N] y
         title: "Know when something has changed",
         about: "stuva remembers the size and checksum of every file it installs, and can tell you which ones are no longer what they were.",
         transcript: "> stuva verify
+✓   0.0s fd 10.5.2      verify 1/3
+✓   0.0s ripgrep 14.1.0 verify 2/3
+✓   0.0s ripgrep 16.0.0 verify 3/3
+Hint: use `stuva files edit ripgrep` to choose what to keep or ignore out of what has changed
 fd 10.5.2: ok
 ripgrep 14.1.0: changed
   modified README.md
@@ -217,15 +235,20 @@ struct TerminalProps {
 #[function_component]
 fn Terminal(props: &TerminalProps) -> Html {
     let line = |line: &'static str| {
-        let (symbol, rest, tone) = if let Some(rest) = line.strip_prefix('>') {
-            (">", rest, class::PROMPT)
-        } else if let Some(rest) = line.strip_prefix('✓') {
-            ("✓", rest, class::DONE)
-        } else if let Some(rest) = line.strip_prefix("  created") {
-            ("  created", rest, class::DONE)
-        } else if let Some(rest) = line.strip_prefix('·') {
-            ("·", rest, class::INFO)
-        } else {
+        let marked = [
+            (">", class::PROMPT),
+            ("✓", class::DONE),
+            ("!   warn", class::PROMPT),
+            ("?    ask", class::INFO),
+            ("    note", class::INFO),
+            ("Hint:", class::INFO),
+            ("           created", class::DONE),
+            ("                                     created", class::DONE),
+        ]
+        .into_iter()
+        .find_map(|(symbol, tone)| Some((symbol, line.strip_prefix(symbol)?, tone)));
+
+        let Some((symbol, rest, tone)) = marked else {
             return html! { <>{ line }{ "\n" }</> };
         };
 

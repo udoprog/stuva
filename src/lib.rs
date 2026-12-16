@@ -15,18 +15,24 @@
 //!
 //! ```text
 //! > stuva install BurntSushi/ripgrep@14.1.0
-//! ✓ Downloaded ripgrep-14.1.0-x86_64-unknown-linux-musl.tar.gz (2.4 MiB in 54ms)
-//! ✓ Installed ripgrep 14.1.0 (rg)
-//!   created link /home/you/.local/bin/rg
-//!   created link /home/you/.local/share/bash-completion/completions/rg
-//!   created link /home/you/.local/share/fish/vendor_completions.d/rg.fish
-//!   created link /home/you/.local/share/man/man1/rg.1
-//!   created link /home/you/.local/share/zsh/site-functions/_rg
+//!     note Downloaded ripgrep-14.1.0-x86_64-unknown-linux-musl.tar.gz (2.4 MiB in 73ms), and verified it with its .sha256
+//!     note Installed ripgrep 14.1.0 (rg)
+//!            created link /home/you/.local/bin/rg
+//!            created link /home/you/.local/share/bash-completion/completions/rg
+//!            created link /home/you/.local/share/fish/vendor_completions.d/rg.fish
+//!            created link /home/you/.local/share/man/man1/rg.1
+//!            created link /home/you/.local/share/zsh/site-functions/_rg
+//! ✓   0.3s stuva install BurntSushi/ripgrep@14.1.0
 //!
 //! > stuva update
-//! ✓ Downloaded ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz (2.1 MiB in 46ms)
-//! ✓ Installed ripgrep 16.0.0, up from 14.1.0 (rg)
+//! ✓   0.0s stuva look for updates ripgrep 14.1.0 from BurntSushi/ripgrep
+//!     note Downloaded ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz (2.1 MiB in 68ms), and verified it with its .sha256
+//!     note Installed ripgrep 16.0.0, up from 14.1.0 (rg)
+//! ✓   0.4s stuva update ripgrep
 //! ```
+//!
+//! This is what `--plain` writes, a line for each thing as it happens. In a
+//! terminal the same is shown with progress bars and colors.
 //!
 //! **[Visit the site][site]** for a tour, or **[read the manual][manual]** for how
 //! all of it works.
