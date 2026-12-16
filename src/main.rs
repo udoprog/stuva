@@ -26,7 +26,7 @@ fn main() -> ExitCode {
 
     let code = runtime.block_on(app.run_async(async move |scope| {
         let ui = Ui::new(&scope);
-        let ok = stuva::run(opts, &system, &ui).await?;
+        let ok = stuva::run(opts, &system, &scope, &ui).await?;
         Ok::<_, stuva::Error>(if ok {
             ExitCode::SUCCESS
         } else {

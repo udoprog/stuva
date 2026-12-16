@@ -5,10 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use because::Context as _;
+use fanfare::Scope;
 use terrarium::Filesystem;
 
 use super::staging::Exposing;
 use super::{App, Before, path_text};
+
 use crate::blocking::run_blocking;
 use crate::db::{Install, InstallId, PackageRename, RewrittenChoice};
 use crate::dirs::Dirs;
@@ -68,7 +70,13 @@ impl Rewriter {
 impl App {
     /// Rename an installed package, regenerating everything that depends on its
     /// name or where it is stored.
-    pub async fn rename(&self, spec: &str, new_name: &str, force: bool) -> Result<()> {
+    pub async fn rename(
+        &self,
+        scope: &Scope,
+        spec: &str,
+        new_name: &str,
+        force: bool,
+    ) -> Result<()> {
         let _guard = self.commit.lock().await;
 
         let to = identify::clean_name(new_name)
@@ -84,265 +92,275 @@ impl App {
             });
         };
         let from = first.name.clone();
-        let task = self.ui.task("Renaming", format!("{from} to {to}"));
-
-        if from == to {
-            task.done(format!("{from} already is called {to}"));
-            return Ok(());
-        }
-
-        if !self.db.installs_of(&to).await?.is_empty() {
-            fail!(Message::PackageTaken { name: to });
-        }
-
-        let active = installs.iter().find(|install| install.active);
-
-        if let Some(active) = active {
-            self.check_there(&from, &active.version).await?;
-        }
-
-        let dirs_to_move = self.dirs_to_move(&from, &to).await?;
-
-        let rewriter = {
-            let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
-            let (from, to) = (from.clone(), to.clone());
-            run_blocking(move || Ok(Rewriter::new(&*fs, &dirs, &from, &to))).await?
-        };
-
-        let mut rewritten_wines = Vec::new();
-
-        for (wine_name, path) in self.db.wines().await? {
-            if let Some(updated) = rewriter.rewrite(Path::new(&path)) {
-                rewritten_wines.push((wine_name, path_text(&updated)?));
-            }
-        }
-
-        let mut by_package = BTreeMap::<String, Vec<Install>>::new();
-
-        for install in self.db.installs().await? {
-            by_package
-                .entry(install.name.clone())
-                .or_default()
-                .push(install);
-        }
-
-        let mut main_entrypoints = Entrypoints::default();
-        let mut rewritten_choices = Vec::new();
-        let mut dep_packages = Vec::new();
-
-        for (pkg, pkg_installs) in by_package {
-            let mut entrypoints = self.db.entrypoints(&pkg).await?;
-            let target_pkg = if pkg == from { &to } else { &pkg };
-            let changed = rewrite_entrypoints(
-                &rewriter,
-                target_pkg,
-                &mut entrypoints,
-                &mut rewritten_choices,
-            )?;
-
-            if pkg == from {
-                main_entrypoints = entrypoints;
-            } else if changed && let Some(dep_active) = pkg_installs.into_iter().find(|i| i.active)
-            {
-                dep_packages.push((dep_active, entrypoints));
-            }
-        }
-
-        let mut edits = Edits {
-            settings: vec![Setting {
-                what: String::from("name"),
-                before: from.clone(),
-                after: to.clone(),
-            }],
-            ..Edits::default()
-        };
-
-        let mut missing = Vec::new();
-
-        let mut main_prepared = match active {
-            Some(active) => {
-                let exposure = self.exposure_as(active, &to, main_entrypoints).await?;
-                missing = exposure.missing;
-
-                let dir = self.live(active).await?;
-                let install = if active.through_current {
-                    self.dirs.current(&to)
-                } else {
-                    self.dirs.install(&to, &active.version)
-                };
-                let files = self.db.files(active.id).await?;
-                let ready = self
-                    .prepare(&to, &dir, &install, &files, exposure.links, exposure.names)
-                    .await?;
-
-                self.check(&from, &ready, force.into()).await?;
-                let before = self.placed(&from).await?;
-                let file_edits = self.different(&from, &before, &ready).await?;
-                let exposing = if !file_edits.is_empty()
-                    || ready.len() != before.paths.len()
-                    || !ready.is_empty()
-                {
-                    Some(
-                        self.stage_exposed(self.stage_changes(), &from, &ready, &before)
-                            .await?,
-                    )
-                } else {
-                    None
-                };
-
-                edits.files.extend(file_edits);
-
-                Some(PreparedExpose {
-                    package: to.clone(),
-                    id: active.id,
-                    ready,
-                    before,
-                    exposing,
-                })
-            }
-            None => None,
-        };
-
-        let mut deps_prepared = Vec::new();
-
-        for (dep_active, dep_entrypoints) in dep_packages {
-            self.check_there(&dep_active.name, &dep_active.version)
-                .await?;
-            let exposure = self.exposure(&dep_active, dep_entrypoints).await?;
-            let dir = self.live(&dep_active).await?;
-            let install = self.exposes(&dep_active).await?;
-            let files = self.db.files(dep_active.id).await?;
-            let ready = self
-                .prepare(
-                    &dep_active.name,
-                    &dir,
-                    &install,
-                    &files,
-                    exposure.links,
-                    exposure.names,
-                )
-                .await?;
-
-            self.check(&dep_active.name, &ready, force.into()).await?;
-            let before = self.placed(&dep_active.name).await?;
-            let file_edits = self.different(&dep_active.name, &before, &ready).await?;
-
-            if file_edits.is_empty() {
-                continue;
-            }
-
-            let exposing = self
-                .stage_exposed(self.stage_changes(), &dep_active.name, &ready, &before)
-                .await?;
-
-            edits.files.extend(file_edits);
-            deps_prepared.push(PreparedExpose {
-                package: dep_active.name,
-                id: dep_active.id,
-                ready,
-                before,
-                exposing: Some(exposing),
-            });
-        }
-
-        edits.files.sort_by(|a, b| a.path.cmp(&b.path));
-
-        let mut moved = Vec::new();
-        let mut exposed_main = false;
-        let mut exposed_deps = Vec::new();
-
-        let result = async {
-            for (src, dst) in &dirs_to_move {
-                let (fs, from_dir, to_dir) = (self.fs.clone(), src.clone(), dst.clone());
-                run_blocking(move || {
-                    fs.rename(&from_dir, &to_dir)
-                        .with_context(|| Message::Moving {
-                            from: from_dir.clone(),
-                            to: to_dir.clone(),
-                        })
-                })
-                .await?;
-                moved.push((src.clone(), dst.clone()));
-            }
-
-            let main_placed = match &mut main_prepared {
-                Some(prepared) => match prepared.exposing.take() {
-                    Some(exposing) => {
-                        exposed_main = true;
-                        let placed = self.expose(exposing).await?;
-                        Some((prepared.id, placed))
-                    }
-                    None => Some((prepared.id, Vec::new())),
-                },
-                None => None,
-            };
-
-            let mut dep_placed = Vec::new();
-
-            for (idx, dep) in deps_prepared.iter_mut().enumerate() {
-                if let Some(exposing) = dep.exposing.take() {
-                    exposed_deps.push(idx);
-                    let placed = self.expose(exposing).await?;
-                    dep_placed.push((dep.package.clone(), dep.id, placed));
+        scope
+            .step(format_args!("renaming {from} to {to}"))
+            .run_async(|scope| async move {
+                let scope = &scope;
+                if from == to {
+                    self.done(scope, format!("{from} already is called {to}"));
+                    return Ok(());
                 }
-            }
 
-            self.db
-                .rename_package(PackageRename {
-                    from: from.clone(),
-                    to: to.clone(),
-                    active: main_placed,
-                    wines: rewritten_wines,
-                    choices: rewritten_choices,
-                    dependents: dep_placed,
-                })
-                .await
-        }
-        .await;
+                if !self.db.installs_of(&to).await?.is_empty() {
+                    fail!(Message::PackageTaken { name: to });
+                }
 
-        if let Err(e) = result {
-            for (src, dst) in moved.into_iter().rev() {
-                let fs = self.fs.clone();
-                let undo = run_blocking(move || {
-                    fs.rename(&dst, &src)
-                        .with_context(|| Message::MovingBack { path: src.clone() })
-                })
+                let active = installs.iter().find(|install| install.active);
+
+                if let Some(active) = active {
+                    self.check_there(&from, &active.version).await?;
+                }
+
+                let dirs_to_move = self.dirs_to_move(&from, &to).await?;
+
+                let rewriter = {
+                    let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
+                    let (from, to) = (from.clone(), to.clone());
+                    run_blocking(move || Ok(Rewriter::new(&*fs, &dirs, &from, &to))).await?
+                };
+
+                let mut rewritten_wines = Vec::new();
+
+                for (wine_name, path) in self.db.wines().await? {
+                    if let Some(updated) = rewriter.rewrite(Path::new(&path)) {
+                        rewritten_wines.push((wine_name, path_text(&updated)?));
+                    }
+                }
+
+                let mut by_package = BTreeMap::<String, Vec<Install>>::new();
+
+                for install in self.db.installs().await? {
+                    by_package
+                        .entry(install.name.clone())
+                        .or_default()
+                        .push(install);
+                }
+
+                let mut main_entrypoints = Entrypoints::default();
+                let mut rewritten_choices = Vec::new();
+                let mut dep_packages = Vec::new();
+
+                for (pkg, pkg_installs) in by_package {
+                    let mut entrypoints = self.db.entrypoints(&pkg).await?;
+                    let target_pkg = if pkg == from { &to } else { &pkg };
+                    let changed = rewrite_entrypoints(
+                        &rewriter,
+                        target_pkg,
+                        &mut entrypoints,
+                        &mut rewritten_choices,
+                    )?;
+
+                    if pkg == from {
+                        main_entrypoints = entrypoints;
+                    } else if changed
+                        && let Some(dep_active) = pkg_installs.into_iter().find(|i| i.active)
+                    {
+                        dep_packages.push((dep_active, entrypoints));
+                    }
+                }
+
+                let mut edits = Edits {
+                    settings: vec![Setting {
+                        what: String::from("name"),
+                        before: from.clone(),
+                        after: to.clone(),
+                    }],
+                    ..Edits::default()
+                };
+
+                let mut missing = Vec::new();
+
+                let mut main_prepared = match active {
+                    Some(active) => {
+                        let exposure = self.exposure_as(active, &to, main_entrypoints).await?;
+                        missing = exposure.missing;
+
+                        let dir = self.live(active).await?;
+                        let install = if active.through_current {
+                            self.dirs.current(&to)
+                        } else {
+                            self.dirs.install(&to, &active.version)
+                        };
+                        let files = self.db.files(active.id).await?;
+                        let ready = self
+                            .prepare(&to, &dir, &install, &files, exposure.links, exposure.names)
+                            .await?;
+
+                        self.check(&from, &ready, force.into()).await?;
+                        let before = self.placed(&from).await?;
+                        let file_edits = self.different(&from, &before, &ready).await?;
+                        let exposing = if !file_edits.is_empty()
+                            || ready.len() != before.paths.len()
+                            || !ready.is_empty()
+                        {
+                            Some(
+                                self.stage_exposed(self.stage_changes(), &from, &ready, &before)
+                                    .await?,
+                            )
+                        } else {
+                            None
+                        };
+
+                        edits.files.extend(file_edits);
+
+                        Some(PreparedExpose {
+                            package: to.clone(),
+                            id: active.id,
+                            ready,
+                            before,
+                            exposing,
+                        })
+                    }
+                    None => None,
+                };
+
+                let mut deps_prepared = Vec::new();
+
+                for (dep_active, dep_entrypoints) in dep_packages {
+                    self.check_there(&dep_active.name, &dep_active.version)
+                        .await?;
+                    let exposure = self.exposure(&dep_active, dep_entrypoints).await?;
+                    let dir = self.live(&dep_active).await?;
+                    let install = self.exposes(&dep_active).await?;
+                    let files = self.db.files(dep_active.id).await?;
+                    let ready = self
+                        .prepare(
+                            &dep_active.name,
+                            &dir,
+                            &install,
+                            &files,
+                            exposure.links,
+                            exposure.names,
+                        )
+                        .await?;
+
+                    self.check(&dep_active.name, &ready, force.into()).await?;
+                    let before = self.placed(&dep_active.name).await?;
+                    let file_edits = self.different(&dep_active.name, &before, &ready).await?;
+
+                    if file_edits.is_empty() {
+                        continue;
+                    }
+
+                    let exposing = self
+                        .stage_exposed(self.stage_changes(), &dep_active.name, &ready, &before)
+                        .await?;
+
+                    edits.files.extend(file_edits);
+                    deps_prepared.push(PreparedExpose {
+                        package: dep_active.name,
+                        id: dep_active.id,
+                        ready,
+                        before,
+                        exposing: Some(exposing),
+                    });
+                }
+
+                edits.files.sort_by(|a, b| a.path.cmp(&b.path));
+
+                let mut moved = Vec::new();
+                let mut exposed_main = false;
+                let mut exposed_deps = Vec::new();
+
+                let result = async {
+                    for (src, dst) in &dirs_to_move {
+                        let (fs, from_dir, to_dir) = (self.fs.clone(), src.clone(), dst.clone());
+                        run_blocking(move || {
+                            fs.rename(&from_dir, &to_dir)
+                                .with_context(|| Message::Moving {
+                                    from: from_dir.clone(),
+                                    to: to_dir.clone(),
+                                })
+                        })
+                        .await?;
+                        moved.push((src.clone(), dst.clone()));
+                    }
+
+                    let main_placed = match &mut main_prepared {
+                        Some(prepared) => match prepared.exposing.take() {
+                            Some(exposing) => {
+                                exposed_main = true;
+                                let placed = self.expose(exposing).await?;
+                                Some((prepared.id, placed))
+                            }
+                            None => Some((prepared.id, Vec::new())),
+                        },
+                        None => None,
+                    };
+
+                    let mut dep_placed = Vec::new();
+
+                    for (idx, dep) in deps_prepared.iter_mut().enumerate() {
+                        if let Some(exposing) = dep.exposing.take() {
+                            exposed_deps.push(idx);
+                            let placed = self.expose(exposing).await?;
+                            dep_placed.push((dep.package.clone(), dep.id, placed));
+                        }
+                    }
+
+                    self.db
+                        .rename_package(PackageRename {
+                            from: from.clone(),
+                            to: to.clone(),
+                            active: main_placed,
+                            wines: rewritten_wines,
+                            choices: rewritten_choices,
+                            dependents: dep_placed,
+                        })
+                        .await
+                }
                 .await;
 
-                if let Err(undo_err) = undo {
-                    tracing::warn!("could not move directory back: {undo_err:#}");
+                if let Err(e) = result {
+                    for (src, dst) in moved.into_iter().rev() {
+                        let fs = self.fs.clone();
+                        let undo = run_blocking(move || {
+                            fs.rename(&dst, &src)
+                                .with_context(|| Message::MovingBack { path: src.clone() })
+                        })
+                        .await;
+
+                        if let Err(undo_err) = undo {
+                            tracing::warn!("could not move directory back: {undo_err:#}");
+                        }
+                    }
+
+                    for idx in exposed_deps.into_iter().rev() {
+                        let Some(dep) = deps_prepared.get(idx) else {
+                            continue;
+                        };
+
+                        if let Err(undo_err) =
+                            self.restore(&dep.package, &dep.before, &dep.ready).await
+                        {
+                            tracing::warn!(
+                                "could not restore what {} exposed before: {undo_err:#}",
+                                dep.package
+                            );
+                        }
+                    }
+
+                    if exposed_main
+                        && let Some(prepared) = &main_prepared
+                        && let Err(undo_err) =
+                            self.restore(&to, &prepared.before, &prepared.ready).await
+                    {
+                        tracing::warn!(
+                            "could not restore what {from} exposed before: {undo_err:#}"
+                        );
+                    }
+
+                    return Err(e);
                 }
-            }
 
-            for idx in exposed_deps.into_iter().rev() {
-                let Some(dep) = deps_prepared.get(idx) else {
-                    continue;
-                };
-
-                if let Err(undo_err) = self.restore(&dep.package, &dep.before, &dep.ready).await {
-                    tracing::warn!(
-                        "could not restore what {} exposed before: {undo_err:#}",
-                        dep.package
-                    );
+                for Missing { name, reason, .. } in &missing {
+                    tracing::warn!("{name} is not exposed for now, since {reason}");
                 }
-            }
 
-            if exposed_main
-                && let Some(prepared) = &main_prepared
-                && let Err(undo_err) = self.restore(&to, &prepared.before, &prepared.ready).await
-            {
-                tracing::warn!("could not restore what {from} exposed before: {undo_err:#}");
-            }
-
-            return Err(e);
-        }
-
-        for Missing { name, reason, .. } in &missing {
-            tracing::warn!("{name} is not exposed for now, since {reason}");
-        }
-
-        task.done_with(format!("Renamed {from} to {to}"), edits.describe());
-        Ok(())
+                self.done_with(scope, format!("Renamed {from} to {to}"), edits.describe());
+                Ok(())
+            })
+            .await
     }
 
     /// Directories belonging to `from` that exist on disk and must be moved to

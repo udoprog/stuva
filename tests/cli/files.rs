@@ -138,7 +138,7 @@ async fn kept_along_with_the_version_in_use(way: Way) {
 
     let output = env.ok(&["update"]).await;
     let expected = "app: kept User.CFG, mods/ (2 files) from 1.0";
-    assert!(output.logged().contains(&expected), "{output:#?}");
+    assert!(output.notes().contains(&expected), "{output:#?}");
     assert!(!output.stderr.contains("were added"), "{output:#?}");
 
     // There only is one of each, so there is nothing left to hold it up.
@@ -410,7 +410,7 @@ async fn removing_every_version_or_none(way: Way) {
     assert!(!output.stderr.contains("Removed"), "{output:#?}");
     for version in ["1.0", "3.0"] {
         let expected = format!("app {version} was left as it is, since 2.0 can't be removed");
-        assert!(output.logged().contains(&expected.as_str()), "{output:#?}");
+        assert!(output.notes().contains(&expected.as_str()), "{output:#?}");
     }
     assert_eq!(env.versions("app").await, all);
     assert!(env.bin().contains(&pairs(&[("app", "app/2.0/app")])[0]));
@@ -459,7 +459,7 @@ async fn undecided_in_one_version_holds_up_the_others(way: Way) {
         let edit = "use `stuva files edit app` to choose";
         assert!(hints.iter().any(|h| h.starts_with(edit)), "{output:#?}");
         let left = "app 2.0 was left as it is, since 1.0 can't be removed";
-        assert!(output.logged().contains(&left), "{output:#?}");
+        assert!(output.notes().contains(&left), "{output:#?}");
         assert!(output.told("Removed tool 1.0"), "{output:#?}");
         assert!(output.told("Removed tool 2.0"), "{output:#?}");
         assert!(!output.stderr.contains("Removed app"), "{output:#?}");
@@ -1037,7 +1037,7 @@ async fn decides_in_an_editor() {
         env.editor.given();
         let output = env.answer(edit, "").await;
         assert!(output.ok, "{output:#?}");
-        let same = "nothing was changed in app";
+        let same = "Nothing was changed in app";
         assert!(output.stderr.contains(same), "{output:#?}");
         let given = env.editor.given();
         assert!(given.iter().any(|t| t.contains("\nlogs ")), "{given:?}");
@@ -1114,7 +1114,7 @@ async fn extra_files() {
 
     for name in ["keep", "ignore"] {
         let output = env.ok(&["files", name, "app", "--extra"]).await;
-        let expected = "there is nothing extra in app that is undecided";
+        let expected = "There is nothing extra in app that is undecided";
         assert!(output.stderr.contains(expected), "{output:#?}");
     }
 
@@ -1243,7 +1243,7 @@ async fn asks_about_what_is_undecided() {
     let all = &["files", "edit", "-i", "app"];
 
     let output = env.ok(extra).await;
-    let expected = "there is nothing extra in app that is undecided";
+    let expected = "There is nothing extra in app that is undecided";
     assert!(output.stderr.contains(expected), "{output:#?}");
 
     env.ok(&["files", "keep", "app", "saves"]).await;
@@ -1261,7 +1261,7 @@ async fn asks_about_what_is_undecided() {
     assert!(output.ok, "{output:#?}");
     let expected = "(1/2) logs/: 2 extra\n  logs/a\n  logs/b\nKeep or ignore logs/? [k/i/e/s/q/?] (2/2) notes: extra\nKeep or ignore notes? [k/i/s/q/?] ";
     assert_eq!(output.asked, expected);
-    assert_eq!(output.logged(), ["nothing was changed in app"]);
+    assert_eq!(output.notes(), ["Nothing was changed in app"]);
 
     let dry = &["files", "edit", "-i", "app", "--dry-run"];
     let output = env.answer(dry, "i\ni\ni\n").await;
@@ -1277,6 +1277,6 @@ async fn asks_about_what_is_undecided() {
     assert!(output.told(expected), "{output:#?}");
 
     let output = env.ok(all).await;
-    let expected = "there is nothing in app that is undecided";
-    assert!(output.stderr.contains(expected), "{output:#?}");
+    let expected = "There is nothing in app that is undecided";
+    assert_eq!(output.notes(), [expected], "{output:#?}");
 }

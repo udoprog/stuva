@@ -3,17 +3,18 @@
 use std::path::Path;
 
 use because::Context as _;
+use fanfare::Scope;
 
 use super::App;
 use super::editor::{discard, edit};
 use super::icon::in_current_dir;
+
 use crate::blocking::run_blocking;
 use crate::error::{Message, Result, fail};
 use crate::expose::argument;
 use crate::hint::hint;
 use crate::recipe::{self, Recipe, Recipes, State, TEMPLATE};
 use crate::system::Env;
-use crate::ui::Task;
 
 impl App {
     /// Every recipe there is, as they are right now.
@@ -25,7 +26,13 @@ impl App {
     /// Change a recipe, or add one if there is none by that name. What to have
     /// in it is what is in the file `from`, or else up to the editor of the
     /// user.
-    pub async fn edit_recipe(&self, env: &Env, name: &str, from: Option<&Path>) -> Result<()> {
+    pub async fn edit_recipe(
+        &self,
+        scope: &Scope,
+        env: &Env,
+        name: &str,
+        from: Option<&Path>,
+    ) -> Result<()> {
         let before = self.recipes().await?.find(name).cloned();
 
         if before.is_none() {
@@ -69,38 +76,48 @@ impl App {
             }
         };
 
-        let task = self.ui.task("Saving", name);
+        let before = &before;
 
-        if edited == text && from.is_none() {
-            discard(&*self.editor, temporary);
+        scope
+            .step(format_args!("saving {name}"))
+            .run_async(|scope| async move {
+                let scope = &scope;
+                if edited == text && from.is_none() {
+                    discard(&*self.editor, temporary);
 
-            task.done(match before {
-                Some(..) => format!("Nothing was changed in {name}"),
-                None => format!("Nothing was added, since {name} was left as it was"),
-            });
-            return Ok(());
-        }
+                    self.done(
+                        scope,
+                        match before {
+                            Some(..) => format!("Nothing was changed in {name}"),
+                            None => format!("Nothing was added, since {name} was left as it was"),
+                        },
+                    );
+                    return Ok(());
+                }
 
-        let saved = async {
-            let _lock = self.lock().await?;
-            let (fs, dir) = (self.fs.clone(), self.dirs.recipes.clone());
-            let (name, before) = (name.to_owned(), before.clone());
-            run_blocking(move || recipe::save(&*fs, &dir, before.as_ref(), &name, &edited)).await
-        }
-        .await;
+                let saved = async {
+                    let _lock = self.lock(scope).await?;
+                    let (fs, dir) = (self.fs.clone(), self.dirs.recipes.clone());
+                    let (name, before) = (name.to_owned(), before.clone());
+                    run_blocking(move || recipe::save(&*fs, &dir, before.as_ref(), &name, &edited))
+                        .await
+                }
+                .await;
 
-        if let (Err(_), Some(dir)) = (&saved, &temporary) {
-            tracing::warn!("what you wrote is still in {}", dir.display());
-        }
+                if let (Err(_), Some(dir)) = (&saved, &temporary) {
+                    tracing::warn!("what you wrote is still in {}", dir.display());
+                }
 
-        saved?;
-        discard(&*self.editor, temporary);
+                saved?;
+                discard(&*self.editor, temporary);
 
-        self.tell_recipe(name, before.as_ref(), &task).await
+                self.tell_recipe(name, before.as_ref(), scope).await
+            })
+            .await
     }
 
     /// Go back to what is built in, or else remove a recipe altogether.
-    pub async fn remove_recipe(&self, name: &str) -> Result<()> {
+    pub async fn remove_recipe(&self, scope: &Scope, name: &str) -> Result<()> {
         let recipes = self.recipes().await?;
         let recipe = recipes.get(name)?;
 
@@ -110,60 +127,81 @@ impl App {
             });
         }
 
-        let task = self.ui.task("Removing", name);
-        let (fs, dir) = (self.fs.clone(), self.dirs.recipes.clone());
-        let removed = recipe.clone();
-        run_blocking(move || recipe::remove(&*fs, &dir, &removed)).await?;
+        scope
+            .step(format_args!("removing {name}"))
+            .run_async(|scope| async move {
+                let scope = &scope;
+                let (fs, dir) = (self.fs.clone(), self.dirs.recipes.clone());
+                let removed = recipe.clone();
+                run_blocking(move || recipe::remove(&*fs, &dir, &removed)).await?;
 
-        task.done(match recipe.built_in {
-            Some(..) => format!("Removed your changes to {name}, which is as it was built in"),
-            None => format!("Removed {name}"),
-        });
-        Ok(())
+                self.done(
+                    scope,
+                    match recipe.built_in {
+                        Some(..) => {
+                            format!("Removed your changes to {name}, which is as it was built in")
+                        }
+                        None => format!("Removed {name}"),
+                    },
+                );
+                Ok(())
+            })
+            .await
     }
 
     /// Choose whether a recipe is used.
-    pub async fn toggle_recipe(&self, name: &str, enabled: bool) -> Result<()> {
+    pub async fn toggle_recipe(&self, scope: &Scope, name: &str, enabled: bool) -> Result<()> {
         let recipes = self.recipes().await?;
         let recipe = recipes.get(name)?;
-        let task = self.ui.task("Changing", name);
-        let word = if enabled { "enabled" } else { "disabled" };
+        scope
+            .step(format_args!("changing {name}"))
+            .run_async(|scope| async move {
+                let scope = &scope;
+                let word = if enabled { "enabled" } else { "disabled" };
 
-        if recipe.disabled != enabled {
-            task.done(format!("{name} already is {word}"));
-            return Ok(());
-        }
+                if recipe.disabled != enabled {
+                    self.done(scope, format!("{name} already is {word}"));
+                    return Ok(());
+                }
 
-        let (fs, dir, of) = (self.fs.clone(), self.dirs.recipes.clone(), name.to_owned());
+                let (fs, dir, of) = (self.fs.clone(), self.dirs.recipes.clone(), name.to_owned());
 
-        run_blocking(move || match enabled {
-            true => recipe::enable(&*fs, &dir, &of),
-            false => recipe::disable(&*fs, &dir, &of),
-        })
-        .await?;
+                run_blocking(move || match enabled {
+                    true => recipe::enable(&*fs, &dir, &of),
+                    false => recipe::disable(&*fs, &dir, &of),
+                })
+                .await?;
 
-        task.done(match enabled {
-            true => format!("Enabled {name}"),
-            false => format!("Disabled {name}"),
-        });
+                self.done(
+                    scope,
+                    match enabled {
+                        true => format!("Enabled {name}"),
+                        false => format!("Disabled {name}"),
+                    },
+                );
 
-        if enabled && let Some(reason) = recipe.problem() {
-            tracing::warn!("{name}: {reason}");
-        }
+                if enabled && let Some(reason) = recipe.problem() {
+                    tracing::warn!("{name}: {reason}");
+                }
 
-        Ok(())
+                Ok(())
+            })
+            .await
     }
 
     /// Tell how a recipe turned out once it has been saved.
-    async fn tell_recipe(&self, name: &str, before: Option<&Recipe>, task: &Task) -> Result<()> {
+    async fn tell_recipe(&self, name: &str, before: Option<&Recipe>, scope: &Scope) -> Result<()> {
         let recipes = self.recipes().await?;
         let recipe = recipes.get(name)?;
 
-        task.done(match (before, &recipe.state) {
-            (None, _) => format!("Added {name}"),
-            (Some(..), State::BuiltIn) => format!("Changed {name} back to how it was built in"),
-            (Some(..), _) => format!("Changed {name}"),
-        });
+        self.done(
+            scope,
+            match (before, &recipe.state) {
+                (None, _) => format!("Added {name}"),
+                (Some(..), State::BuiltIn) => format!("Changed {name} back to how it was built in"),
+                (Some(..), _) => format!("Changed {name}"),
+            },
+        );
 
         let again = format!("use `stuva recipe edit {}` to correct it", argument(name));
 
@@ -172,16 +210,16 @@ impl App {
                 tracing::warn!(
                     "{name} is not used, since there is something wrong with it: {reason}"
                 );
-                hint!(self.ui, "{again}");
+                hint!(scope, "{again}");
             }
             State::Conflict(reason) => {
                 tracing::warn!("{name}: {reason}");
-                hint!(self.ui, "{again}");
+                hint!(scope, "{again}");
             }
             _ if recipe.disabled => {
                 tracing::info!("{name} is disabled");
                 hint!(
-                    self.ui,
+                    scope,
                     "use `stuva recipe enable {}` to use it",
                     argument(name)
                 );

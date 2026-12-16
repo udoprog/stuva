@@ -1,8 +1,10 @@
 //! Looking at what can be installed, and at what is.
 
 use because::Context as _;
+use fanfare::Scope;
 
 use super::{App, Inspected, Options, inside, parse_spec};
+
 use crate::blocking::run_blocking;
 use crate::classify::chosen::Classified;
 use crate::classify::{Classes, Files, Subject};
@@ -20,34 +22,43 @@ use crate::tree::Tree;
 impl App {
     /// Look at what `text` names without changing anything. What is installed is
     /// looked for first if it has no `/` and is not a file.
-    pub async fn inspect(&self, text: &str, env: &Env, options: &Options) -> Result<String> {
+    pub async fn inspect(
+        &self,
+        scope: &Scope,
+        text: &str,
+        env: &Env,
+        options: &Options,
+    ) -> Result<String> {
         let source = Source::parse(text, &*self.fs, env);
 
         if text.contains('/') {
-            return self.inspect_source(text, source?, options).await;
+            return self.inspect_source(scope, text, source?, options).await;
         }
 
         let install = self.installed(text).await;
 
         if let Ok(source @ Source::File(..)) = source {
             if let Ok(Some(install)) = install {
-                tracing::info!("{text} is also installed, but this is the file with that name");
+                self.done(
+                    scope,
+                    format!("{text} is also installed, but this is the file with that name"),
+                );
                 hint!(
-                    self.ui,
+                    scope,
                     "use {}@{} for what is installed",
                     install.name,
                     install.version
                 );
             }
 
-            return self.inspect_source(text, source, options).await;
+            return self.inspect_source(scope, text, source, options).await;
         }
 
         let Some(install) = install? else {
             let source = source.with_context(|| Message::NotInstalled {
                 spec: text.to_owned(),
             })?;
-            return self.inspect_source(text, source, options).await;
+            return self.inspect_source(scope, text, source, options).await;
         };
 
         if options.decides() {
@@ -61,50 +72,56 @@ impl App {
 
     async fn inspect_source(
         &self,
+        scope: &Scope,
         text: &str,
         source: Source,
         options: &Options,
     ) -> Result<String> {
-        let task = self.ui.task("Resolving", text);
-        let resolved = self.resolve(source, options, &task).await?;
+        scope
+            .step(format_args!("resolving {text}"))
+            .run_async(|scope| async move {
+                let scope = &scope;
+                let resolved = self.resolve(source, options, scope).await?;
 
-        let Inspected {
-            cached,
-            selection,
-            mut inspection,
-            ..
-        } = self.inspect_resolved(resolved, options, &task).await?;
+                let Inspected {
+                    cached,
+                    selection,
+                    mut inspection,
+                    ..
+                } = self.inspect_resolved(resolved, options, scope).await?;
 
-        let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
-        let theme = self.ui.out_theme();
-        let heuristics = self.heuristics().await?.clone();
+                let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
+                let theme = self.ui.out_theme();
+                let heuristics = self.heuristics().await?.clone();
 
-        let text = run_blocking(move || {
-            let name = inspection.identity.name.as_ref();
-            let name = name.map_or("", |name| name.value.as_str());
+                let text = run_blocking(move || {
+                    let name = inspection.identity.name.as_ref();
+                    let name = name.map_or("", |name| name.value.as_str());
 
-            let subject = Subject {
-                name,
-                tree: &inspection.tree,
-                strategy: &strategy::Context {
-                    tree: &inspection.tree,
-                    host: &inspection.target,
-                    name,
-                    package: None,
-                    heuristics: &heuristics,
-                },
-                exposure: &inspection.exposure,
-            };
+                    let subject = Subject {
+                        name,
+                        tree: &inspection.tree,
+                        strategy: &strategy::Context {
+                            tree: &inspection.tree,
+                            host: &inspection.target,
+                            name,
+                            package: None,
+                            heuristics: &heuristics,
+                        },
+                        exposure: &inspection.exposure,
+                    };
 
-            let files = Files::Archive(selection, &cached.path);
-            let classes = Classes::new(&*fs, &files, &subject)?;
-            inspection.classes = Some(classes);
-            Ok(inspection.result(&dirs, theme))
-        })
-        .await?;
+                    let files = Files::Archive(selection, &cached.path);
+                    let classes = Classes::new(&*fs, &files, &subject)?;
+                    inspection.classes = Some(classes);
+                    Ok(inspection.result(&dirs, theme))
+                })
+                .await?;
 
-        self.prune_cache().await?;
-        Ok(text)
+                self.prune_cache().await?;
+                Ok(text)
+            })
+            .await
     }
 
     /// The install that is meant by `<name>[@<version>]`, which is the one in

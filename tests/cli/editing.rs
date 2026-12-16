@@ -277,9 +277,11 @@ async fn updates_do_not_lose_changes() {
     );
     assert_eq!((env.bin(), env.entries().await), before);
 
+    // Some of them is not enough, and all of them are still named.
     let some = ["update", "--allow-missing", "o"];
-    env.fails_hinting(&some, "", &["use --allow-missing o --allow-missing tool"])
-        .await;
+    let output = env.fails(&some, "would disappear with tool 2.0").await;
+    let hint = "use --allow-missing o --allow-missing tool to go on without them, and add them again if they are somewhere else";
+    assert_eq!(output.hints(), [hint], "{output:#?}");
     let output = env
         .ok(&[&some[..], &["--allow-missing", "tool"]].concat())
         .await;

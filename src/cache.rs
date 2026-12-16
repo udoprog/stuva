@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use because::Context;
+use fanfare::Scope;
 use reqwest::header::{
     CONTENT_DISPOSITION, ETAG, HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED,
 };
@@ -21,7 +22,8 @@ use crate::checksums::{self, Algorithm, Checksum, Digests, Hasher};
 use crate::db::{ArchiveRow, Db};
 use crate::error::{Error, Message, Result, fail};
 use crate::fs::optional;
-use crate::ui::{self, Task};
+use crate::tell::{self, Progress};
+use crate::ui;
 
 /// The extension of files which are being downloaded.
 const PARTIAL: &str = "part";
@@ -127,7 +129,7 @@ impl Cache {
     /// Get an archive, which is only downloaded if it is not in the cache or
     /// has changed since. `expected` is everything that is
     /// known about what it should be.
-    pub async fn fetch(&self, url: &Url, expected: &[Expected], task: &Task) -> Result<Cached> {
+    pub async fn fetch(&self, url: &Url, expected: &[Expected], scope: &Scope) -> Result<Cached> {
         // The same thing might be asked for more than once at the same time.
         let busy = self
             .busy
@@ -146,13 +148,13 @@ impl Cache {
         if let Some(cached) = &cached
             && !expected.is_empty()
         {
-            let digests = self.digests(cached, expected, task).await?;
+            let digests = self.digests(cached, expected, scope).await?;
 
             if digests.sha256 != cached.row.sha256 {
-                tracing::warn!(
+                scope.warning(format_args!(
                     "{} in the cache is damaged, downloading it again",
                     cached.row.name
-                );
+                ));
 
                 is_damaged = true;
             } else if let Err(e) = compare(url, &digests, expected) {
@@ -161,14 +163,14 @@ impl Cache {
                 tracing::debug!("{url} is already in the cache");
 
                 if let Some(listed) = listed(expected, &cached.row.name) {
-                    task.fetched(format!("Verified {} with {listed}", cached.row.name));
+                    scope.note(format_args!("Verified {} with {listed}", cached.row.name));
                 }
 
                 return Ok(cached.clone());
             }
         }
 
-        task.phase("Requesting");
+        tell::phase(scope, "requesting");
 
         let mut request = self.client.get(url.clone());
 
@@ -191,7 +193,9 @@ impl Cache {
                     && expected.is_empty()
                     && (e.is_connect() || e.is_timeout())
                 {
-                    tracing::warn!("could not reach {url}, using the archive in the cache");
+                    scope.warning(format_args!(
+                        "could not reach {url}, using the archive in the cache"
+                    ));
                     return Ok(cached);
                 }
 
@@ -222,8 +226,7 @@ impl Cache {
         let name = file_name(url, response.url(), response.headers());
         let length = response.content_length();
 
-        task.subject(&name);
-        task.bytes("Downloading", length.unwrap_or_default());
+        let progress = Progress::bytes(scope, format_args!("downloading {name}"), length);
 
         let (tx, mut rx) = mpsc::channel(QUEUE);
         let mut partial = self.partial(expected);
@@ -240,7 +243,7 @@ impl Cache {
                         url: url.to_string(),
                     })?
             {
-                task.advance(chunk.len() as u64);
+                progress.advance(chunk.len() as u64);
 
                 // Writing failed, which is dealt with below.
                 if tx.send(chunk).await.is_err() {
@@ -288,10 +291,10 @@ impl Cache {
             .map(|listed| format!(", and verified it with {listed}"))
             .unwrap_or_default();
 
-        task.fetched(format!(
+        scope.note(format_args!(
             "Downloaded {name} ({} in {}){verified}",
             ui::bytes(size),
-            ui::duration(task.elapsed())
+            ui::duration(progress.elapsed())
         ));
 
         let row = ArchiveRow {
@@ -309,12 +312,12 @@ impl Cache {
     }
 
     /// Read a small file with checksums in it, which is not kept.
-    pub async fn read(&self, url: &Url, limit: u64, task: &Task) -> Result<String> {
+    pub async fn read(&self, url: &Url, limit: u64, scope: &Scope) -> Result<String> {
         let context = || Message::Downloading {
             url: url.to_string(),
         };
 
-        task.phase("Requesting");
+        tell::phase(scope, "requesting");
 
         let mut response = self
             .client
@@ -330,13 +333,13 @@ impl Cache {
             });
         }
 
-        task.bytes("Reading", response.content_length().unwrap_or_default());
+        let progress = Progress::bytes(scope, "reading", response.content_length());
 
         let mut data = Vec::new();
 
         while let Some(chunk) = response.chunk().await.with_context(context)? {
             data.extend_from_slice(&chunk);
-            task.advance(chunk.len() as u64);
+            progress.advance(chunk.len() as u64);
 
             if data.len() as u64 > limit {
                 fail!(Message::DownloadTooLarge {
@@ -355,15 +358,15 @@ impl Cache {
         &self,
         cached: &Cached,
         expected: &[Expected],
-        task: &Task,
+        scope: &Scope,
     ) -> Result<Digests> {
-        task.subject(&cached.row.name);
-        task.bytes(
-            "Verifying",
-            u64::try_from(cached.row.size).unwrap_or_default(),
+        let counter = Progress::bytes(
+            scope,
+            format_args!("verifying {}", cached.row.name),
+            u64::try_from(cached.row.size).ok(),
         );
 
-        let (fs, path, counter) = (self.fs.clone(), cached.path.clone(), task.counter());
+        let (fs, path) = (self.fs.clone(), cached.path.clone());
         let mut hasher = Hasher::new(algorithms(expected));
 
         run_blocking(move || {
@@ -383,7 +386,7 @@ impl Cache {
     }
 
     /// Copy a local archive into the cache.
-    pub async fn import(&self, path: &Path, task: &Task) -> Result<Cached> {
+    pub async fn import(&self, path: &Path, scope: &Scope) -> Result<Cached> {
         let url = Url::from_file_path(path).map_err(|()| {
             Error::from(Message::NotAbsolute {
                 path: path.to_owned(),
@@ -395,8 +398,6 @@ impl Cache {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
 
-        task.subject(&name);
-
         let (fs, from) = (self.fs.clone(), path.to_owned());
 
         let (mut file, total) = run_blocking(move || {
@@ -406,10 +407,8 @@ impl Cache {
         })
         .await?;
 
-        task.bytes("Copying", total);
-
+        let counter = Progress::bytes(scope, format_args!("copying {name}"), Some(total));
         let from = path.to_owned();
-        let counter = task.counter();
         let mut partial = self.partial(&[]);
 
         let partial = run_blocking(move || {

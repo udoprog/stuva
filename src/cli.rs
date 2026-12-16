@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use clap::builder::{NonEmptyStringValueParser, TypedValueParser};
 use clap::{ArgAction, Args, Parser, Subcommand};
+use fanfare::Scope;
 use terrarium::Capabilities;
 
 use crate::app::capabilities::Recommend;
@@ -28,6 +29,7 @@ use crate::kept::Decision;
 use crate::platform::Platform;
 use crate::source::Source;
 use crate::system::{Env, System};
+use crate::tell::{self, Telling};
 use crate::ui::{self, Ui, sanitize};
 use crate::uri::Uri;
 use crate::wine::{Origin, VARIABLE, Wines};
@@ -1051,16 +1053,14 @@ impl IdentityArgs {
 
 /// Run a command. What it returns is whether everything went well, with
 /// anything that did not having been written.
-pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
-    ui.quiet(opts.quiet);
-
+pub async fn run(opts: Opts, system: &System, scope: &Scope, ui: &Ui) -> Result<bool> {
     let env = &system.env;
     let config = Config::load(&*system.fs, &env.config_file()?)?;
     let dirs = Dirs::new(env, &config)?;
 
     if let Command::SelfUpdate { force } = opts.command {
-        let ui = ui.clone();
-        run_blocking(move || crate::self_update::run(&ui, &dirs, force)).await?;
+        let scope = scope.clone();
+        run_blocking(move || crate::self_update::run(&scope, &dirs, force)).await?;
         return Ok(true);
     }
 
@@ -1092,26 +1092,35 @@ pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool> {
     }
 
     let dry = opts.command.dry_run();
-    ui.dry_run(dry.is_some());
+    let telling = Telling {
+        quiet: opts.quiet,
+        dry_run: dry.is_some(),
+    };
 
     let result = async {
-        let app = App::new(config, dirs, ui.clone(), system, dry.is_some()).await?;
+        let app = App::new(config, dirs, ui.clone(), system, telling).await?;
         let app = Arc::new(app);
         let recommend = opts.command.recommend();
         // It is as large as the largest command, which is too much for the stack.
-        let ok = Box::pin(run_command(opts.command, app.clone(), system, ui)).await?;
-        Ok(Box::pin(app.settle_capabilities(env, recommend)).await? && ok)
+        let ok = Box::pin(run_command(opts.command, app.clone(), system, scope, ui)).await?;
+        Ok(Box::pin(app.settle_capabilities(scope, env, recommend)).await? && ok)
     }
     .await;
 
     if let Some(text) = dry {
-        tracing::info!("{text}");
+        scope.note(text);
     }
 
     result
 }
 
-async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) -> Result<bool> {
+async fn run_command(
+    command: Command,
+    app: Arc<App>,
+    system: &System,
+    scope: &Scope,
+    ui: &Ui,
+) -> Result<bool> {
     let (fs, env) = (&*system.fs, &system.env);
 
     match command {
@@ -1159,21 +1168,21 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 })
                 .collect::<Result<Vec<_>>>()?;
 
-            let _lock = app.lock().await?;
-            let results = app.install(sources, options).await?;
-            let any = results.iter().any(Result::is_ok);
-            let ok = finish(ui, results);
+            let _lock = app.lock(scope).await?;
+            let results = app.install(scope, sources, options).await?;
+            let any = results.iter().any(Option::is_some);
+            let ok = results.iter().all(Option::is_some);
 
             if any && !nothing {
-                check_path(&app, system);
+                check_path(scope, &app, system);
             }
 
             Ok(ok)
         }
         Command::Inspect { source, identity } => {
             let options = identity.options(false)?;
-            let _lock = app.lock().await?;
-            let text = app.inspect(&source, env, &options).await?;
+            let _lock = app.lock(scope).await?;
+            let text = app.inspect(scope, &source, env, &options).await?;
             ui.close();
             ui.print(&text);
             Ok(true)
@@ -1206,20 +1215,20 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                     ..Options::default()
                 };
 
-                let _lock = app.lock().await?;
-                let results = app.install(vec![(target, source)], options).await?;
-                let any = results.iter().any(Result::is_ok);
-                let ok = finish(ui, results);
+                let _lock = app.lock(scope).await?;
+                let results = app.install(scope, vec![(target, source)], options).await?;
+                let any = results.iter().any(Option::is_some);
+                let ok = results.iter().all(Option::is_some);
 
                 if any {
-                    check_path(&app, system);
+                    check_path(scope, &app, system);
                 }
 
                 return Ok(ok);
             }
 
-            let _lock = app.lock().await?;
-            app.set_asset(&target, pattern, reset).await?;
+            let _lock = app.lock(scope).await?;
+            app.set_asset(scope, &target, pattern, reset).await?;
             Ok(true)
         }
         Command::Release {
@@ -1252,20 +1261,20 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                     ..Options::default()
                 };
 
-                let _lock = app.lock().await?;
-                let results = app.install(vec![(target, source)], options).await?;
-                let any = results.iter().any(Result::is_ok);
-                let ok = finish(ui, results);
+                let _lock = app.lock(scope).await?;
+                let results = app.install(scope, vec![(target, source)], options).await?;
+                let any = results.iter().any(Option::is_some);
+                let ok = results.iter().all(Option::is_some);
 
                 if any {
-                    check_path(&app, system);
+                    check_path(scope, &app, system);
                 }
 
                 return Ok(ok);
             }
 
-            let _lock = app.lock().await?;
-            app.set_release(&target, pattern, pre, reset).await?;
+            let _lock = app.lock(scope).await?;
+            app.set_release(scope, &target, pattern, pre, reset).await?;
             Ok(true)
         }
         Command::Classify {
@@ -1277,7 +1286,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
             force,
             dry: _,
         } => {
-            let _lock = app.lock().await?;
+            let _lock = app.lock(scope).await?;
 
             if class.is_none() && !reset {
                 let text = app.classes_at(&package, &path).await?;
@@ -1286,7 +1295,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 return Ok(true);
             }
 
-            app.classify(&package, &path, class, priority, force)
+            app.classify(scope, &package, &path, class, priority, force)
                 .await?;
             Ok(true)
         }
@@ -1320,8 +1329,8 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
             force,
             dry: _,
         } => {
-            let _lock = app.lock().await?;
-            app.activate(&package, force, &missing.allow_missing)
+            let _lock = app.lock(scope).await?;
+            app.activate(scope, &package, force, &missing.allow_missing)
                 .await?;
             Ok(true)
         }
@@ -1331,8 +1340,8 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
             force,
             dry: _,
         } => {
-            let _lock = app.lock().await?;
-            app.rename(&package, &name, force).await?;
+            let _lock = app.lock(scope).await?;
+            app.rename(scope, &package, &name, force).await?;
             Ok(true)
         }
         Command::Entry { command } => match command {
@@ -1344,7 +1353,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 force,
                 dry: _,
             } => {
-                let _lock = app.lock().await?;
+                let _lock = app.lock(scope).await?;
                 let (choices, icon) = choices.choices(&app, system, &package, true).await?;
 
                 let options = AddOptions {
@@ -1354,9 +1363,9 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                     force,
                 };
 
-                app.add_entrypoint(env, &package, path.as_deref(), options)
+                app.add_entrypoint(scope, env, &package, path.as_deref(), options)
                     .await?;
-                check_path(&app, system);
+                check_path(scope, &app, system);
                 Ok(true)
             }
             EntryCommand::Edit {
@@ -1373,7 +1382,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 force,
                 dry: _,
             } => {
-                let _lock = app.lock().await?;
+                let _lock = app.lock(scope).await?;
                 let (choices, icon) = choices.choices(&app, system, &package, false).await?;
 
                 let options = EditOptions {
@@ -1393,7 +1402,8 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                     fail!(Message::NothingToEdit { name });
                 }
 
-                app.edit_entrypoint(env, &package, &name, options).await?;
+                app.edit_entrypoint(scope, env, &package, &name, options)
+                    .await?;
                 Ok(true)
             }
             EntryCommand::Info { package, name } => {
@@ -1421,7 +1431,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
 
                 if any {
                     hint!(
-                        ui,
+                        scope,
                         "use `stuva entry info <name>` to see how to change one of them"
                     );
                 }
@@ -1429,8 +1439,8 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 Ok(true)
             }
             EntryCommand::Rm { package, name, .. } => {
-                let _lock = app.lock().await?;
-                app.remove_entrypoint(&package, &name).await?;
+                let _lock = app.lock(scope).await?;
+                app.remove_entrypoint(scope, &package, &name).await?;
                 Ok(true)
             }
         },
@@ -1444,17 +1454,17 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                     ..
                 } => {
                     let (name, decided) = if interactive {
-                        app.ask_files(&package, extra).await?
+                        app.ask_files(scope, &package, extra).await?
                     } else {
-                        app.edit_files(env, &package, extra).await?
+                        app.edit_files(scope, env, &package, extra).await?
                     };
 
                     if decided.is_empty() {
                         return Ok(true);
                     }
 
-                    let _lock = app.lock().await?;
-                    app.decide(&name, &decided).await?;
+                    let _lock = app.lock(scope).await?;
+                    app.decide(scope, &name, &decided).await?;
                     return Ok(true);
                 }
                 FilesCommand::Keep {
@@ -1478,7 +1488,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 }
                 FilesCommand::Ls { packages } => {
                     let installs = select(&app, &packages).await?;
-                    let differing = app.differing(installs).await?;
+                    let differing = app.differing(scope, installs).await?;
                     let any = !differing.is_empty();
                     ui.close();
 
@@ -1497,7 +1507,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
 
                     if any {
                         hint!(
-                            ui,
+                            scope,
                             "use `stuva files edit <package>` or `stuva files keep|ignore|forget <package> <path>` to change what is decided"
                         );
                     }
@@ -1512,34 +1522,38 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                     _ => "ignore",
                 };
 
-                app.which_files(&package, verb).await?;
+                app.which_files(scope, &package, verb).await?;
             }
 
-            let _lock = app.lock().await?;
+            let _lock = app.lock(scope).await?;
 
             if extra {
-                paths.extend(app.extra(&package).await?);
+                paths.extend(app.extra(scope, &package).await?);
             }
 
             if paths.is_empty() {
-                tracing::info!("there is nothing extra in {package} that is undecided");
+                app.done(
+                    scope,
+                    format!("There is nothing extra in {package} that is undecided"),
+                );
                 return Ok(true);
             }
 
             let decided = paths.into_iter().map(|path| (path, decision));
-            app.decide(&package, &decided.collect::<Vec<_>>()).await?;
+            app.decide(scope, &package, &decided.collect::<Vec<_>>())
+                .await?;
             Ok(true)
         }
         Command::Rm {
             packages, force, ..
         } => {
-            let _lock = app.lock().await?;
+            let _lock = app.lock(scope).await?;
             let mut installs = select(&app, &packages).await?;
             installs.sort_by(|a, b| a.name.cmp(&b.name));
             let mut results = Vec::new();
 
             for removed in installs.chunk_by(|a, b| a.name == b.name) {
-                results.extend(app.remove(removed, force).await);
+                results.extend(app.remove(scope, removed, force).await);
 
                 let Some(active) = removed.iter().find(|i| i.active) else {
                     continue;
@@ -1553,12 +1567,12 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                         .rfind(|i| !removed.iter().any(|other| other.id == i.id))
                 {
                     let Install { name, version, .. } = other;
-                    tracing::info!("{name} {version} is still installed");
-                    hint!(ui, "use `stuva use {name}@{version}` to run it again");
+                    app.done(scope, format!("{name} {version} is still installed"));
+                    hint!(scope, "use `stuva use {name}@{version}` to run it again");
                 }
             }
 
-            Ok(finish(ui, results))
+            Ok(finish(scope, results))
         }
         Command::Prune {
             packages, force, ..
@@ -1572,39 +1586,35 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 }
             }
 
-            let _lock = app.lock().await?;
+            let _lock = app.lock(scope).await?;
             let installs = select(&app, &packages).await?;
-            let pruned = app.prune(installs, force).await;
+            let pruned = app.prune(scope, installs, force).await;
 
             if !pruned.cached.files.is_empty() {
-                app.tell_swept(&pruned.cached);
+                app.tell_swept(scope, &pruned.cached);
             }
 
             if pruned.installs > 0 || pruned.cached.size > 0 {
-                tracing::info!("{}", pruned.freed());
+                app.done(scope, pruned.freed());
             } else if pruned.errors.is_empty() {
-                tracing::info!("there is nothing to remove");
+                app.done(scope, "There is nothing to remove");
             }
 
-            Ok(finish(ui, pruned.errors.into_iter().map(Err).collect()))
+            Ok(finish(scope, pruned.errors.into_iter().map(Err).collect()))
         }
         Command::Verify { packages, .. } => {
             let installs = select(&app, &packages).await?;
-            let results = app.verify(installs).await?;
+            let (results, errors) = app.verify(scope, installs).await?;
             ui.close();
 
             let mut ok = true;
             let mut out = String::new();
-            let mut errors = Vec::new();
             let mut changed = BTreeSet::new();
 
             for result in results {
-                let verified = match result {
-                    Ok(verified) => verified,
-                    Err(e) => {
-                        errors.push(Err::<(), _>(e));
-                        continue;
-                    }
+                let Some(verified) = result else {
+                    ok = false;
+                    continue;
                 };
 
                 let install = &verified.install;
@@ -1644,16 +1654,18 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
 
             if let Some(name) = name {
                 hint!(
-                    ui,
+                    scope,
                     "use `stuva files edit {name}` to choose what to keep or ignore out of what has changed"
                 );
             }
 
-            Ok(finish(ui, errors) && ok)
+            Ok(finish(scope, errors.into_iter().map(Err).collect()) && ok)
         }
         Command::Outdated { packages, pre } => {
             let installs = select(&app, &packages).await?;
-            let (updates, errors) = partition(app.outdated(installs, pre).await?);
+            let results = app.outdated(scope, installs, pre).await;
+            let ok = results.iter().all(Option::is_some);
+            let updates = results.into_iter().flatten().collect::<Vec<_>>();
             ui.close();
 
             let rows = updates.iter().map(|update| {
@@ -1666,7 +1678,7 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
             });
 
             ui.print(&table(rows.collect()));
-            Ok(finish(ui, errors))
+            Ok(ok)
         }
         Command::Update {
             packages,
@@ -1674,18 +1686,19 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
             missing,
             dry: _,
         } => {
-            let _lock = app.lock().await?;
+            let _lock = app.lock(scope).await?;
             let installs = select(&app, &packages).await?;
-            let (updates, errors) = partition(app.outdated(installs, pre).await?);
+            let results = app.outdated(scope, installs, pre).await;
+            let ok = results.iter().all(Option::is_some);
+            let updates = results.into_iter().flatten().collect::<Vec<_>>();
 
-            if updates.is_empty() && errors.is_empty() {
-                tracing::info!("everything is up to date");
+            if updates.is_empty() && ok {
+                app.done(scope, "Everything is up to date");
                 return Ok(true);
             }
 
-            let mut results = app.update(updates, &missing.allow_missing).await?;
-            results.extend(errors);
-            Ok(finish(ui, results))
+            let results = app.update(scope, updates, &missing.allow_missing).await;
+            Ok(ok && results.iter().all(Option::is_some))
         }
         Command::Wine { command } => match command {
             WineCommand::Ls => {
@@ -1710,17 +1723,17 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 });
 
                 ui.print(&table(rows.collect()));
-                tell_default(ui, &wines);
+                tell_default(scope, &wines);
                 Ok(true)
             }
             WineCommand::Add { path, name, .. } => {
-                let _lock = app.lock().await?;
-                app.add_wine(env, &path, name).await?;
+                let _lock = app.lock(scope).await?;
+                app.add_wine(scope, env, &path, name).await?;
                 Ok(true)
             }
             WineCommand::Rm { name, .. } => {
-                let _lock = app.lock().await?;
-                app.remove_wine(env, &name).await?;
+                let _lock = app.lock(scope).await?;
+                app.remove_wine(scope, env, &name).await?;
                 Ok(true)
             }
         },
@@ -1741,28 +1754,28 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
                 Ok(true)
             }
             CacheCommand::Clear { .. } => {
-                let _lock = app.lock().await?;
+                let _lock = app.lock(scope).await?;
                 let swept = app.clear_cache().await?;
-                app.tell_swept(&swept);
+                app.tell_swept(scope, &swept);
                 Ok(true)
             }
         },
         Command::Login { with_token, status } => {
             if status {
-                let text = app.login_status().await?;
+                let text = app.login_status(scope).await?;
                 ui.close();
                 ui.print(&text);
             } else {
-                app.login(env, with_token).await?;
+                app.login(scope, env, with_token).await?;
             }
             Ok(true)
         }
         Command::Logout => {
-            app.logout(env).await?;
+            app.logout(scope, env).await?;
             Ok(true)
         }
-        Command::Asset { command } => Box::pin(run_asset(command, &app, env, ui)).await,
-        Command::Recipe { command } => Box::pin(run_recipe(command, &app, env, ui)).await,
+        Command::Asset { command } => Box::pin(run_asset(command, &app, env, scope, ui)).await,
+        Command::Recipe { command } => Box::pin(run_recipe(command, &app, env, scope, ui)).await,
         Command::Path { uri } if Address::parse(&uri).is_some() => {
             let asset = app.asset(&uri).await?;
             let mut path = app.dirs.asset(&asset).into_os_string();
@@ -1777,18 +1790,25 @@ async fn run_command(command: Command, app: Arc<App>, system: &System, ui: &Ui) 
 }
 
 /// Run one of the commands for what the user has added.
-async fn run_asset(command: AssetCommand, app: &App, env: &Env, ui: &Ui) -> Result<bool> {
+async fn run_asset(
+    command: AssetCommand,
+    app: &App,
+    env: &Env,
+    scope: &Scope,
+    ui: &Ui,
+) -> Result<bool> {
     match command {
         AssetCommand::Add { path, name, .. } => {
-            let _lock = app.lock().await?;
-            app.add_asset(env, &path, name).await?;
+            let _lock = app.lock(scope).await?;
+            app.add_asset(scope, env, &path, name).await?;
             Ok(true)
         }
         AssetCommand::Edit {
             asset, name, path, ..
         } => {
-            let _lock = app.lock().await?;
-            app.edit_asset(env, &asset, name, path.as_deref()).await?;
+            let _lock = app.lock(scope).await?;
+            app.edit_asset(scope, env, &asset, name, path.as_deref())
+                .await?;
             Ok(true)
         }
         AssetCommand::Info { asset } => {
@@ -1812,15 +1832,15 @@ async fn run_asset(command: AssetCommand, app: &App, env: &Env, ui: &Ui) -> Resu
             ui.print(&table(rows.collect()));
 
             if assets.is_empty() {
-                tracing::info!("there are no assets");
-                hint!(ui, "use `stuva asset add <path>` to add one");
+                app.done(scope, "There are no assets");
+                hint!(scope, "use `stuva asset add <path>` to add one");
             }
 
             Ok(true)
         }
         AssetCommand::Rm { asset, force, .. } => {
-            let _lock = app.lock().await?;
-            app.remove_asset(&asset, force).await?;
+            let _lock = app.lock(scope).await?;
+            app.remove_asset(scope, &asset, force).await?;
             Ok(true)
         }
         AssetCommand::Other(args) => fail!(Message::NoAssetCommand {
@@ -1830,7 +1850,13 @@ async fn run_asset(command: AssetCommand, app: &App, env: &Env, ui: &Ui) -> Resu
 }
 
 /// Run one of the commands for recipes.
-async fn run_recipe(command: RecipeCommand, app: &App, env: &Env, ui: &Ui) -> Result<bool> {
+async fn run_recipe(
+    command: RecipeCommand,
+    app: &App,
+    env: &Env,
+    scope: &Scope,
+    ui: &Ui,
+) -> Result<bool> {
     match command {
         RecipeCommand::Ls => {
             let recipes = app.recipes().await?;
@@ -1854,19 +1880,19 @@ async fn run_recipe(command: RecipeCommand, app: &App, env: &Env, ui: &Ui) -> Re
         }
         // Nothing has to be locked while it is being edited.
         RecipeCommand::Edit { name, from, .. } => {
-            app.edit_recipe(env, &name, from.as_deref()).await?;
+            app.edit_recipe(scope, env, &name, from.as_deref()).await?;
         }
         RecipeCommand::Rm { name, .. } => {
-            let _lock = app.lock().await?;
-            app.remove_recipe(&name).await?;
+            let _lock = app.lock(scope).await?;
+            app.remove_recipe(scope, &name).await?;
         }
         RecipeCommand::Enable { name, .. } => {
-            let _lock = app.lock().await?;
-            app.toggle_recipe(&name, true).await?;
+            let _lock = app.lock(scope).await?;
+            app.toggle_recipe(scope, &name, true).await?;
         }
         RecipeCommand::Disable { name, .. } => {
-            let _lock = app.lock().await?;
-            app.toggle_recipe(&name, false).await?;
+            let _lock = app.lock(scope).await?;
+            app.toggle_recipe(scope, &name, false).await?;
         }
     }
 
@@ -1896,43 +1922,46 @@ fn resolve(dirs: &Dirs, text: &str) -> Result<PathBuf> {
 }
 
 /// Tell what decides which Wine or Proton is used, and how to use another one.
-fn tell_default(ui: &Ui, wines: &Wines) {
+fn tell_default(scope: &Scope, wines: &Wines) {
     let used = wines.list.iter().find(|wine| wine.default);
 
     match (&wines.variable, used) {
-        (Some(value), None) => tracing::warn!(
+        (Some(value), None) => drop(scope.warning(format_args!(
             "{VARIABLE} is set to {}, which was not found, so programs for Windows can't be run",
             value.display()
-        ),
-        (Some(value), Some(used)) => tracing::info!(
+        ))),
+        (Some(value), Some(used)) => scope.note(format_args!(
             "{} is used since {VARIABLE} is set to {}",
             used.name,
             value.display()
-        ),
+        )),
         (None, _) => {
             let other = wines.list.iter().find(|w| !w.default && !w.missing);
 
             if let Some(other) = other {
                 hint!(
-                    ui,
+                    scope,
                     "run something with another one by using `stuva entry edit <package> <name> --wine {}`",
                     argument(&other.name)
                 );
             } else if used.is_none() {
-                tracing::info!("there is no Wine in your PATH nor any Proton in Steam");
-                hint!(ui, "use `stuva wine add` for one which is somewhere else");
+                scope.note("There is no Wine in your PATH nor any Proton in Steam");
+                hint!(
+                    scope,
+                    "use `stuva wine add` for one which is somewhere else"
+                );
             }
         }
     }
 }
 
 /// Warn if what is exposed can't be found.
-fn check_path(app: &App, system: &System) {
+fn check_path(scope: &Scope, app: &App, system: &System) {
     if !app.dirs.bin_in_path(&system.env, &*app.fs) {
-        tracing::warn!(
+        scope.warning(format_args!(
             "{} is not in your PATH, so what is installed can't be run by its name",
             app.dirs.bin.display()
-        );
+        ));
     }
 }
 
@@ -1955,28 +1984,12 @@ async fn select(app: &App, specs: &[String]) -> Result<Vec<Install>> {
     Ok(out)
 }
 
-fn partition<T>(results: Vec<Result<T>>) -> (Vec<T>, Vec<Result<()>>) {
-    let mut ok = Vec::new();
-    let mut errors = Vec::new();
-
-    for result in results {
-        match result {
-            Ok(value) => ok.push(value),
-            Err(e) => errors.push(Err(e)),
-        }
-    }
-
-    (ok, errors)
-}
-
-/// Write any errors there are once everything else has been.
-fn finish(ui: &Ui, results: Vec<Result<()>>) -> bool {
-    ui.close();
-
+/// Show the errors there are, which do not end the run.
+fn finish(scope: &Scope, results: Vec<Result<()>>) -> bool {
     let mut ok = true;
 
     for error in results.into_iter().filter_map(Result::err) {
-        ui.error(&error);
+        tell::error(scope, &error);
         ok = false;
     }
 

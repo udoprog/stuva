@@ -4,17 +4,18 @@
 use std::sync::Mutex;
 
 use because::Context as _;
+use fanfare::Scope;
 use reinstallme::reinstall::{Check, Event, Reporter, Update};
 
 use crate::dirs::Dirs;
 use crate::error::{Message, Result, fail};
-use crate::ui::Ui;
+use crate::tell::{self, Progress};
 
 /// The repository that stuva is released from.
 const REPO: &str = "udoprog/stuva";
 
 /// Replace the running stuva. This blocks.
-pub fn run(ui: &Ui, dirs: &Dirs, force: bool) -> Result<()> {
+pub fn run(scope: &Scope, dirs: &Dirs, force: bool) -> Result<()> {
     let exe = std::env::current_exe()
         .and_then(|exe| exe.canonicalize())
         .context(Message::FindingItself)?;
@@ -25,23 +26,34 @@ pub fn run(ui: &Ui, dirs: &Dirs, force: bool) -> Result<()> {
         fail!(Message::InstalledByItself);
     }
 
-    let task = ui.task("Looking up", "stuva");
-    let shared = Mutex::new(task);
+    scope
+        .step("updating stuva")
+        .run(|scope| update(scope, force))
+}
+
+fn update(scope: &Scope, force: bool) -> Result<()> {
+    tell::phase(scope, "looking up");
+    let progress = Mutex::new(None::<Progress>);
+    let step = scope.clone();
 
     let reporter = Reporter::new(move |event| {
-        let Ok(task) = shared.lock() else {
+        let Ok(mut progress) = progress.lock() else {
             return;
         };
 
         match event {
             Event::Downloading { version, total, .. } => {
-                task.subject(format!("stuva {version}"));
-                task.bytes("Downloading", total.unwrap_or_default());
+                let activity = format_args!("downloading stuva {version}");
+                *progress = Some(Progress::bytes(&step, activity, *total));
             }
-            Event::DownloadProgress { done, .. } => task.set(*done),
-            Event::Extracting { .. } => task.phase("Unpacking"),
+            Event::DownloadProgress { done, .. } => {
+                if let Some(progress) = &*progress {
+                    progress.set(*done);
+                }
+            }
+            Event::Extracting { .. } => tell::phase(&step, "unpacking"),
             Event::Replacing { exe } => {
-                task.phase("Installing");
+                tell::phase(&step, "installing");
                 tracing::debug!("replacing {}", exe.display());
             }
             _ => {}
@@ -54,12 +66,12 @@ pub fn run(ui: &Ui, dirs: &Dirs, force: bool) -> Result<()> {
 
     match update.check().context(Message::CheckingItself)? {
         Check::UpToDate { current, .. } => {
-            tracing::info!("stuva {current} is up to date");
+            scope.note(format_args!("stuva {current} is up to date"));
         }
         Check::Available(pending) => {
             let (from, to) = (pending.current().to_owned(), pending.latest().to_owned());
             pending.install().context(Message::UpdatingItself)?;
-            tracing::info!("updated stuva from {from} to {to}");
+            scope.note(format_args!("Updated stuva from {from} to {to}"));
         }
     }
 

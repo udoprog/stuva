@@ -12,17 +12,13 @@ mod theme;
 pub use self::picker::{AssetItem, PickedAsset, PickedRelease, ReleaseItem};
 pub use self::theme::{Role, Theme};
 
-use std::error::Error as StdError;
-use std::fmt;
 use std::io::{self, BufRead, BufReader, IsTerminal, Write};
-use std::iter;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use fanfare::{Data, Diagnostic, Scope, Step, Stream};
+use fanfare::{Data, Scope, Stream};
 
-use crate::error::{self, Error};
+use crate::error::Error;
 
 /// What a line that is written tells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,15 +56,6 @@ impl Line {
     }
 }
 
-/// How far along a task is.
-struct Phase {
-    /// What is being done, such as `Downloading`.
-    verb: &'static str,
-    started: Instant,
-    /// Whether what is counted are bytes.
-    bytes: bool,
-}
-
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -90,10 +77,6 @@ struct Shared {
     input: Option<Mutex<Input>>,
     /// Whether pickers can be drawn on the terminal.
     interactive: bool,
-    /// Whether to leave out the details of what is done.
-    quiet: AtomicBool,
-    /// Whether what is done is not really being done.
-    dry_run: AtomicBool,
     out_theme: Theme,
     err_theme: Theme,
 }
@@ -141,54 +124,7 @@ impl Ui {
                 err: Mutex::new(err),
                 interactive: interactive && input.is_some(),
                 input: input.map(Mutex::new),
-                quiet: AtomicBool::new(false),
-                dry_run: AtomicBool::new(false),
             }),
-        }
-    }
-
-    /// Choose whether to leave out the details of what is done.
-    pub(crate) fn quiet(&self, quiet: bool) {
-        self.shared.quiet.store(quiet, Ordering::Relaxed);
-    }
-
-    /// Choose whether to tell that what is done is only tried out.
-    pub(crate) fn dry_run(&self, dry_run: bool) {
-        self.shared.dry_run.store(dry_run, Ordering::Relaxed);
-    }
-
-    /// Tell that something is done, followed by the details of it unless those
-    /// are not wanted.
-    pub(crate) fn done_with(&self, text: impl Into<String>, details: Vec<Line>) {
-        self.note(&self.shared.scope, text.into(), details);
-    }
-
-    fn note(&self, scope: &Scope, mut text: String, details: Vec<Line>) {
-        if self.shared.dry_run.load(Ordering::Relaxed) {
-            text.insert_str(0, "Dry run: ");
-        }
-
-        if !self.shared.quiet.load(Ordering::Relaxed) {
-            for line in details {
-                text.push('\n');
-                text.push_str(&line.painted(Theme::PLAIN));
-            }
-        }
-
-        scope.note(text);
-    }
-
-    /// Tell what the user can do next.
-    pub(crate) fn hint(&self, hint: impl fmt::Display) {
-        self.shared.scope.hint(hint);
-    }
-
-    /// Warn about an error, with what can be done about it.
-    pub(crate) fn warn(&self, warning: impl fmt::Display, error: &Error) {
-        let mut warning = self.shared.scope.warning(warning);
-
-        for hint in error::hints(error) {
-            warning = warning.hint(hint);
         }
     }
 
@@ -477,224 +413,12 @@ impl Ui {
     /// Show an error without ending the run, along with what caused it and what
     /// can be done about it.
     pub fn error(&self, error: &Error) {
-        let mut diagnostic = Diagnostic::error(error);
-        let mut previous = error.to_string();
-
-        for cause in iter::successors(error.source(), |&cause| cause.source()) {
-            let cause = cause.to_string();
-
-            if cause != previous {
-                diagnostic = diagnostic.note(&cause);
-            }
-
-            previous = cause;
-        }
-
-        for hint in error::hints(error) {
-            diagnostic = diagnostic.hint(hint);
-        }
-
-        self.shared.scope.emit(diagnostic);
-    }
-
-    /// Resolves once the user has asked for the run to stop.
-    pub(crate) async fn interrupted(&self) {
-        self.shared.scope.interrupt().wait_async().await;
-    }
-
-    /// Start a task, which is shown for as long as it is kept around.
-    pub(crate) fn task(&self, verb: &'static str, subject: impl Into<String>) -> Task {
-        let subject = subject.into();
-        let step = self.shared.scope.step(&subject);
-
-        let state = Arc::new(State {
-            scope: Scope::clone(&step),
-            name: subject.clone(),
-            subject: Mutex::new(subject),
-            phase: Mutex::new(Phase {
-                verb,
-                started: Instant::now(),
-                bytes: false,
-            }),
-            done: AtomicU64::new(0),
-            total: AtomicU64::new(0),
-        });
-
-        state.show_activity();
-
-        Task {
-            ui: self.clone(),
-            step: Some(step),
-            state,
-            failed: AtomicBool::new(false),
-        }
+        crate::tell::error(&self.shared.scope, error);
     }
 
     /// Nothing is left to do here, since fanfare leaves the terminal as it was
     /// found once the run is over.
     pub fn close(&self) {}
-}
-
-/// The state of a task, shared with what counts its progress.
-struct State {
-    scope: Scope,
-    /// What its step is called.
-    name: String,
-    subject: Mutex<String>,
-    phase: Mutex<Phase>,
-    done: AtomicU64,
-    /// Zero if it is not known.
-    total: AtomicU64,
-}
-
-impl State {
-    fn show_activity(&self) {
-        let verb = lock(&self.phase).verb;
-        let subject = lock(&self.subject);
-
-        if *subject == self.name {
-            self.scope.activity(verb);
-        } else {
-            self.scope.activity(format_args!("{verb} {subject}"));
-        }
-    }
-
-    fn show_progress(&self) {
-        let done = self.done.load(Ordering::Relaxed);
-        let total = Some(self.total.load(Ordering::Relaxed)).filter(|total| *total > 0);
-
-        if lock(&self.phase).bytes {
-            self.scope.progress_bytes(done, total);
-        } else {
-            let done = usize::try_from(done).unwrap_or(usize::MAX);
-            let total = total.map(|total| usize::try_from(total).unwrap_or(usize::MAX));
-            self.scope.progress(done, total);
-        }
-    }
-}
-
-/// Something that takes a while, which is a fanfare step.
-pub struct Task {
-    ui: Ui,
-    step: Option<Step>,
-    state: Arc<State>,
-    failed: AtomicBool,
-}
-
-impl Task {
-    /// Change who or what the task is about.
-    pub fn subject(&self, subject: impl Into<String>) {
-        *lock(&self.state.subject) = subject.into();
-        self.state.show_activity();
-    }
-
-    /// Move on to something else, the extent of which is not known.
-    pub fn phase(&self, verb: &'static str) {
-        self.enter(verb, 0, false);
-        self.state.scope.clear_progress();
-    }
-
-    /// Move on to something that deals with a number of things.
-    pub fn items(&self, verb: &'static str, total: usize) {
-        self.enter(verb, total as u64, false);
-        self.state.show_progress();
-    }
-
-    /// Move on to something that deals with a number of bytes, which is zero
-    /// if it is not known.
-    pub fn bytes(&self, verb: &'static str, total: u64) {
-        self.enter(verb, total, true);
-        self.state.show_progress();
-    }
-
-    fn enter(&self, verb: &'static str, total: u64, bytes: bool) {
-        {
-            let mut phase = lock(&self.state.phase);
-            self.state.done.store(0, Ordering::Relaxed);
-            self.state.total.store(total, Ordering::Relaxed);
-
-            *phase = Phase {
-                verb,
-                started: Instant::now(),
-                bytes,
-            };
-        }
-
-        self.state.show_activity();
-    }
-
-    /// Count some progress.
-    pub fn advance(&self, amount: u64) {
-        self.state.done.fetch_add(amount, Ordering::Relaxed);
-        self.state.show_progress();
-    }
-
-    /// A handle to count progress with from another thread.
-    pub fn counter(&self) -> Counter {
-        Counter {
-            state: self.state.clone(),
-        }
-    }
-
-    /// Set the progress, for when it is counted elsewhere.
-    pub fn set(&self, done: u64) {
-        self.state.done.store(done, Ordering::Relaxed);
-        self.state.show_progress();
-    }
-
-    /// The time since the current phase started.
-    pub fn elapsed(&self) -> Duration {
-        lock(&self.state.phase).started.elapsed()
-    }
-
-    /// Tell that a part of the task is done.
-    pub fn done(&self, text: impl Into<String>) {
-        self.done_with(text, Vec::new());
-    }
-
-    /// Tell that a part of the task is done, followed by the details of it
-    /// unless those are not wanted.
-    pub fn done_with(&self, text: impl Into<String>, details: Vec<Line>) {
-        self.ui.note(&self.state.scope, text.into(), details);
-    }
-
-    /// Tell that something has been put in the cache, which it is even if
-    /// nothing else is changed.
-    pub fn fetched(&self, text: impl Into<String>) {
-        self.state.scope.note(text.into());
-    }
-
-    /// Tell that the task failed. Why is shown with the error it failed with,
-    /// so what is said here goes along with that.
-    pub fn failed(&self, text: impl Into<String>) {
-        self.state.scope.result(text.into());
-        self.failed.store(true, Ordering::Relaxed);
-    }
-}
-
-/// Counts the progress of a [`Task`].
-pub struct Counter {
-    state: Arc<State>,
-}
-
-impl Counter {
-    /// Count some progress.
-    pub fn advance(&self, amount: u64) {
-        self.state.done.fetch_add(amount, Ordering::Relaxed);
-        self.state.show_progress();
-    }
-}
-
-impl Drop for Task {
-    fn drop(&mut self) {
-        if let Some(step) = self.step.take() {
-            if self.failed.load(Ordering::Relaxed) {
-                step.fail();
-            } else {
-                step.ok();
-            }
-        }
-    }
 }
 
 fn read_secret_tty(prompt: &str, err: &Mutex<Box<dyn Write + Send>>) -> io::Result<Option<String>> {

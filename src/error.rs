@@ -803,12 +803,6 @@ pub(crate) enum Message {
     ExpectedRepository,
     #[message("{text} is a path and not a URI, which would be {uri}")]
     PathWithUri { text: String, uri: Uri },
-    #[message("could not install {text}")]
-    Installing { text: String },
-    #[message("could not update {name}")]
-    Updating { name: String },
-    #[message("could not look for updates to {name}")]
-    LookingForUpdates { name: String },
     #[message("stuva does not know how to install this archive")]
     NotInstallable,
     #[message("{path} is missing from {name} {version}")]

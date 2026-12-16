@@ -161,12 +161,15 @@ mod self_update;
 mod source;
 mod strategy;
 mod system;
+mod tell;
 mod tree;
 mod ui;
 mod unpack;
 mod uri;
 mod version;
 mod wine;
+
+use fanfare::Scope;
 
 pub use crate::cli::Opts;
 pub use crate::db::Db;
@@ -181,14 +184,16 @@ const VERSION: &str = match option_env!("STUVA_VERSION") {
 };
 
 /// Run a command. Returns whether everything went well, with anything that did
-/// not having been shown through `ui`, or the error it ended with.
+/// not having been shown in `scope`, or the error it ended with.
 ///
 /// It ends as soon as the user asks it to stop. Work which blocks can't be
 /// stopped, so it is not waited for, and what it leaves behind is cleaned up the
 /// next time around.
-pub async fn run(opts: Opts, system: &System, ui: &Ui) -> Result<bool, Error> {
+pub async fn run(opts: Opts, system: &System, scope: &Scope, ui: &Ui) -> Result<bool, Error> {
+    let interrupt = scope.interrupt();
+
     tokio::select! {
-        result = cli::run(opts, system, ui) => result,
-        () = ui.interrupted() => Err(Error::from(error::Message::Interrupted)),
+        result = cli::run(opts, system, scope, ui) => result,
+        () = interrupt.wait_async() => Err(Error::from(error::Message::Interrupted)),
     }
 }

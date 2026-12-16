@@ -1,6 +1,9 @@
 //! Telling what the files in a package are.
 
+use fanfare::Scope;
+
 use super::{App, Changes, inside};
+
 use crate::blocking::run_blocking;
 use crate::classify::Kind;
 use crate::classify::chosen::{Classification, Unused};
@@ -11,7 +14,7 @@ use crate::expose::argument;
 use crate::hint::hint;
 use crate::icon::Image;
 use crate::kept;
-use crate::ui::Ui;
+use crate::tell::Telling;
 
 impl App {
     /// Tell what files in a package are, or go back to what stuva comes up with
@@ -19,6 +22,7 @@ impl App {
     /// again.
     pub async fn classify(
         &self,
+        scope: &Scope,
         spec: &str,
         text: &str,
         kind: Option<Kind>,
@@ -35,91 +39,99 @@ impl App {
         let name = &install.name;
         let what = format!("{name} {}", install.version);
         let path = inside(name, text)?;
-        let task = self.ui.task("Classifying", format!("{path} in {name}"));
+        let install = &install;
 
-        let before = self.db.entrypoints(name).await?;
-        let mut after = before.clone();
+        scope
+            .step(format_args!("classifying {path} in {name}"))
+            .run_async(|scope| async move {
+                let scope = &scope;
+                let before = self.db.entrypoints(name).await?;
+                let mut after = before.clone();
 
-        match kind {
-            Some(kind) => after.classified.insert(Classification {
-                path: path.clone(),
-                kind,
-                priority,
-            }),
-            None if before.classified.get(&path).is_none() => fail!(Message::NotClassified {
-                path,
-                name: name.clone()
-            }),
-            None => after.classified.remove(&path),
-        }
+                match kind {
+                    Some(kind) => after.classified.insert(Classification {
+                        path: path.clone(),
+                        kind,
+                        priority,
+                    }),
+                    None if before.classified.get(&path).is_none() => {
+                        fail!(Message::NotClassified {
+                            path,
+                            name: name.clone()
+                        })
+                    }
+                    None => after.classified.remove(&path),
+                }
 
-        if after == before {
-            task.done(format!("{path} in {what} already is like that"));
-            return Ok(());
-        }
+                if after == before {
+                    self.done(scope, format!("{path} in {what} already is like that"));
+                    return Ok(());
+                }
 
-        let missing = self.exposure(&install, before).await?.missing;
-        let exposure = self.exposure(&install, after.clone()).await?;
+                let missing = self.exposure(install, before).await?.missing;
+                let exposure = self.exposure(install, after.clone()).await?;
 
-        // It would hold up every update if these were left without anything to
-        // run.
-        if let Some(lost) = exposure.missing.iter().find(|m| !missing.contains(m)) {
-            fail!(Message::WouldLose {
-                entry: lost.name.clone(),
-                reason: lost.reason.to_string(),
-                package: name.clone()
-            });
-        }
+                // It would hold up every update if these were left without anything to
+                // run.
+                if let Some(lost) = exposure.missing.iter().find(|m| !missing.contains(m)) {
+                    fail!(Message::WouldLose {
+                        entry: lost.name.clone(),
+                        reason: lost.reason.to_string(),
+                        package: name.clone()
+                    });
+                }
 
-        let mut unused = exposure.automatic.unused.iter();
+                let mut unused = exposure.automatic.unused.iter();
 
-        match unused.find(|unused| unused.classification.path == path) {
-            // There can be something in another version.
-            Some(Unused {
-                missing: true,
-                reason,
-                ..
-            }) => tracing::warn!("it makes no difference to {what}, since {reason}"),
-            Some(Unused { reason, .. }) => fail!(Message::NotUsed {
-                reason: reason.clone()
-            }),
-            None => self.check_icons(&install, &exposure, &path).await?,
-        }
+                match unused.find(|unused| unused.classification.path == path) {
+                    // There can be something in another version.
+                    Some(Unused {
+                        missing: true,
+                        reason,
+                        ..
+                    }) => tracing::warn!("it makes no difference to {what}, since {reason}"),
+                    Some(Unused { reason, .. }) => fail!(Message::NotUsed {
+                        reason: reason.clone()
+                    }),
+                    None => self.check_icons(install, &exposure, &path).await?,
+                }
 
-        let changes = Changes {
-            classified: Some(after.classified.clone()),
-            ..Changes::default()
-        };
+                let changes = Changes {
+                    classified: Some(after.classified.clone()),
+                    ..Changes::default()
+                };
 
-        let edits = self
-            .change_entrypoints(&install, &exposure, changes, None, force.into())
-            .await?;
+                let edits = self
+                    .change_entrypoints(scope, install, &exposure, changes, None, force.into())
+                    .await?;
 
-        let done = match after.classified.get(&path) {
-            Some(classification) => {
-                format!(
-                    "Classified {path} in {what} as {}",
-                    classification.describe()
-                )
-            }
-            None => format!("Reset what {path} is in {what}"),
-        };
+                let done = match after.classified.get(&path) {
+                    Some(classification) => {
+                        format!(
+                            "Classified {path} in {what} as {}",
+                            classification.describe()
+                        )
+                    }
+                    None => format!("Reset what {path} is in {what}"),
+                };
 
-        let is_same = edits.files.is_empty();
-        task.done_with(done, edits.describe());
-        tell(&self.ui, name, &path, &after, &exposure);
+                let is_same = edits.files.is_empty();
+                self.done_with(scope, done, edits.describe());
+                tell(self.telling, scope, name, &path, &after, &exposure);
 
-        if is_same {
-            tracing::info!("nothing that is exposed is different because of it");
-            hint!(
-                self.ui,
-                "see `stuva classify {} {}` for what is used",
-                argument(name),
-                argument(&path)
-            );
-        }
+                if is_same {
+                    tracing::info!("nothing that is exposed is different because of it");
+                    hint!(
+                        scope,
+                        "see `stuva classify {} {}` for what is used",
+                        argument(name),
+                        argument(&path)
+                    );
+                }
 
-        Ok(())
+                Ok(())
+            })
+            .await
     }
 
     /// Make sure that there is something that can be used among the icons at a
@@ -154,20 +166,29 @@ impl App {
 
 /// Tell about what else has been decided that goes before what a path has been
 /// classified as.
-fn tell(ui: &Ui, name: &str, path: &str, entrypoints: &Entrypoints, exposure: &Exposure) {
+fn tell(
+    telling: Telling,
+    scope: &Scope,
+    name: &str,
+    path: &str,
+    entrypoints: &Entrypoints,
+    exposure: &Exposure,
+) {
     let of = [path.to_owned()];
     let package = argument(name);
     let none = &exposure.automatic.pictures.none;
 
     for entry in &entrypoints.explicit {
         if none.contains(&entry.path) && kept::covers(&of, entry.path.as_str()) {
-            tracing::info!(
-                "{} still runs {}, since that is what you have named it for",
-                entry.name,
-                entry.path
+            telling.done(
+                scope,
+                format!(
+                    "{} still runs {}, since that is what you have named it for",
+                    entry.name, entry.path
+                ),
             );
             hint!(
-                ui,
+                scope,
                 "use `stuva entry remove {package} {}` to not have it",
                 argument(&entry.name)
             );
@@ -182,9 +203,9 @@ fn tell(ui: &Ui, name: &str, path: &str, entrypoints: &Entrypoints, exposure: &E
             && let Some(program) = link.program()
             && entrypoints.removed.contains(program)
         {
-            tracing::info!("{program} has been removed from {name}");
+            telling.done(scope, format!("{program} has been removed from {name}"));
             hint!(
-                ui,
+                scope,
                 "use `stuva entry edit {package} {} --reset` to get it back",
                 argument(program)
             );

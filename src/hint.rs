@@ -21,13 +21,13 @@ use crate::strategy::LinkKind;
 use crate::ui::{Line, Role, Theme, Tone, sanitize};
 use crate::wine::RUNNERS;
 
-/// Tell the user what they can do next through a [`Ui`]. This is the only way
+/// Tell the user what they can do next in a [`Scope`]. This is the only way
 /// that should be done, so that all of them look the same.
 ///
-/// [`Ui`]: crate::ui::Ui
+/// [`Scope`]: fanfare::Scope
 macro_rules! hint {
-    ($ui:expr, $($arg:tt)*) => {
-        $ui.hint(format_args!($($arg)*))
+    ($scope:expr, $($arg:tt)*) => {
+        $scope.hint(format_args!($($arg)*))
     };
 }
 

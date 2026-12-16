@@ -4,9 +4,11 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use because::Context as _;
+use fanfare::Scope;
 
 use super::icon::in_current_dir;
 use super::{App, Force};
+
 use crate::assets::{self, Address, Asset, Kind, clean_name};
 use crate::blocking::run_blocking;
 use crate::db::{Changes, Db};
@@ -17,7 +19,7 @@ use crate::hint::hint;
 use crate::icon::Image;
 use crate::identify;
 use crate::system::Env;
-use crate::ui::Ui;
+use crate::tell;
 
 /// An asset, and everything that there is to know about it.
 pub struct Described {
@@ -118,63 +120,74 @@ impl App {
     }
 
     /// Add an asset that every package can use.
-    pub async fn add_asset(&self, env: &Env, path: &Path, name: Option<String>) -> Result<()> {
+    pub async fn add_asset(
+        &self,
+        scope: &Scope,
+        env: &Env,
+        path: &Path,
+        name: Option<String>,
+    ) -> Result<()> {
         let _guard = self.commit.lock().await;
-        let task = self.ui.task("Adding", path.display().to_string());
-        let (image, called) = self.read_icon(vec![in_current_dir(env, path)]).await?;
+        scope
+            .step(format_args!("adding {}", path.display()))
+            .run_async(|scope| async move {
+                let scope = &scope;
+                let (image, called) = self.read_icon(vec![in_current_dir(env, path)]).await?;
 
-        let name = match name {
-            Some(name) => check_name(&name)?,
-            None => {
-                identify::clean_name(&called).ok_or_else(|| Error::from(Message::NamelessAsset))?
-            }
-        };
+                let name = match name {
+                    Some(name) => check_name(&name)?,
+                    None => identify::clean_name(&called)
+                        .ok_or_else(|| Error::from(Message::NamelessAsset))?,
+                };
 
-        let asset = Asset {
-            id: Db::asset_id()?,
-            address: Address {
-                package: None,
-                kind: Kind::Icon,
-                name,
-            },
-            file: image.icon,
-        };
+                let asset = Asset {
+                    id: Db::asset_id()?,
+                    address: Address {
+                        package: None,
+                        kind: Kind::Icon,
+                        name,
+                    },
+                    file: image.icon,
+                };
 
-        let assets = self.db.assets().await?;
+                let assets = self.db.assets().await?;
 
-        match assets.iter().find(|other| other.address == asset.address) {
-            Some(other) if other.file == asset.file => {
-                // There is no other copy, so this is how to get it back.
-                self.store_asset(other, &image).await?;
-                task.done(format!("{asset} already is there"));
-            }
-            Some(_) => fail!(Message::OtherAsset {
-                asset: asset.to_string()
-            }),
-            None => {
-                self.store_asset(&asset, &image).await?;
+                match assets.iter().find(|other| other.address == asset.address) {
+                    Some(other) if other.file == asset.file => {
+                        // There is no other copy, so this is how to get it back.
+                        self.store_asset(other, &image).await?;
+                        self.done(scope, format!("{asset} already is there"));
+                    }
+                    Some(_) => fail!(Message::OtherAsset {
+                        asset: asset.to_string()
+                    }),
+                    None => {
+                        self.store_asset(&asset, &image).await?;
 
-                if let Err(e) = self.db.add_asset(asset.clone()).await {
-                    self.clean_assets(None).await;
-                    return Err(e);
+                        if let Err(e) = self.db.add_asset(asset.clone()).await {
+                            self.clean_assets(None).await;
+                            return Err(e);
+                        }
+
+                        self.done(scope, format!("Added {asset}"));
+                    }
                 }
 
-                task.done(format!("Added {asset}"));
-            }
-        }
-
-        hint!(
-            self.ui,
-            "use it with `stuva entry edit <package> <name> --icon {}`",
-            argument(&asset.address.name)
-        );
-        Ok(())
+                hint!(
+                    scope,
+                    "use it with `stuva entry edit <package> <name> --icon {}`",
+                    argument(&asset.address.name)
+                );
+                Ok(())
+            })
+            .await
     }
 
     /// Change what an asset is called or what is in it. Everything that uses it
     /// follows along.
     pub async fn edit_asset(
         &self,
+        scope: &Scope,
         env: &Env,
         text: &str,
         name: Option<String>,
@@ -189,96 +202,105 @@ impl App {
         }
 
         let before = self.asset(text).await?;
-        let task = self.ui.task("Changing", before.to_string());
-        let mut after = before.clone();
+        scope
+            .step(format_args!("changing {before}"))
+            .run_async(|scope| async move {
+                let scope = &scope;
+                let mut after = before.clone();
 
-        if let Some(name) = name {
-            after.address.name = check_name(&name)?;
-            let assets = self.db.assets().await?;
+                if let Some(name) = name {
+                    after.address.name = check_name(&name)?;
+                    let assets = self.db.assets().await?;
 
-            if let Some(other) = assets
-                .iter()
-                .find(|other| other.id != after.id && other.address == after.address)
-            {
-                fail!(Message::AssetNameTaken {
-                    other: other.to_string()
-                });
-            }
-        }
+                    if let Some(other) = assets
+                        .iter()
+                        .find(|other| other.id != after.id && other.address == after.address)
+                    {
+                        fail!(Message::AssetNameTaken {
+                            other: other.to_string()
+                        });
+                    }
+                }
 
-        let mut is_back = false;
+                let mut is_back = false;
 
-        if let Some(path) = path {
-            let (image, _) = self.read_icon(vec![in_current_dir(env, path)]).await?;
-            after.file = image.icon;
-            is_back = self.store_asset(&after, &image).await? && after.file == before.file;
-        }
+                if let Some(path) = path {
+                    let (image, _) = self.read_icon(vec![in_current_dir(env, path)]).await?;
+                    after.file = image.icon;
+                    is_back = self.store_asset(&after, &image).await? && after.file == before.file;
+                }
 
-        if after == before && !is_back {
-            task.done(format!("{before} already is like that"));
-            return Ok(());
-        }
+                if after == before && !is_back {
+                    self.done(scope, format!("{before} already is like that"));
+                    return Ok(());
+                }
 
-        let result = self.db.update_asset(after.clone()).await;
-        let package = before.address.package.as_deref();
+                let result = self.db.update_asset(after.clone()).await;
+                let package = before.address.package.as_deref();
 
-        if let Err(e) = result {
-            self.clean_assets(package).await;
-            return Err(e);
-        }
+                if let Err(e) = result {
+                    self.clean_assets(package).await;
+                    return Err(e);
+                }
 
-        let (edits, errors) = if after.file != before.file || is_back {
-            let users = self.asset_users().await?;
-            let users = users.into_iter().filter(|(asset, ..)| asset.id == after.id);
-            self.expose_all(users.map(|(_, package, _)| package).collect())
-                .await
-        } else {
-            Default::default()
-        };
+                let (edits, errors) = if after.file != before.file || is_back {
+                    let users = self.asset_users().await?;
+                    let users = users.into_iter().filter(|(asset, ..)| asset.id == after.id);
+                    self.expose_all(scope, users.map(|(_, package, _)| package).collect())
+                        .await
+                } else {
+                    Default::default()
+                };
 
-        self.clean_assets(package).await;
+                self.clean_assets(package).await;
 
-        let renamed = if after.address == before.address {
-            String::new()
-        } else {
-            format!(" to {after}")
-        };
+                let renamed = if after.address == before.address {
+                    String::new()
+                } else {
+                    format!(" to {after}")
+                };
 
-        let details = edits.iter().flat_map(Edits::describe).collect();
-        task.done_with(format!("Changed {before}{renamed}"), details);
-        failed(&self.ui, &after, errors)
+                let details = edits.iter().flat_map(Edits::describe).collect();
+                self.done_with(scope, format!("Changed {before}{renamed}"), details);
+                failed(scope, &after, errors)
+            })
+            .await
     }
 
     /// Remove an asset. What it is used for goes back to the icon that it would
     /// have without it, which has to be forced.
-    pub async fn remove_asset(&self, text: &str, force: bool) -> Result<()> {
+    pub async fn remove_asset(&self, scope: &Scope, text: &str, force: bool) -> Result<()> {
         let _guard = self.commit.lock().await;
         let asset = self.asset(text).await?;
-        let task = self.ui.task("Removing", asset.to_string());
+        scope
+            .step(format_args!("removing {asset}"))
+            .run_async(|scope| async move {
+                let scope = &scope;
+                let mut users = self.asset_users().await?;
+                users.retain(|(used, ..)| used.id == asset.id);
 
-        let mut users = self.asset_users().await?;
-        users.retain(|(used, ..)| used.id == asset.id);
+                if !users.is_empty() && !force {
+                    let names = users
+                        .iter()
+                        .map(|(_, package, name)| format!("{name} in {package}"));
+                    let names = names.collect::<Vec<_>>().join(", ");
+                    fail!(Message::AssetInUse {
+                        asset: asset.to_string(),
+                        names
+                    });
+                }
 
-        if !users.is_empty() && !force {
-            let names = users
-                .iter()
-                .map(|(_, package, name)| format!("{name} in {package}"));
-            let names = names.collect::<Vec<_>>().join(", ");
-            fail!(Message::AssetInUse {
-                asset: asset.to_string(),
-                names
-            });
-        }
+                self.db.delete_asset(asset.id).await?;
 
-        self.db.delete_asset(asset.id).await?;
+                let packages = users.into_iter().map(|(_, package, _)| package).collect();
+                let (edits, errors) = self.expose_all(scope, packages).await;
+                self.clean_assets(asset.address.package.as_deref()).await;
 
-        let packages = users.into_iter().map(|(_, package, _)| package).collect();
-        let (edits, errors) = self.expose_all(packages).await;
-        self.clean_assets(asset.address.package.as_deref()).await;
-
-        let details = edits.iter().flat_map(Edits::describe).collect();
-        task.done_with(format!("Removed {asset}"), details);
-        failed(&self.ui, &asset, errors)
+                let details = edits.iter().flat_map(Edits::describe).collect();
+                self.done_with(scope, format!("Removed {asset}"), details);
+                failed(scope, &asset, errors)
+            })
+            .await
     }
 
     /// Put what is in an asset in place. Returns whether it was not there.
@@ -296,12 +318,16 @@ impl App {
 
     /// Expose what is in use of some packages again, since something that they
     /// use has changed. One of them failing does not stop the others.
-    async fn expose_all(&self, packages: BTreeSet<String>) -> (Vec<Edits>, Vec<(String, Error)>) {
+    async fn expose_all(
+        &self,
+        scope: &Scope,
+        packages: BTreeSet<String>,
+    ) -> (Vec<Edits>, Vec<(String, Error)>) {
         let mut edits = Vec::new();
         let mut errors = Vec::new();
 
         for package in packages {
-            match self.expose_package(&package).await {
+            match self.expose_package(scope, &package).await {
                 Ok(changed) => edits.extend(changed),
                 Err(e) => errors.push((package, e)),
             }
@@ -310,7 +336,7 @@ impl App {
         (edits, errors)
     }
 
-    async fn expose_package(&self, package: &str) -> Result<Option<Edits>> {
+    async fn expose_package(&self, scope: &Scope, package: &str) -> Result<Option<Edits>> {
         let installs = self.db.installs_of(package).await?;
 
         let Some(install) = installs.iter().find(|install| install.active) else {
@@ -322,6 +348,7 @@ impl App {
         let exposure = self.exposure(install, entrypoints).await?;
 
         self.change_entrypoints(
+            scope,
             install,
             &exposure,
             Changes::default(),
@@ -341,7 +368,7 @@ fn check_name(name: &str) -> Result<String> {
 }
 
 /// Tell about the packages that still are like they were before.
-fn failed(ui: &Ui, asset: &Asset, errors: Vec<(String, Error)>) -> Result<()> {
+fn failed(scope: &Scope, asset: &Asset, errors: Vec<(String, Error)>) -> Result<()> {
     let mut errors = errors.into_iter();
 
     let Some((package, error)) = errors.next() else {
@@ -349,7 +376,8 @@ fn failed(ui: &Ui, asset: &Asset, errors: Vec<(String, Error)>) -> Result<()> {
     };
 
     for (package, e) in errors {
-        ui.warn(
+        tell::warn(
+            scope,
             format_args!("{package} could not be changed along with {asset}: {e:#}"),
             &e,
         );

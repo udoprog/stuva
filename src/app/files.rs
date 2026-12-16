@@ -3,9 +3,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use because::Context as _;
+use fanfare::Scope;
 
 use super::editor::{discard, edit};
 use super::{App, SHOWN};
+
 use crate::blocking::run_blocking;
 use crate::db::{FileRow, Install};
 use crate::error::{Message, Result, fail};
@@ -13,6 +15,7 @@ use crate::kept::asking;
 use crate::kept::listing;
 use crate::kept::{self, Decision, Difference, Matcher, Rules};
 use crate::system::Env;
+use crate::tell;
 use crate::unpack::Change;
 
 /// What is different in any version of a package.
@@ -213,7 +216,7 @@ fn owned(files: &[&str]) -> Vec<String> {
 
 impl App {
     /// Look at what is different in every version of a package.
-    async fn found(&self, spec: &str) -> Result<Found> {
+    async fn found(&self, scope: &Scope, spec: &str) -> Result<Found> {
         let installs = self.package(spec).await?;
 
         let Some(name) = installs.first().map(|i| i.name.clone()) else {
@@ -223,55 +226,59 @@ impl App {
         };
 
         let rules = self.db.rules(&name).await?;
-        let task = self.ui.task("Checking", name.as_str());
-
-        let mut out = Found {
-            name,
-            rules: rules.clone(),
-            files: Vec::new(),
-            differences: BTreeMap::new(),
-            several: installs.len() > 1,
-            only_extra: false,
-        };
-
-        for install in &installs {
-            let Install { name, version, .. } = install;
-            task.subject(format!("{name} {version}"));
-
-            let (files, differences) = self
-                .differences(install, rules.clone(), false, None)
-                .await?;
-
-            out.files.extend(files);
-
-            for difference in differences {
-                let path = difference.path.clone();
-                let new = || (difference.clone(), BTreeSet::new());
-                let (known, versions) = out.differences.entry(path).or_insert_with(new);
-
-                // It only is extra if none of them came with it, and it is only
-                // missing if it is so in all of them.
-                let rank = |change| match change {
-                    Change::Missing => 0,
-                    Change::Added => 1,
-                    Change::Modified => 2,
+        scope
+            .step(format_args!("checking {name}"))
+            .run_async(|scope| async move {
+                let scope = &scope;
+                let mut out = Found {
+                    name,
+                    rules: rules.clone(),
+                    files: Vec::new(),
+                    differences: BTreeMap::new(),
+                    several: installs.len() > 1,
+                    only_extra: false,
                 };
 
-                if rank(difference.change) > rank(known.change) {
-                    known.change = difference.change;
+                for install in &installs {
+                    let Install { name, version, .. } = install;
+                    tell::phase(scope, format_args!("checking {name} {version}"));
+
+                    let (files, differences) = self
+                        .differences(install, rules.clone(), false, None)
+                        .await?;
+
+                    out.files.extend(files);
+
+                    for difference in differences {
+                        let path = difference.path.clone();
+                        let new = || (difference.clone(), BTreeSet::new());
+                        let (known, versions) = out.differences.entry(path).or_insert_with(new);
+
+                        // It only is extra if none of them came with it, and it is only
+                        // missing if it is so in all of them.
+                        let rank = |change| match change {
+                            Change::Missing => 0,
+                            Change::Added => 1,
+                            Change::Modified => 2,
+                        };
+
+                        if rank(difference.change) > rank(known.change) {
+                            known.change = difference.change;
+                        }
+
+                        versions.insert(version.clone());
+                    }
                 }
 
-                versions.insert(version.clone());
-            }
-        }
-
-        Ok(out)
+                Ok(out)
+            })
+            .await
     }
 
     /// The paths of everything that is not from the archive of a package, and
     /// that nothing has been decided about.
-    pub async fn extra(&self, spec: &str) -> Result<Vec<String>> {
-        let found = self.found(spec).await?;
+    pub async fn extra(&self, scope: &Scope, spec: &str) -> Result<Vec<String>> {
+        let found = self.found(scope, spec).await?;
         let groups = kept::group_added(found.undecided(Change::Added), &found.files);
         let paths = groups.iter().map(|group| group.path().to_owned());
         Ok(paths.collect())
@@ -279,8 +286,8 @@ impl App {
 
     /// Fail because there is nothing that tells which files to decide about,
     /// with which ones they could be.
-    pub async fn which_files(&self, spec: &str, verb: &str) -> Result<()> {
-        let found = self.found(spec).await?;
+    pub async fn which_files(&self, scope: &Scope, spec: &str, verb: &str) -> Result<()> {
+        let found = self.found(scope, spec).await?;
         let name = &found.name;
         let added = kept::group_added(found.undecided(Change::Added), &found.files);
 
@@ -317,8 +324,8 @@ impl App {
         });
     }
 
-    async fn found_if(&self, spec: &str, only_extra: bool) -> Result<Found> {
-        let found = self.found(spec).await?;
+    async fn found_if(&self, scope: &Scope, spec: &str, only_extra: bool) -> Result<Found> {
+        let found = self.found(scope, spec).await?;
         Ok(if only_extra {
             found.only_extra()
         } else {
@@ -331,10 +338,11 @@ impl App {
     /// was decided.
     pub async fn ask_files(
         &self,
+        scope: &Scope,
         spec: &str,
         only_extra: bool,
     ) -> Result<(String, Vec<(String, Option<Decision>)>)> {
-        let found = self.found_if(spec, only_extra).await?;
+        let found = self.found_if(scope, spec, only_extra).await?;
         let rows = found.ask_rows();
         let name = found.name;
 
@@ -344,7 +352,10 @@ impl App {
             } else {
                 "nothing"
             };
-            tracing::info!("there is {what} in {name} that is undecided");
+            self.done(
+                scope,
+                format!("There is {what} in {name} that is undecided"),
+            );
             return Ok((name, Vec::new()));
         }
 
@@ -362,7 +373,7 @@ impl App {
         };
 
         if decided.is_empty() {
-            tracing::info!("nothing was changed in {name}");
+            self.done(scope, format!("Nothing was changed in {name}"));
         }
 
         Ok((name, decided))
@@ -372,11 +383,12 @@ impl App {
     /// editor, or only about what is extra. Returns what is decided differently.
     pub async fn edit_files(
         &self,
+        scope: &Scope,
         env: &Env,
         spec: &str,
         only_extra: bool,
     ) -> Result<(String, Vec<(String, Option<Decision>)>)> {
-        let found = self.found_if(spec, only_extra).await?;
+        let found = self.found_if(scope, spec, only_extra).await?;
         let name = found.name.clone();
 
         if !self.ui.can_ask() {
@@ -432,7 +444,7 @@ impl App {
         decided.retain(|(path, decision)| current(path) != *decision);
 
         if decided.is_empty() {
-            tracing::info!("nothing was changed in {name}");
+            self.done(scope, format!("Nothing was changed in {name}"));
         }
 
         Ok((name, decided))

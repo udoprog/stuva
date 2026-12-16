@@ -249,7 +249,7 @@ async fn stowing_still_needs_to_be_safe() {
         (
             "bad.tar.gz",
             Item::File("x", b"x"),
-            "could not install",
+            "does not know how to install this archive",
             &["use --as bad@"],
         ),
     ] {

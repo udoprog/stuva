@@ -5,16 +5,18 @@
 use std::path::{Path, PathBuf};
 
 use because::Context as _;
+use fanfare::Scope;
 use terrarium::{Filesystem, Kind};
 
 use super::{App, Changes, Force, STAGING};
+
 use crate::blocking::run_blocking;
 use crate::current::{self, Base, CURRENT, How, Merge, Snapshot, Switch, Tree};
 use crate::db::{FileRow, Install, InstallId};
 use crate::error::{Error, Message, Result, fail};
 use crate::fs::optional;
-use crate::hint::hint;
 use crate::kept::{self, Conflict, Decision, Difference, Place, Rules};
+use crate::tell;
 
 /// What is being switched is in, inside of [`STAGING`]. Below it is the name of
 /// the package, and then what is described by [`Switch`].
@@ -709,7 +711,7 @@ impl App {
 
     /// Expose what is in use again, after something was interrupted. It is not
     /// what anybody asked for, so this does not fail.
-    pub(super) async fn repair(&self, name: &str) {
+    pub(super) async fn repair(&self, scope: &Scope, name: &str) {
         let result = async {
             let installs = self.db.installs_of(name).await?;
 
@@ -723,19 +725,20 @@ impl App {
 
             let force = Force::with_use(&active);
 
-            self.change(&active, &exposure, Changes::default(), None, force)
+            self.change(scope, &active, &exposure, Changes::default(), None, force)
                 .await
                 .map(drop)
         };
 
         if let Err(e) = result.await {
-            self.ui.warn(
-                format_args!(
-                    "{name} might not work, since it could not be exposed again after being interrupted: {e:#}"
-                ),
-                &e,
+            let warning = format_args!(
+                "{name} might not work, since it could not be exposed again after being interrupted: {e:#}"
             );
-            hint!(self.ui, "use `stuva use {name}@<version>` to fix it");
+
+            drop(
+                tell::warn(scope, warning, &e)
+                    .hint(format_args!("use `stuva use {name}@<version>` to fix it")),
+            );
         }
     }
 

@@ -10,10 +10,12 @@ use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 
 use because::Context as _;
+use fanfare::Scope;
 use relative_path::RelativePathBuf;
 use terrarium::{Capabilities, Lock};
 
 use super::{App, EditOptions};
+
 use crate::blocking::run_blocking;
 use crate::db::Install;
 use crate::entry::{Choices, File};
@@ -266,7 +268,12 @@ impl App {
 
     /// Deal with the capabilities of everything that has been changed. Returns
     /// whether they ended up the way that the user wants them to be.
-    pub async fn settle_capabilities(&self, env: &Env, recommend: Recommend) -> Result<bool> {
+    pub async fn settle_capabilities(
+        &self,
+        scope: &Scope,
+        env: &Env,
+        recommend: Recommend,
+    ) -> Result<bool> {
         let names = self
             .touched
             .lock()
@@ -285,7 +292,8 @@ impl App {
 
         if recommend != Recommend::Ignore {
             for name in &names {
-                self.recommend(env, name, recommend, &mut lock).await?;
+                self.recommend(scope, env, name, recommend, &mut lock)
+                    .await?;
             }
         }
 
@@ -305,10 +313,10 @@ impl App {
         }
 
         if lock.is_none() {
-            lock = Some(self.lock().await?);
+            lock = Some(self.lock(scope).await?);
         }
 
-        let is_done = self.run_setcap(env, settling).await;
+        let is_done = self.run_setcap(scope, env, settling).await;
         drop(lock);
         is_done
     }
@@ -317,6 +325,7 @@ impl App {
     /// about it.
     async fn recommend(
         &self,
+        scope: &Scope,
         env: &Env,
         package: &str,
         recommend: Recommend,
@@ -354,13 +363,13 @@ impl App {
             let chosen = match answer {
                 Some(true) => recommended,
                 Some(false) => {
-                    hint!(self.ui, "use `{give}` if you change your mind");
+                    hint!(scope, "use `{give}` if you change your mind");
                     Capabilities::NONE
                 }
                 None => {
-                    tracing::info!("{name} might need {recommended} to work");
+                    self.done(scope, format!("{name} might need {recommended} to work"));
                     hint!(
-                        self.ui,
+                        scope,
                         "use `{give}` to give it that, or `{}` to not be told again",
                         choose("--no-capabilities")
                     );
@@ -377,10 +386,11 @@ impl App {
             };
 
             if lock.is_none() {
-                *lock = Some(self.lock().await?);
+                *lock = Some(self.lock(scope).await?);
             }
 
-            self.edit_entrypoint(env, package, &name, options).await?;
+            self.edit_entrypoint(scope, env, package, &name, options)
+                .await?;
         }
 
         Ok(())
@@ -465,7 +475,7 @@ impl App {
 
     /// Run `setcap` as root. Returns whether everything ended up as it should
     /// be, other than if the user does not want to.
-    async fn run_setcap(&self, env: &Env, settling: Settling) -> Result<bool> {
+    async fn run_setcap(&self, scope: &Scope, env: &Env, settling: Settling) -> Result<bool> {
         let Settling {
             args,
             command,
@@ -474,7 +484,7 @@ impl App {
         } = settling;
 
         if self.dry.is_some() {
-            tracing::info!("this would be run as root: {command}");
+            self.done(scope, format!("This would be run as root: {command}"));
             return Ok(true);
         }
 
@@ -499,13 +509,15 @@ impl App {
         };
 
         let Some(sudo) = sudo.filter(|_| agreed) else {
-            tracing::warn!("the capabilities of {names} are not as chosen");
-            hint!(self.ui, "use this to change that: {command}");
+            scope.warning(format_args!(
+                "the capabilities of {names} are not as chosen"
+            ));
+            hint!(scope, "use this to change that: {command}");
             return Ok(true);
         };
 
         if !asks {
-            tracing::info!("running {command}");
+            self.done(scope, format!("Running {command}"));
         }
 
         let (fs, ui, runner) = (self.fs.clone(), self.ui.clone(), self.runner.clone());
@@ -527,7 +539,7 @@ impl App {
         .await?;
 
         if let Err(e) = ran {
-            tracing::warn!("could not run sudo: {e}");
+            scope.warning(format_args!("could not run sudo: {e}"));
         }
 
         for (all, name, _) in given.iter().filter(|(_, _, is_done)| *is_done) {
@@ -536,14 +548,16 @@ impl App {
                 false => format!("Gave {all} to {name}"),
             };
 
-            self.ui.done_with(text, Vec::new());
+            self.done_with(scope, text, Vec::new());
         }
 
         let is_done = given.iter().all(|(_, _, is_done)| *is_done);
 
         if !is_done {
-            tracing::warn!("the capabilities of {names} are not as chosen");
-            hint!(self.ui, "use this to try again: {command}");
+            scope.warning(format_args!(
+                "the capabilities of {names} are not as chosen"
+            ));
+            hint!(scope, "use this to try again: {command}");
         }
 
         Ok(is_done)

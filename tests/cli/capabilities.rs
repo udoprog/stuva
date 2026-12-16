@@ -63,7 +63,7 @@ async fn recommended_the_first_time() {
         "  cap_net_raw    see and send anything on the network",
         "  cap_net_admin  change the settings of the network",
         "Give sniffnet these capabilities? [y/N]",
-        "running sudo setcap cap_net_admin,cap_net_raw=ep /root/",
+        "Running sudo setcap cap_net_admin,cap_net_raw=ep /root/",
         "Gave cap_net_admin, cap_net_raw to sniffnet",
     ] {
         assert!(output.stderr.contains(expected), "{expected}: {output:#?}");
@@ -255,7 +255,8 @@ async fn trying_it_out() {
         .answer(&["install", "owner/sniffnet", "--dry-run"], "y\n")
         .await;
     assert!(output.ok, "{output:#?}");
-    let expected = "this would be run as root: sudo setcap cap_net_admin,cap_net_raw=ep /root/";
+    let expected =
+        "Dry run: This would be run as root: sudo setcap cap_net_admin,cap_net_raw=ep /root/";
     assert!(output.stderr.contains(expected), "{output:#?}");
     assert!(env.ran().is_empty());
 }

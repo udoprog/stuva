@@ -5,6 +5,7 @@ use std::io::{ErrorKind, Read};
 use std::path::Path;
 
 use because::Context;
+use fanfare::Scope;
 use flate2::read::GzDecoder;
 use glob::{MatchOptions, Pattern};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
@@ -19,7 +20,7 @@ use crate::error::{Command, Message, Result, fail};
 use crate::identify::{self, Parsed, Tag};
 use crate::platform::{Host, Libc, Platform};
 use crate::system::Env;
-use crate::ui::Task;
+use crate::tell::{self, Progress};
 use crate::version;
 
 /// The environment variables which might have a token, in order of preference.
@@ -212,8 +213,8 @@ impl Github {
     }
 
     /// The release which is marked as the latest one.
-    pub async fn latest(&self, repo: &str, task: &Task) -> Result<Release> {
-        self.get(&format!("repos/{repo}/releases/latest"), task)
+    pub async fn latest(&self, repo: &str, scope: &Scope) -> Result<Release> {
+        self.get(&format!("repos/{repo}/releases/latest"), scope)
             .await?
             .with_context(|| Message::NoReleases {
                 repo: repo.to_owned(),
@@ -221,9 +222,9 @@ impl Github {
     }
 
     /// The release of a tag.
-    pub async fn tagged(&self, repo: &str, tag: &str, task: &Task) -> Result<Release> {
+    pub async fn tagged(&self, repo: &str, tag: &str, scope: &Scope) -> Result<Release> {
         let encoded = utf8_percent_encode(tag, NON_ALPHANUMERIC);
-        self.get(&format!("repos/{repo}/releases/tags/{encoded}"), task)
+        self.get(&format!("repos/{repo}/releases/tags/{encoded}"), scope)
             .await?
             .with_context(|| Message::NoTag {
                 repo: repo.to_owned(),
@@ -232,8 +233,8 @@ impl Github {
     }
 
     /// The most recent releases.
-    pub async fn releases(&self, repo: &str, task: &Task) -> Result<Vec<Release>> {
-        self.get(&format!("repos/{repo}/releases?per_page=100"), task)
+    pub async fn releases(&self, repo: &str, scope: &Scope) -> Result<Vec<Release>> {
+        self.get(&format!("repos/{repo}/releases?per_page=100"), scope)
             .await?
             .with_context(|| Message::NoRepository {
                 repo: repo.to_owned(),
@@ -241,7 +242,7 @@ impl Github {
     }
 
     /// Request something, with `None` being that it does not exist.
-    async fn get<T>(&self, path: &str, task: &Task) -> Result<Option<T>>
+    async fn get<T>(&self, path: &str, scope: &Scope) -> Result<Option<T>>
     where
         T: for<'de> Deserialize<'de>,
     {
@@ -249,14 +250,14 @@ impl Github {
             .token
             .as_ref()
             .map(|(token, source)| (token.as_str(), Some(*source)));
-        self.get_with(path, auth, Some(task)).await
+        self.get_with(path, auth, Some(scope)).await
     }
 
     async fn get_with<T>(
         &self,
         path: &str,
         auth: Option<(&str, Option<TokenSource>)>,
-        task: Option<&Task>,
+        scope: Option<&Scope>,
     ) -> Result<Option<T>>
     where
         T: for<'de> Deserialize<'de>,
@@ -264,8 +265,8 @@ impl Github {
         let url = format!("{}/{path}", self.api);
         tracing::debug!("requesting {url}");
 
-        if let Some(task) = task {
-            task.phase("Requesting");
+        if let Some(scope) = scope {
+            tell::phase(scope, "requesting");
         }
 
         let mut request = self
@@ -319,9 +320,8 @@ impl Github {
             _ => {}
         }
 
-        if let Some(task) = task {
-            task.bytes("Reading", response.content_length().unwrap_or_default());
-        }
+        let progress =
+            scope.map(|scope| Progress::bytes(scope, "reading", response.content_length()));
 
         let is_compressed = response
             .headers()
@@ -337,8 +337,8 @@ impl Github {
         {
             body.extend_from_slice(&chunk);
 
-            if let Some(task) = task {
-                task.advance(chunk.len() as u64);
+            if let Some(progress) = &progress {
+                progress.advance(chunk.len() as u64);
             }
         }
 

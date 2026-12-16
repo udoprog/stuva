@@ -23,16 +23,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use because::Context as _;
+use fanfare::Scope;
 use relative_path::{RelativePath, RelativePathBuf};
 use reqwest::Url;
 use terrarium::{Filesystem, Kind, Lock, StagedFs};
-use tokio::sync::{Mutex, OnceCell, Semaphore};
-use tokio::task::JoinSet;
-use tracing::instrument::WithSubscriber;
+use tokio::sync::{Mutex, OnceCell};
 
 use self::capabilities::AllTouched;
 use self::current::{Replaced, Target};
 use self::staging::{Changing, Prepared, unheard};
+
 use crate::archive::{Archive, Selection};
 use crate::assets::{self as stored, Asset, Picked};
 use crate::blocking::run_blocking;
@@ -65,8 +65,9 @@ use crate::report::{self, Inspection};
 use crate::source::{self, Source};
 use crate::strategy::{self, Area, Link, LinkKind, Outcome, Plan};
 use crate::system::{Editor, Env, Runner, System};
+use crate::tell::{self, Progress, Telling, counted};
 use crate::tree::{NodeKind, Tree, confine};
-use crate::ui::{self, Task, Ui};
+use crate::ui::{self, Ui};
 use crate::unpack::{self, Change};
 use crate::version;
 use crate::wine::Used;
@@ -408,8 +409,8 @@ impl Pruned {
         let total = ui::bytes(self.unpacked.saturating_add(self.cached.size));
 
         match self.cached.size {
-            0 => format!("freed {total}"),
-            cached => format!("freed {total}, {} of it in the cache", ui::bytes(cached)),
+            0 => format!("Freed {total}"),
+            cached => format!("Freed {total}, {} of it in the cache", ui::bytes(cached)),
         }
     }
 }
@@ -419,6 +420,7 @@ pub struct App {
     pub config: Config,
     pub dirs: Dirs,
     pub ui: Ui,
+    pub telling: Telling,
     pub db: Db,
     pub host: Host,
     pub fs: Arc<dyn Filesystem>,
@@ -444,19 +446,19 @@ pub struct App {
 }
 
 impl App {
-    /// With `dry_run` nothing is changed apart from the cache, while everything
+    /// With a dry run nothing is changed apart from the cache, while everything
     /// looks like it is.
     pub async fn new(
         config: Config,
         dirs: Dirs,
         ui: Ui,
         system: &System,
-        dry_run: bool,
+        telling: Telling,
     ) -> Result<Self> {
         let client = crate::http::client(system.proxy)?;
         let archives = dirs.archives.clone();
 
-        let Rehearsal { fs, dry, locked } = match dry_run {
+        let Rehearsal { fs, dry, locked } = match telling.dry_run {
             true => Rehearsal::new(&system.fs, &dirs).await?,
             false => Rehearsal {
                 fs: system.fs.clone(),
@@ -513,6 +515,7 @@ impl App {
             config,
             dirs,
             ui,
+            telling,
             db,
             heuristics: Arc::default(),
             runner: system.runner.clone(),
@@ -533,7 +536,7 @@ impl App {
 
     /// Make sure that no other stuva is changing anything, for as long as the
     /// lock which is returned is kept around.
-    pub async fn lock(&self) -> Result<Lock> {
+    pub async fn lock(&self, scope: &Scope) -> Result<Lock> {
         let fs = self.fs.clone();
         let path = self.dirs.lock.clone();
         let staging = self.dirs.packages.join(STAGING);
@@ -563,7 +566,7 @@ impl App {
         broken.extend(self.rename_unpacked().await?);
 
         for name in broken {
-            self.repair(&name).await;
+            self.repair(scope, &name).await;
         }
 
         Ok(lock)
@@ -574,76 +577,74 @@ impl App {
         self.staged.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// Tell that something is done.
+    pub(crate) fn done(&self, scope: &Scope, text: impl Into<String>) {
+        self.telling.done(scope, text);
+    }
+
+    /// Tell that something is done, followed by the details of it.
+    pub(crate) fn done_with(&self, scope: &Scope, text: impl Into<String>, details: Vec<ui::Line>) {
+        self.telling.done_with(scope, text, details);
+    }
+
     /// Do something for each item at the same time, up to the configured
-    /// limit. The results are in the same order as the items.
+    /// limit, each as a task of a group named `name`. The results are in the
+    /// same order as the items, with `None` for those which did not go well,
+    /// which has been shown with their tasks.
     async fn parallel<T, O, F>(
-        self: &Arc<Self>,
-        items: Vec<T>,
-        f: impl Fn(Arc<Self>, T) -> F,
-    ) -> Result<Vec<O>>
+        &self,
+        scope: &Scope,
+        name: &str,
+        items: Vec<(String, T)>,
+        f: impl Fn(Scope, T) -> F,
+    ) -> Vec<Option<O>>
     where
-        F: Future<Output = O> + Send + 'static,
-        O: Send + 'static,
+        F: Future<Output = Result<O>>,
     {
-        let limit = Arc::new(Semaphore::new(self.config.parallel.get()));
-        let mut set = JoinSet::new();
-
-        for (i, item) in items.into_iter().enumerate() {
-            let future = f(self.clone(), item);
-            let limit = limit.clone();
-
-            let future = async move {
-                let _permit = limit.acquire_owned().await;
-                (i, future.await)
-            };
-
-            set.spawn(future.with_current_subscriber());
+        if items.is_empty() {
+            return Vec::new();
         }
 
-        let mut out = BTreeMap::new();
+        let outcomes = scope
+            .parallel(name)
+            .at_once(self.config.parallel.get())
+            .run_async(items, f)
+            .await;
 
-        while let Some(result) = set.join_next().await {
-            let (i, result) = result?;
-            out.insert(i, result);
-        }
-
-        Ok(out.into_values().collect())
+        outcomes
+            .into_iter()
+            .map(|outcome| match outcome {
+                fanfare::Outcome::Ok(value) => Some(value),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Install from any number of sources.
     pub async fn install(
-        self: &Arc<Self>,
+        &self,
+        scope: &Scope,
         sources: Vec<(String, Source)>,
         options: Options,
-    ) -> Result<Vec<Result<()>>> {
+    ) -> Result<Vec<Option<()>>> {
         let results = self
-            .parallel(sources, |app, (text, source)| {
+            .parallel(scope, "install", sources, |scope, source| {
                 let options = options.clone();
 
                 async move {
-                    let task = app.ui.task("Resolving", text.as_str());
-
-                    let result = app
-                        .install_one(source, &options, &task)
-                        .await
-                        .with_context(|| Message::Installing { text: text.clone() });
-
-                    if result.is_err() {
-                        task.failed(format!("Failed to install {text}"));
-                    }
-
-                    result
+                    tell::phase(&scope, "resolving");
+                    self.install_one(source, &options, &scope).await
                 }
             })
-            .await?;
+            .await;
 
         self.prune_cache().await?;
         Ok(results)
     }
 
-    async fn install_one(&self, source: Source, options: &Options, task: &Task) -> Result<()> {
-        let resolved = self.resolve(source, options, task).await?;
-        self.install_resolved(resolved, options, task).await
+    async fn install_one(&self, source: Source, options: &Options, scope: &Scope) -> Result<()> {
+        let resolved = self.resolve(source, options, scope).await?;
+        self.install_resolved(resolved, options, scope).await
     }
 
     /// The command which installs what is being installed, for options to be added
@@ -689,9 +690,9 @@ impl App {
         &self,
         resolved: Resolved,
         options: &Options,
-        task: &Task,
+        scope: &Scope,
     ) -> Result<()> {
-        let inspected = self.inspect_resolved(resolved, options, task).await?;
+        let inspected = self.inspect_resolved(resolved, options, scope).await?;
 
         let Inspected {
             cached,
@@ -747,8 +748,6 @@ impl App {
         // Unlike what is missing from what was unpacked.
         plan.notes.extend(tree.note());
 
-        task.subject(format!("{name} {version}"));
-
         let installed = self.db.installs_of(&name).await?;
 
         if let Some(other) = installed.iter().find(|i| i.repo != resolved.repo)
@@ -786,9 +785,9 @@ impl App {
         {
             let files = self.db.files(same.id).await?;
             let (fs, path) = (self.fs.clone(), cached.path.clone());
-            task.bytes("Comparing", tree.size());
+            let progress = Progress::bytes(scope, "comparing", Some(tree.size()));
 
-            let (is_same, scanned) = counted(task, move |progress| {
+            let (is_same, scanned) = counted(&progress, move |progress| {
                 let is_same = unpack::has_files(&*fs, selection, &path, &tree, &files, progress)?;
                 Ok((is_same, tree))
             })
@@ -819,7 +818,7 @@ impl App {
         };
 
         let added = self
-            .add_wanted(&place, &plan.links, options, &mut exposure, task)
+            .add_wanted(&place, &plan.links, options, &mut exposure, scope)
             .await?;
 
         if let Some(same) = same {
@@ -880,16 +879,18 @@ impl App {
                 };
 
                 let _guard = self.commit.lock().await;
-                let edits = self.expose_again(same, install, &exposure, command).await?;
+                let edits = self
+                    .expose_again(scope, same, install, &exposure, command)
+                    .await?;
                 forgotten(&name, &exposure.missing);
                 unused(&name, &version, &exposure.automatic);
-                task.done_with(done, edits.describe());
+                self.done_with(scope, done, edits.describe());
                 return Ok(());
             }
 
             if same.active {
                 self.touch(&name).await;
-                task.done(format!("{name} {version} is already installed"));
+                self.done(scope, format!("{name} {version} is already installed"));
                 return Ok(());
             }
 
@@ -901,8 +902,9 @@ impl App {
             };
 
             let allowed = &options.allow_missing;
-            let edits = self.switch(same, force, allowed, allows).await?;
-            task.done_with(
+            let edits = self.switch(scope, same, force, allowed, allows).await?;
+            self.done_with(
+                scope,
                 format!("Switched to {name} {version}, which was already installed"),
                 edits.describe(),
             );
@@ -919,16 +921,16 @@ impl App {
         let current = self.dirs.current(&name);
 
         let verb = match self.dry {
-            Some(..) => "Reading",
-            None => "Unpacking",
+            Some(..) => "reading",
+            None => "unpacking",
         };
 
-        task.bytes(verb, tree.size());
+        let progress = Progress::bytes(scope, verb, Some(tree.size()));
 
         let (staging, files, unpacked_at) = {
             let (fs, path) = (self.fs.clone(), cached.path.clone());
             let dry = self.dry.clone();
-            counted(task, move |progress| {
+            counted(&progress, move |progress| {
                 let files = unpack::unpack(
                     &*fs,
                     dry.as_ref(),
@@ -944,9 +946,9 @@ impl App {
             .await?
         };
 
-        task.phase("Waiting");
+        tell::phase(scope, "waiting");
         let _guard = self.commit.lock().await;
-        task.phase("Installing");
+        tell::phase(scope, "installing");
 
         let Exposure {
             links,
@@ -1111,7 +1113,8 @@ impl App {
 
         self.clean_assets(Some(&name)).await;
         let carried = carried.into_iter().collect();
-        self.switched(&name, &version, id, switched, carried).await;
+        self.switched(scope, &name, &version, id, switched, carried)
+            .await;
 
         if replaced {
             let fs = self.fs.clone();
@@ -1123,7 +1126,7 @@ impl App {
         }
 
         for hint in &plan.hints {
-            hint!(self.ui, "{hint}");
+            hint!(scope, "{hint}");
         }
 
         forgotten(&name, &missing);
@@ -1151,14 +1154,15 @@ impl App {
             commands => format!(" ({})", summarize(commands)),
         };
 
-        task.done_with(
+        self.done_with(
+            scope,
             format!("{installed} {name} {version}{from}{exposed}"),
             edits.describe(),
         );
 
         if commands.is_empty() && options.previous.is_none() {
             hint!(
-                self.ui,
+                scope,
                 "use `stuva entry add {name} <path>` to name something to run in it"
             );
         }
@@ -1177,7 +1181,7 @@ impl App {
         planned: &[Link],
         options: &Options,
         exposure: &mut Exposure,
-        task: &Task,
+        scope: &Scope,
     ) -> Result<Vec<Entrypoint>> {
         let Contents::Archive(tree, coming) = place.contents else {
             return Ok(Vec::new());
@@ -1235,7 +1239,7 @@ impl App {
         // Nothing is asked until all of them are known to work.
         for (entry, ask) in &mut added {
             if *ask {
-                self.ask_for_menu(entry, task).await?;
+                self.ask_for_menu(entry, scope).await?;
             }
         }
 
@@ -1264,7 +1268,7 @@ impl App {
     }
 
     /// Determine where to get the archive of a source.
-    async fn resolve(&self, source: Source, options: &Options, task: &Task) -> Result<Resolved> {
+    async fn resolve(&self, source: Source, options: &Options, scope: &Scope) -> Result<Resolved> {
         let plain = |location| Resolved {
             location,
             repo: None,
@@ -1279,7 +1283,7 @@ impl App {
             Source::File(path) => Ok(plain(Location::File(path))),
             Source::Url(url) => Ok(plain(Location::Url(url))),
             Source::Github { repo, tag, asset } => {
-                task.phase("Resolving");
+                tell::phase(scope, "resolving");
 
                 let (release, picked_release_pattern) = if options.pick_release {
                     if !self.ui.is_interactive() {
@@ -1288,10 +1292,10 @@ impl App {
                         });
                     }
 
-                    let releases = self.github.releases(&repo, task).await?;
+                    let releases = self.github.releases(&repo, scope).await?;
                     let latest_tag = self
                         .github
-                        .latest(&repo, task)
+                        .latest(&repo, scope)
                         .await
                         .ok()
                         .map(|r| r.tag_name);
@@ -1304,7 +1308,7 @@ impl App {
                             latest_tag.as_deref(),
                             current,
                             options.prereleases,
-                            task,
+                            scope,
                         )
                         .await?
                     else {
@@ -1313,9 +1317,9 @@ impl App {
 
                     (picked, Some(pattern))
                 } else if let Some(tag) = &tag {
-                    (self.github.tagged(&repo, tag, task).await?, None)
+                    (self.github.tagged(&repo, tag, scope).await?, None)
                 } else if let Some(pattern) = &options.release {
-                    let releases = self.github.releases(&repo, task).await?;
+                    let releases = self.github.releases(&repo, scope).await?;
                     let picked =
                         github::pick_release(&releases, &repo, pattern, options.prereleases)?
                             .clone();
@@ -1328,18 +1332,18 @@ impl App {
                     };
                     (picked, remembered)
                 } else {
-                    match self.github.latest(&repo, task).await {
+                    match self.github.latest(&repo, scope).await {
                         Ok(release) => (release, None),
                         Err(err) => {
                             let releases =
-                                self.github.releases(&repo, task).await.unwrap_or_default();
+                                self.github.releases(&repo, scope).await.unwrap_or_default();
                             let available =
                                 releases.iter().filter(|r| !r.draft).collect::<Vec<_>>();
 
                             if !available.is_empty() && options.ask && self.ui.is_interactive() {
                                 let Some((picked, pattern)) = self
                                     .pick_release_interactive(
-                                        &repo, &releases, None, None, true, task,
+                                        &repo, &releases, None, None, true, scope,
                                     )
                                     .await?
                                 else {
@@ -1408,7 +1412,7 @@ impl App {
                     options.asset.is_some(),
                     decided.asset,
                     release_pattern,
-                    task,
+                    scope,
                 )
                 .await
             }
@@ -1445,8 +1449,8 @@ impl App {
     }
 
     /// Ask a question, which is `None` if there is no one to ask.
-    async fn ask(&self, question: String, task: &Task) -> Result<Option<bool>> {
-        task.phase("Waiting");
+    async fn ask(&self, question: String, scope: &Scope) -> Result<Option<bool>> {
+        tell::phase(scope, "waiting");
         let ui = self.ui.clone();
         run_blocking(move || ui.confirm(&question).context(Message::Asking)).await
     }
@@ -1457,17 +1461,17 @@ impl App {
         &self,
         file: String,
         package: String,
-        task: &Task,
+        scope: &Scope,
     ) -> Result<Option<bool>> {
-        task.phase("Waiting");
+        tell::phase(scope, "waiting");
         let ui = self.ui.clone();
         run_blocking(move || ui.confirm_stow(&file, &package).context(Message::Asking)).await
     }
 
     /// Ask whether to install something for Windows. `None` if there is no one
     /// to ask.
-    async fn ask_for_windows(&self, what: &str, task: &Task) -> Result<Option<Platform>> {
-        task.phase("Waiting");
+    async fn ask_for_windows(&self, what: &str, scope: &Scope) -> Result<Option<Platform>> {
+        tell::phase(scope, "waiting");
         let ui = self.ui.clone();
         let what_owned = what.to_owned();
         let host = self.host.to_string();
@@ -1492,13 +1496,13 @@ impl App {
         &self,
         file: &str,
         identity: &mut Identity,
-        task: &Task,
+        scope: &Scope,
     ) -> Result<()> {
         if identity.name.is_none() {
             let mut warning = format!("could not determine a package name for {file}");
 
             loop {
-                task.phase("Waiting");
+                tell::phase(scope, "waiting");
                 let ui = self.ui.clone();
                 let warn = warning.clone();
                 let Some(entered) = run_blocking(move || {
@@ -1537,7 +1541,7 @@ impl App {
             let mut warning = format!("could not determine a version for {label}");
 
             loop {
-                task.phase("Waiting");
+                tell::phase(scope, "waiting");
                 let ui = self.ui.clone();
                 let warn = warning.clone();
                 let Some(entered) = run_blocking(move || {
@@ -1576,7 +1580,7 @@ impl App {
         repo: &str,
         release: &github::Release,
         current: Option<&str>,
-        task: &Task,
+        scope: &Scope,
     ) -> Result<Option<(github::Asset, String)>> {
         if release.assets.is_empty() {
             fail!(Message::NoAssetsToPick {
@@ -1600,7 +1604,7 @@ impl App {
         let initial = current.map(str::to_owned);
         let ui = self.ui.clone();
 
-        task.phase("Waiting");
+        tell::phase(scope, "waiting");
         let picked = run_blocking(move || {
             ui.pick_asset(&title, &tag, &items, initial.as_deref())
                 .context(Message::Asking)
@@ -1625,7 +1629,7 @@ impl App {
 
     /// Guide the user through creating a narrow read-only GitHub token, verify
     /// it against the API, and save it with owner-only permissions.
-    pub async fn login(&self, env: &Env, with_token: bool) -> Result<()> {
+    pub async fn login(&self, scope: &Scope, env: &Env, with_token: bool) -> Result<()> {
         let token = if with_token {
             let ui = self.ui.clone();
             let raw =
@@ -1651,14 +1655,17 @@ impl App {
             fail!(Message::EmptyToken);
         }
 
-        let task = self.ui.task("Verifying", "GitHub token");
-        let rate = self.github.rate_limit(Some(token)).await?;
+        let rate = scope
+            .step("verifying the GitHub token")
+            .run_async(|_| self.github.rate_limit(Some(token)))
+            .await?;
 
         let path = self.dirs.github_token();
         let (fs, path_clone, token_owned) = (self.fs.clone(), path.clone(), token.to_owned());
         run_blocking(move || github::save_token(&*fs, &path_clone, &token_owned)).await?;
 
-        task.done_with(
+        self.done_with(
+            scope,
             format!(
                 "Saved GitHub token ({}/{} requests/hour remaining)",
                 rate.remaining, rate.limit
@@ -1671,19 +1678,20 @@ impl App {
         );
 
         if let Some((var, _)) = github::env_token(env) {
-            tracing::warn!(
+            scope.warning(format_args!(
                 "{var} is currently set in your environment and takes precedence over the saved token"
-            );
+            ));
         }
 
         Ok(())
     }
 
     /// Show GitHub authentication status and current API rate limit.
-    pub async fn login_status(&self) -> Result<String> {
-        let task = self.ui.task("Checking", "GitHub rate limit");
-        let rate = self.github.rate_limit(None).await?;
-        drop(task);
+    pub async fn login_status(&self, scope: &Scope) -> Result<String> {
+        let rate = scope
+            .step("checking the GitHub rate limit")
+            .run_async(|_| self.github.rate_limit(None))
+            .await?;
 
         let mut hint = String::new();
 
@@ -1706,19 +1714,22 @@ impl App {
     }
 
     /// Remove the saved GitHub token file.
-    pub async fn logout(&self, env: &Env) -> Result<()> {
+    pub async fn logout(&self, scope: &Scope, env: &Env) -> Result<()> {
         let path = self.dirs.github_token();
         let (fs, path_clone) = (self.fs.clone(), path.clone());
         let removed = run_blocking(move || github::remove_token(&*fs, &path_clone)).await?;
 
         if removed {
-            self.ui.done_with("Removed saved GitHub token", Vec::new());
+            self.done(scope, "Removed saved GitHub token");
         } else {
-            tracing::info!("no saved GitHub token at {}", path.display());
+            self.done(
+                scope,
+                format!("There is no saved GitHub token at {}", path.display()),
+            );
         }
 
         if let Some((var, _)) = github::env_token(env) {
-            tracing::info!("{var} is still set in your environment");
+            self.done(scope, format!("{var} is still set in your environment"));
         }
 
         Ok(())
@@ -1728,6 +1739,7 @@ impl App {
     /// installed package.
     pub async fn set_asset(
         &self,
+        scope: &Scope,
         package: &str,
         pattern: Option<String>,
         reset: bool,
@@ -1756,97 +1768,105 @@ impl App {
 
             self.db.set_asset_pattern(package.to_owned(), None).await?;
 
-            self.ui
-                .done_with(format!("Forgot asset pattern for {package}"), Vec::new());
+            self.done_with(
+                scope,
+                format!("Forgot asset pattern for {package}"),
+                Vec::new(),
+            );
             return Ok(());
         }
 
-        let task = self.ui.task("Resolving", package);
+        scope
+            .step(format_args!("resolving {package}"))
+            .run_async(|scope| async move {
+                let scope = &scope;
+                let release = match self.github.latest(repo, scope).await {
+                    Ok(release) => release,
+                    Err(err) => match install.tag.as_deref() {
+                        Some(tag) => self
+                            .github
+                            .tagged(repo, tag, scope)
+                            .await
+                            .map_err(|_| err)?,
+                        None => return Err(err),
+                    },
+                };
 
-        let release = match self.github.latest(repo, &task).await {
-            Ok(release) => release,
-            Err(err) => match install.tag.as_deref() {
-                Some(tag) => self
-                    .github
-                    .tagged(repo, tag, &task)
-                    .await
-                    .map_err(|_| err)?,
-                None => return Err(err),
-            },
-        };
+                let (chosen_pattern, picked_asset) = if let Some(pattern) = pattern {
+                    let trimmed = pattern.trim().to_owned();
+                    if trimmed.is_empty() {
+                        fail!(Message::EmptyPattern { what: "asset" });
+                    }
 
-        let (chosen_pattern, picked_asset) = if let Some(pattern) = pattern {
-            let trimmed = pattern.trim().to_owned();
-            if trimmed.is_empty() {
-                fail!(Message::EmptyPattern { what: "asset" });
-            }
+                    let matched = github::matching_assets(&release, &trimmed)?;
 
-            let matched = github::matching_assets(&release, &trimmed)?;
+                    if matched.is_empty() {
+                        tracing::warn!(
+                            "{package}: {trimmed:?} matches no assets in {} of {repo}",
+                            release.tag_name
+                        );
+                    } else if matched.len() > 1 {
+                        tracing::warn!(
+                            "{package}: {trimmed:?} matches {} assets in {} of {repo}",
+                            matched.len(),
+                            release.tag_name
+                        );
+                    }
 
-            if matched.is_empty() {
-                tracing::warn!(
-                    "{package}: {trimmed:?} matches no assets in {} of {repo}",
-                    release.tag_name
+                    let single = match matched.as_slice() {
+                        [one] => Some(one.name.clone()),
+                        _ => None,
+                    };
+
+                    (trimmed, single)
+                } else {
+                    if !self.ui.is_interactive() {
+                        fail!(Message::PickingAsset {
+                            package: package.to_owned()
+                        });
+                    }
+
+                    let Some((asset, pattern)) = self
+                        .pick_asset_interactive(repo, &release, install.asset.as_deref(), scope)
+                        .await?
+                    else {
+                        return Ok(());
+                    };
+
+                    (pattern, Some(asset.name))
+                };
+
+                self.db
+                    .set_asset_pattern(package.to_owned(), Some(chosen_pattern.clone()))
+                    .await?;
+
+                let mut details = Vec::new();
+                if let Some(asset_name) = &picked_asset {
+                    details.push(ui::Line {
+                        tone: ui::Tone::Detail,
+                        origin: None,
+                        text: format!("matches {asset_name} in {}", release.tag_name),
+                    });
+                }
+
+                self.done_with(
+                    scope,
+                    format!("Saved asset pattern {chosen_pattern:?} for {package}"),
+                    details,
                 );
-            } else if matched.len() > 1 {
-                tracing::warn!(
-                    "{package}: {trimmed:?} matches {} assets in {} of {repo}",
-                    matched.len(),
-                    release.tag_name
-                );
-            }
 
-            let single = match matched.as_slice() {
-                [one] => Some(one.name.clone()),
-                _ => None,
-            };
+                if let Some(asset_name) = picked_asset
+                    && install.asset.as_deref() != Some(asset_name.as_str())
+                {
+                    hint!(
+                        scope,
+                        "run `stuva install {repo} --force` to install {asset_name} now"
+                    );
+                }
 
-            (trimmed, single)
-        } else {
-            if !self.ui.is_interactive() {
-                fail!(Message::PickingAsset {
-                    package: package.to_owned()
-                });
-            }
-
-            let Some((asset, pattern)) = self
-                .pick_asset_interactive(repo, &release, install.asset.as_deref(), &task)
-                .await?
-            else {
-                return Ok(());
-            };
-
-            (pattern, Some(asset.name))
-        };
-
-        self.db
-            .set_asset_pattern(package.to_owned(), Some(chosen_pattern.clone()))
-            .await?;
-
-        let mut details = Vec::new();
-        if let Some(asset_name) = &picked_asset {
-            details.push(ui::Line {
-                tone: ui::Tone::Detail,
-                origin: None,
-                text: format!("matches {asset_name} in {}", release.tag_name),
-            });
-        }
-
-        task.done_with(
-            format!("Saved asset pattern {chosen_pattern:?} for {package}"),
-            details,
-        );
-
-        if let Some(asset_name) = picked_asset
-            && install.asset.as_deref() != Some(asset_name.as_str())
-        {
-            hint!(
-                self.ui,
-                "run `stuva install {repo} --force` to install {asset_name} now"
-            );
-        }
-
-        Ok(())
+                Ok(())
+            })
+            .await
     }
 
     /// Interactively pick a release from `releases` using the inline TUI,
@@ -1858,7 +1878,7 @@ impl App {
         latest_tag: Option<&str>,
         current: Option<&str>,
         include_prereleases: bool,
-        task: &Task,
+        scope: &Scope,
     ) -> Result<Option<(github::Release, String)>> {
         let mut candidates = releases
             .iter()
@@ -1902,7 +1922,7 @@ impl App {
         let initial = current.or(latest_tag).map(str::to_owned);
         let ui = self.ui.clone();
 
-        task.phase("Waiting");
+        tell::phase(scope, "waiting");
         let picked = run_blocking(move || {
             ui.pick_release(&title, &items, initial.as_deref())
                 .context(Message::Asking)
@@ -1929,6 +1949,7 @@ impl App {
     /// installed package.
     pub async fn set_release(
         &self,
+        scope: &Scope,
         package: &str,
         pattern: Option<String>,
         prereleases: bool,
@@ -1959,81 +1980,90 @@ impl App {
             self.db
                 .set_release_pattern(package.to_owned(), None)
                 .await?;
-            self.ui
-                .done_with(format!("Forgot release pattern for {package}"), Vec::new());
+            self.done_with(
+                scope,
+                format!("Forgot release pattern for {package}"),
+                Vec::new(),
+            );
             return Ok(());
         }
 
-        let task = self.ui.task("Resolving", package);
-        let releases = self.github.releases(repo, &task).await?;
+        scope
+            .step(format_args!("resolving {package}"))
+            .run_async(|scope| async move {
+                let scope = &scope;
+                let releases = self.github.releases(repo, scope).await?;
 
-        let (chosen_pattern, matched_tag) = if let Some(pattern) = pattern {
-            let trimmed = pattern.trim().to_owned();
-            if trimmed.is_empty() {
-                fail!(Message::EmptyPattern { what: "release" });
-            }
+                let (chosen_pattern, matched_tag) = if let Some(pattern) = pattern {
+                    let trimmed = pattern.trim().to_owned();
+                    if trimmed.is_empty() {
+                        fail!(Message::EmptyPattern { what: "release" });
+                    }
 
-            let matched = github::matching_releases(&releases, &trimmed, prereleases)?;
+                    let matched = github::matching_releases(&releases, &trimmed, prereleases)?;
 
-            if matched.is_empty() {
-                tracing::warn!("{package}: {trimmed:?} matches no releases of {repo}");
-            }
+                    if matched.is_empty() {
+                        tracing::warn!("{package}: {trimmed:?} matches no releases of {repo}");
+                    }
 
-            let newest = github::pick_release(&releases, repo, &trimmed, prereleases)
-                .ok()
-                .map(|r| r.tag_name.clone());
+                    let newest = github::pick_release(&releases, repo, &trimmed, prereleases)
+                        .ok()
+                        .map(|r| r.tag_name.clone());
 
-            (trimmed, newest)
-        } else {
-            if !self.ui.is_interactive() {
-                fail!(Message::PickingRelease {
-                    package: package.to_owned()
-                });
-            }
+                    (trimmed, newest)
+                } else {
+                    if !self.ui.is_interactive() {
+                        fail!(Message::PickingRelease {
+                            package: package.to_owned()
+                        });
+                    }
 
-            let latest_tag = self
-                .github
-                .latest(repo, &task)
-                .await
-                .ok()
-                .map(|r| r.tag_name);
+                    let latest_tag = self
+                        .github
+                        .latest(repo, scope)
+                        .await
+                        .ok()
+                        .map(|r| r.tag_name);
 
-            let Some((release, pattern)) = self
-                .pick_release_interactive(
-                    repo,
-                    &releases,
-                    latest_tag.as_deref(),
-                    install.tag.as_deref(),
-                    prereleases,
-                    &task,
-                )
-                .await?
-            else {
-                return Ok(());
-            };
+                    let Some((release, pattern)) = self
+                        .pick_release_interactive(
+                            repo,
+                            &releases,
+                            latest_tag.as_deref(),
+                            install.tag.as_deref(),
+                            prereleases,
+                            scope,
+                        )
+                        .await?
+                    else {
+                        return Ok(());
+                    };
 
-            (pattern, Some(release.tag_name))
-        };
+                    (pattern, Some(release.tag_name))
+                };
 
-        self.db
-            .set_release_pattern(package.to_owned(), Some(chosen_pattern.clone()))
-            .await?;
+                self.db
+                    .set_release_pattern(package.to_owned(), Some(chosen_pattern.clone()))
+                    .await?;
 
-        let mut details = Vec::new();
-        if let Some(tag) = &matched_tag {
-            details.push(ui::Line {
-                tone: ui::Tone::Detail,
-                origin: None,
-                text: format!("newest matching release: {tag}"),
-            });
-        }
+                let mut details = Vec::new();
+                if let Some(tag) = &matched_tag {
+                    details.push(ui::Line {
+                        tone: ui::Tone::Detail,
+                        origin: None,
+                        text: format!("newest matching release: {tag}"),
+                    });
+                }
 
-        task.done_with(
-            format!("Saved release pattern {chosen_pattern:?} for {package}"),
-            details,
-        );
+                self.done_with(
+                    scope,
+                    format!("Saved release pattern {chosen_pattern:?} for {package}"),
+                    details,
+                );
 
-        Ok(())
+                Ok(())
+            })
+            .await
     }
 
     /// Determine which file of a release to get.
@@ -2047,7 +2077,7 @@ impl App {
         explicit_asset: bool,
         saved_asset: Option<String>,
         release_pattern: Option<String>,
-        task: &Task,
+        scope: &Scope,
     ) -> Result<Resolved> {
         if options.pick {
             if !self.ui.is_interactive() {
@@ -2056,7 +2086,7 @@ impl App {
 
             let current = options.previous.as_ref().and_then(|i| i.asset.as_deref());
             let Some((asset, pattern)) = self
-                .pick_asset_interactive(&repo, &release, current, task)
+                .pick_asset_interactive(&repo, &release, current, scope)
                 .await?
             else {
                 fail!(Message::Cancelled { what: "asset" });
@@ -2074,7 +2104,7 @@ impl App {
         }
 
         let (asset, platform, picked_pattern) = self
-            .pick_or_ask(&repo, &release, options, platform, task)
+            .pick_or_ask(&repo, &release, options, platform, scope)
             .await?;
 
         let asset_pattern = if let Some(pattern) = picked_pattern {
@@ -2108,7 +2138,7 @@ impl App {
         release: &github::Release,
         options: &Options,
         mut platform: Option<Platform>,
-        task: &Task,
+        scope: &Scope,
     ) -> Result<(github::Asset, Option<Platform>, Option<String>)> {
         let pick = Pick {
             filter: options.asset.as_deref(),
@@ -2119,7 +2149,7 @@ impl App {
 
         if platform.is_none() && options.ask && windows_only {
             let what = format!("{} of {repo}", release.tag_name);
-            platform = self.ask_for_windows(&what, task).await?;
+            platform = self.ask_for_windows(&what, scope).await?;
         }
 
         let instead = match options.command(|| install_release(repo, &release.tag_name)) {
@@ -2142,7 +2172,7 @@ impl App {
             {
                 let current = options.previous.as_ref().and_then(|i| i.asset.as_deref());
                 match self
-                    .pick_asset_interactive(repo, release, current, task)
+                    .pick_asset_interactive(repo, release, current, scope)
                     .await?
                 {
                     Some((asset, pattern)) => Ok((asset, platform, Some(pattern))),
@@ -2168,7 +2198,7 @@ impl App {
         &self,
         asset: &github::Asset,
         others: &[github::Asset],
-        task: &Task,
+        scope: &Scope,
     ) -> Result<Vec<Expected>> {
         let heuristics = self.heuristics().await?;
 
@@ -2202,10 +2232,8 @@ impl App {
                 continue;
             }
 
-            task.subject(&file.name);
-
             let url = parse_url(file)?;
-            let text = self.cache.read(&url, CHECKSUMS, task).await?;
+            let text = self.cache.read(&url, CHECKSUMS, scope).await?;
 
             let found = kinds.into_iter().find_map(|(covers, algorithm)| {
                 checksums::find(&text, &asset.name, covers == Covers::One, algorithm)
@@ -2253,20 +2281,19 @@ impl App {
     }
 
     /// Get an archive, and read what is in it.
-    async fn open(&self, resolved: &Resolved, options: &Options, task: &Task) -> Result<Opened> {
+    async fn open(&self, resolved: &Resolved, options: &Options, scope: &Scope) -> Result<Opened> {
         let cached = match &resolved.location {
-            Location::Url(url) => self.cache.fetch(url, &[], task).await?,
+            Location::Url(url) => self.cache.fetch(url, &[], scope).await?,
             Location::Release { url, asset, others } => {
-                let expected = self.expected(asset, others, task).await?;
-                self.cache.fetch(url, &expected, task).await?
+                let expected = self.expected(asset, others, scope).await?;
+                self.cache.fetch(url, &expected, scope).await?
             }
-            Location::File(path) => self.cache.import(path, task).await?,
+            Location::File(path) => self.cache.import(path, scope).await?,
         };
 
         self.used.lock().await.push(cached.row.url.clone());
 
-        task.subject(&cached.row.name);
-        task.phase("Inspecting");
+        let progress = Progress::bytes(scope, format_args!("inspecting {}", cached.row.name), None);
 
         let (fs, path) = (self.fs.clone(), cached.path.clone());
 
@@ -2327,7 +2354,7 @@ impl App {
         let host = self.target(platform);
         let (fs, path) = (self.fs.clone(), cached.path.clone());
 
-        let (selection, tree, package) = counted(task, move |progress| {
+        let (selection, tree, package) = counted(&progress, move |progress| {
             let selection = archive.select(&*fs, &path, &host)?;
             let tree = Tree::scan(&*fs, selection, &path, progress)?;
             let package = selection.metadata(&*fs, &path)?;
@@ -2343,7 +2370,7 @@ impl App {
 
         if options.ask && tree.rejected.is_empty() {
             let file = resolved.asset.as_deref().unwrap_or(&cached.row.name);
-            self.ask_for_identity(file, &mut identity, task).await?;
+            self.ask_for_identity(file, &mut identity, scope).await?;
         }
 
         let before = self.policy_before(&identity, resolved).await?;
@@ -2377,7 +2404,7 @@ impl App {
         &self,
         mut resolved: Resolved,
         options: &Options,
-        task: &Task,
+        scope: &Scope,
     ) -> Result<Inspected> {
         let Opened {
             cached,
@@ -2385,7 +2412,7 @@ impl App {
             tree,
             identity,
             before,
-        } = self.open(&resolved, options, task).await?;
+        } = self.open(&resolved, options, scope).await?;
 
         resolved.platform = resolved.platform.or(before.platform);
 
@@ -2430,7 +2457,7 @@ impl App {
             let other = strategy::decide(&context(&windows));
 
             if matches!(other, Outcome::Planned(..)) {
-                resolved.platform = self.ask_for_windows(&cached.row.name, task).await?;
+                resolved.platform = self.ask_for_windows(&cached.row.name, scope).await?;
 
                 if resolved.platform.is_some() {
                     (target, outcome) = (&windows, other);
@@ -2446,7 +2473,7 @@ impl App {
                 .to_owned();
 
             if self
-                .ask_to_stow(cached.row.name.clone(), package, task)
+                .ask_to_stow(cached.row.name.clone(), package, scope)
                 .await?
                 == Some(true)
             {
@@ -2471,7 +2498,7 @@ impl App {
 
                 if asks && desktop.is_none() {
                     let question = format!("Add {names} to the menu of applications?");
-                    desktop = self.ask(question, task).await?;
+                    desktop = self.ask(question, scope).await?;
                 }
 
                 if desktop.is_none() {
@@ -2564,12 +2591,12 @@ impl App {
         install: &Install,
         rules: Rules,
         thorough: bool,
-        task: Option<&Task>,
+        progress: Option<&Progress>,
     ) -> Result<(Vec<FileRow>, Vec<Difference>)> {
         let find = self.find_differences(install, rules, thorough).await?;
 
-        match task {
-            Some(task) => counted(task, find).await,
+        match progress {
+            Some(progress) => counted(progress, find).await,
             None => run_blocking(move || find(&|_| {})).await,
         }
     }
@@ -2824,7 +2851,7 @@ impl App {
     }
 
     /// Undo having carried something over, since what that was for failed.
-    async fn uncarry(&self, carried: Option<(Leaving, Carried)>) {
+    async fn uncarry(&self, scope: &Scope, carried: Option<(Leaving, Carried)>) {
         if let Some((_, carried)) = carried {
             let fs = self.fs.clone();
 
@@ -2834,14 +2861,14 @@ impl App {
             });
 
             if let Err(e) = result.await {
-                tracing::warn!("{e:#}");
+                tell::warn(scope, format_args!("{e:#}"), &e);
             }
         }
     }
 
     /// Finish moving along what is kept, and tell what is left behind. The
     /// switch has been made by now, so nothing in here makes it fail.
-    async fn left(&self, leaving: Leaving, carried: Carried, version: &str) {
+    async fn left(&self, scope: &Scope, leaving: Leaving, carried: Carried, version: &str) {
         let Leaving {
             install,
             files,
@@ -2853,7 +2880,7 @@ impl App {
         let before = &install.version;
 
         for note in &carried.notes {
-            tracing::warn!("{name}: {note}");
+            scope.warning(format_args!("{name}: {note}"));
         }
 
         // It was replaced, so there is nothing left of it.
@@ -2864,7 +2891,10 @@ impl App {
         let moved = kept::group(carried.paths(), &files);
 
         if !moved.is_empty() {
-            tracing::info!("{name}: kept {} from {before}", list(&moved));
+            self.done(
+                scope,
+                format!("{name}: kept {} from {before}", list(&moved)),
+            );
         }
 
         // It might have been unpacked somewhere else back then.
@@ -2874,10 +2904,10 @@ impl App {
         match run_blocking(move || Ok(carried.finish(&*fs))).await {
             Ok(errors) => {
                 for e in errors {
-                    tracing::warn!("{name}: {e:#}");
+                    tell::warn(scope, format_args!("{name}: {e:#}"), &e);
                 }
             }
-            Err(e) => tracing::warn!("{name}: {e:#}"),
+            Err(e) => drop(tell::warn(scope, format_args!("{name}: {e:#}"), &e)),
         }
 
         let undecided = differences
@@ -2899,26 +2929,29 @@ impl App {
             _ => String::new(),
         };
 
-        tracing::warn!(
-            "{name}: these were added or changed in {before}, and are not in {version}: {}{more}",
-            described.join(", ")
-        );
-
         let arguments = kept::arguments(shown);
 
-        hint!(
-            self.ui,
-            "use `stuva files keep {name}{arguments}` to bring them along, or `stuva files ignore {name}{arguments}` if they do not matter"
-        );
-        hint!(
-            self.ui,
-            "use `stuva files edit {name}` to choose for each of them"
-        );
+        scope
+            .warning(format_args!(
+                "{name}: these were added or changed in {before}, and are not in {version}: {}{more}",
+                described.join(", ")
+            ))
+            .hint(format_args!(
+                "use `stuva files keep {name}{arguments}` to bring them along, or `stuva files ignore {name}{arguments}` if they do not matter"
+            ))
+            .hint(format_args!(
+                "use `stuva files edit {name}` to choose for each of them"
+            ));
     }
 
     /// Decide about what is added or changed in a package. What is kept is
     /// brought along to the install in use, if it is in another one.
-    pub async fn decide(&self, spec: &str, paths: &[(String, Option<Decision>)]) -> Result<()> {
+    pub async fn decide(
+        &self,
+        scope: &Scope,
+        spec: &str,
+        paths: &[(String, Option<Decision>)],
+    ) -> Result<()> {
         let _guard = self.commit.lock().await;
 
         let installs = self.package(spec).await?;
@@ -2962,43 +2995,48 @@ impl App {
             ..Edits::default()
         };
 
-        let task = self.ui.task("Looking", name.as_str());
-        let is_kept = decided.iter().any(|(_, d)| *d == Some(Decision::Keep));
+        scope
+            .step(format_args!("looking at {name}"))
+            .run_async(|scope| async move {
+                let scope = &scope;
+                let is_kept = decided.iter().any(|(_, d)| *d == Some(Decision::Keep));
 
-        // Find out if it can be moved along before anything is decided.
-        if is_kept {
-            let trial = self.trial(&self.stage_changes());
-            unheard(trial.bring_along(installs.clone(), &rules)).await?;
-        }
-
-        self.db.decide(name.clone(), rules.clone()).await?;
-
-        let done = files::describe(&name, &decided);
-
-        // What is exposed can be made from what is moved along, or from what has
-        // been changed in place.
-        let result = async {
-            if is_kept {
-                let active = installs.iter().find(|install| install.active).cloned();
-                self.bring_along(installs, &rules).await?;
-
-                if let Some(active) = active {
-                    edits.files = self.refresh(&active).await;
+                // Find out if it can be moved along before anything is decided.
+                if is_kept {
+                    let trial = self.trial(&self.stage_changes());
+                    unheard(trial.bring_along(installs.clone(), &rules)).await?;
                 }
-            }
 
-            Ok(())
-        }
-        .await;
+                self.db.decide(name.clone(), rules.clone()).await?;
 
-        task.done_with(done, edits.describe());
-        result
+                let done = files::describe(&name, &decided);
+
+                // What is exposed can be made from what is moved along, or from what has
+                // been changed in place.
+                let result = async {
+                    if is_kept {
+                        let active = installs.iter().find(|install| install.active).cloned();
+                        self.bring_along(installs, &rules).await?;
+
+                        if let Some(active) = active {
+                            edits.files = self.refresh(scope, &active).await;
+                        }
+                    }
+
+                    Ok(())
+                }
+                .await;
+
+                self.done_with(scope, done, edits.describe());
+                result
+            })
+            .await
     }
 
     /// Expose the install in use again if that would not be the same as it is.
     /// Returns which files are different. This is for after something else has
     /// been done, so it does not fail if this does.
-    async fn refresh(&self, install: &Install) -> Vec<FileEdit> {
+    async fn refresh(&self, scope: &Scope, install: &Install) -> Vec<FileEdit> {
         let name = &install.name;
 
         let result = async {
@@ -3040,6 +3078,7 @@ impl App {
 
             let edits = self
                 .change_entrypoints(
+                    scope,
                     install,
                     &exposure,
                     Changes::default(),
@@ -3052,7 +3091,8 @@ impl App {
         };
 
         result.await.unwrap_or_else(|e| {
-            self.ui.warn(
+            tell::warn(
+                scope,
                 format_args!("{name}: could not make what is exposed again: {e:#}"),
                 &e,
             );
@@ -3117,15 +3157,21 @@ impl App {
     }
 
     /// List everything that is not the way it was unpacked.
-    pub async fn differing(&self, installs: Vec<Install>) -> Result<Vec<Differing>> {
+    pub async fn differing(&self, scope: &Scope, installs: Vec<Install>) -> Result<Vec<Differing>> {
         let mut out = Vec::new();
 
         for install in installs {
             let rules = self.db.rules(&install.name).await?;
-            let task = self
-                .ui
-                .task("Checking", format!("{} {}", install.name, install.version));
-            let (_, differences) = self.compare(&install, rules, &task).await?;
+            let (_, differences) = scope
+                .step(format_args!(
+                    "checking {} {}",
+                    install.name, install.version
+                ))
+                .run_async(|scope| {
+                    let install = &install;
+                    async move { self.compare(install, rules, &scope).await }
+                })
+                .await?;
 
             out.extend(differences.into_iter().map(|difference| Differing {
                 package: install.name.clone(),
@@ -3375,6 +3421,7 @@ impl App {
     /// touching what was unpacked. Returns what is different because of it.
     async fn expose_again(
         &self,
+        scope: &Scope,
         same: &Install,
         mut install: NewInstall,
         exposure: &Exposure,
@@ -3428,11 +3475,12 @@ impl App {
             Ok(id) => {
                 self.clean_assets(Some(&name)).await;
                 let carried = carried.into_iter().collect();
-                self.switched(&name, &version, id, switched, carried).await;
+                self.switched(scope, &name, &version, id, switched, carried)
+                    .await;
                 Ok(edits)
             }
             Err(e) => {
-                self.undo(&name, switched, &exposed_before, &ready, carried)
+                self.undo(scope, &name, switched, &exposed_before, &ready, carried)
                     .await;
                 Err(e)
             }
@@ -3443,6 +3491,7 @@ impl App {
     /// way. It has been recorded by now, so nothing in here makes it fail.
     async fn switched(
         &self,
+        scope: &Scope,
         name: &str,
         version: &str,
         id: InstallId,
@@ -3458,7 +3507,7 @@ impl App {
         };
 
         for (leaving, carried) in carried {
-            self.left(leaving, carried, version).await;
+            self.left(scope, leaving, carried, version).await;
         }
 
         let result = async {
@@ -3478,6 +3527,7 @@ impl App {
     /// when stuva runs the next time.
     async fn undo(
         &self,
+        scope: &Scope,
         name: &str,
         switched: Option<Replaced>,
         before: &Before,
@@ -3494,7 +3544,7 @@ impl App {
             tracing::warn!("could not restore what was exposed before: {e:#}");
         }
 
-        self.uncarry(carried).await;
+        self.uncarry(scope, carried).await;
     }
 
     /// Remove what is left of the assets of a package that there no longer are,
@@ -3547,6 +3597,7 @@ impl App {
     /// what is different because of it.
     async fn switch(
         &self,
+        scope: &Scope,
         install: &Install,
         force: Force,
         allow_missing: &[String],
@@ -3560,7 +3611,7 @@ impl App {
         let changes = agreed(name, version, &exposure.missing, allow_missing, allows)?;
 
         let edits = self
-            .change(install, &exposure, changes, None, force)
+            .change(scope, install, &exposure, changes, None, force)
             .await?;
         forgotten(name, &exposure.missing);
         unused(name, version, &exposure.automatic);
@@ -3640,6 +3691,7 @@ impl App {
     /// is different because of it.
     async fn change(
         &self,
+        scope: &Scope,
         install: &Install,
         exposure: &Exposure,
         changes: Changes,
@@ -3647,7 +3699,7 @@ impl App {
         force: Force,
     ) -> Result<Edits> {
         let result = self
-            .change_exposed(install, exposure, changes, picked, force)
+            .change_exposed(scope, install, exposure, changes, picked, force)
             .await;
 
         // This is the one from before, or the new one if it did not work out.
@@ -3657,6 +3709,7 @@ impl App {
 
     async fn change_exposed(
         &self,
+        scope: &Scope,
         install: &Install,
         exposure: &Exposure,
         changes: Changes,
@@ -3705,10 +3758,11 @@ impl App {
         if result.is_ok() {
             self.touch_before(name, given, None).await;
             let carried = carried.into_iter().collect();
-            self.switched(name, version, install.id, switched, carried)
+            self.switched(scope, name, version, install.id, switched, carried)
                 .await;
         } else {
-            self.undo(name, switched, &before, &ready, carried).await;
+            self.undo(scope, name, switched, &before, &ready, carried)
+                .await;
         }
 
         result.map(|()| edits)
@@ -3748,6 +3802,7 @@ impl App {
     /// missing is only left out for now.
     async fn change_entrypoints(
         &self,
+        scope: &Scope,
         install: &Install,
         exposure: &Exposure,
         changes: Changes,
@@ -3755,7 +3810,7 @@ impl App {
         force: Force,
     ) -> Result<Edits> {
         let edits = self
-            .change(install, exposure, changes, picked, force)
+            .change(scope, install, exposure, changes, picked, force)
             .await?;
 
         for Missing { name, reason, .. } in &exposure.missing {
@@ -3880,14 +3935,14 @@ impl App {
     }
 
     /// Ask whether something that the user has named is in the menu.
-    async fn ask_for_menu(&self, entry: &mut Entrypoint, task: &Task) -> Result<()> {
+    async fn ask_for_menu(&self, entry: &mut Entrypoint, scope: &Scope) -> Result<()> {
         let name = &entry.name;
         let question = format!("Add {name} to the menu of applications?");
-        entry.choices.desktop = self.ask(question, task).await?;
+        entry.choices.desktop = self.ask(question, scope).await?;
 
         if entry.choices.desktop.is_none() {
             hint!(
-                self.ui,
+                scope,
                 "use --desktop to add {name} to the menu of applications"
             );
         }
@@ -3905,6 +3960,7 @@ impl App {
     /// Name something to run in a package.
     pub async fn add_entrypoint(
         &self,
+        scope: &Scope,
         env: &Env,
         spec: &str,
         path: Option<&str>,
@@ -3914,143 +3970,155 @@ impl App {
 
         let install = self.in_use(spec).await?;
         let what = format!("{} {}", install.name, install.version);
-        let task = self.ui.task("Adding", what.as_str());
+        scope
+            .step(format_args!("adding to {what}"))
+            .run_async(|scope| async move {
+                let scope = &scope;
+                let policy = self.db.policy(&install.name).await?;
+                let mut entrypoints = self.db.entrypoints(&install.name).await?;
 
-        let policy = self.db.policy(&install.name).await?;
-        let mut entrypoints = self.db.entrypoints(&install.name).await?;
+                let place = Place {
+                    name: &install.name,
+                    version: &install.version,
+                    policy: &policy,
+                    contents: Contents::Installed(&install),
+                };
 
-        let place = Place {
-            name: &install.name,
-            version: &install.version,
-            policy: &policy,
-            contents: Contents::Installed(&install),
-        };
+                let path = match path {
+                    Some(path) => path.to_owned(),
+                    None => {
+                        let candidates = self.program_paths(&place).await?;
 
-        let path = match path {
-            Some(path) => path.to_owned(),
-            None => {
-                let candidates = self.program_paths(&place).await?;
+                        if !candidates.is_empty() && self.ui.can_ask() {
+                            tell::phase(scope, "waiting");
+                            let ui = self.ui.clone();
+                            let question = format!("Select an entrypoint in {what}:");
+                            let items = candidates.clone();
 
-                if !candidates.is_empty() && self.ui.can_ask() {
-                    task.phase("Waiting");
-                    let ui = self.ui.clone();
-                    let question = format!("Select an entrypoint in {what}:");
-                    let items = candidates.clone();
-
-                    let Some(chosen) =
-                        run_blocking(move || ui.choose(&question, &items).context(Message::Asking))
+                            let Some(chosen) = run_blocking(move || {
+                                ui.choose(&question, &items).context(Message::Asking)
+                            })
                             .await?
-                            .and_then(|i| candidates.get(i))
-                    else {
-                        fail!(Message::Cancelled { what: "entrypoint" });
-                    };
+                            .and_then(|i| candidates.get(i)) else {
+                                fail!(Message::Cancelled { what: "entrypoint" });
+                            };
 
-                    chosen.clone()
-                } else {
-                    let programs = format_programs(&candidates);
-                    fail!(Message::WhichFile { what, programs });
+                            chosen.clone()
+                        } else {
+                            let programs = format_programs(&candidates);
+                            fail!(Message::WhichFile { what, programs });
+                        }
+                    }
+                };
+
+                let wanted = Wanted {
+                    name: options.name,
+                    path,
+                    choices: options.choices,
+                };
+
+                let planned = self.automatic(&install, &entrypoints).await?;
+
+                let (mut entry, ask) = match self
+                    .name_entrypoint(&place, &entrypoints, &planned, wanted)
+                    .await?
+                {
+                    Named::New { entry, ask } => (*entry, ask),
+                    Named::Same(name) => {
+                        self.done(
+                            scope,
+                            format!("{name} already is an entrypoint of {}", install.name),
+                        );
+                        return Ok(());
+                    }
+                };
+
+                if ask {
+                    self.ask_for_menu(&mut entry, scope).await?;
                 }
-            }
-        };
 
-        let wanted = Wanted {
-            name: options.name,
-            path,
-            choices: options.choices,
-        };
+                tell::phase(scope, "adding");
+                let name = entry.name.clone();
 
-        let planned = self.automatic(&install, &entrypoints).await?;
+                if entry.choices.kind == Some(entry::Kind::Link) && !entry.choices.env.is_empty() {
+                    fail!(Message::EnvOnLink { name });
+                }
 
-        let (mut entry, ask) = match self
-            .name_entrypoint(&place, &entrypoints, &planned, wanted)
-            .await?
-        {
-            Named::New { entry, ask } => (*entry, ask),
-            Named::Same(name) => {
-                task.done(format!(
-                    "{name} already is an entrypoint of {}",
-                    install.name
-                ));
-                return Ok(());
-            }
-        };
+                let instead = self.db.exposed(install.id).await?.iter().any(|placed| {
+                    placed.link.area == Area::Bin && placed.link.dest == name.as_str()
+                });
 
-        if ask {
-            self.ask_for_menu(&mut entry, &task).await?;
-        }
+                entrypoints.explicit.push(entry.clone());
 
-        task.phase("Adding");
-        let name = entry.name.clone();
+                let changes = Changes {
+                    add: vec![entry.clone()],
+                    asset: options.icon.as_ref().and_then(Picked::added),
+                    ..Changes::default()
+                };
 
-        if entry.choices.kind == Some(entry::Kind::Link) && !entry.choices.env.is_empty() {
-            fail!(Message::EnvOnLink { name });
-        }
+                let exposure = self.exposure(&install, entrypoints).await?;
+                let link = exposure.program(&name);
 
-        let instead = self
-            .db
-            .exposed(install.id)
-            .await?
-            .iter()
-            .any(|placed| placed.link.area == Area::Bin && placed.link.dest == name.as_str());
+                if let Some(link) = link {
+                    let Choices { wine, prefix, .. } = &entry.choices;
+                    Self::check_wine(link, wine.is_some(), prefix.is_some())?;
+                    self.check_capabilities(&install, link, &entry.choices)
+                        .await?;
+                }
 
-        entrypoints.explicit.push(entry.clone());
+                let edits = self
+                    .change_entrypoints(
+                        scope,
+                        &install,
+                        &exposure,
+                        changes,
+                        options.icon,
+                        options.force.into(),
+                    )
+                    .await?;
 
-        let changes = Changes {
-            add: vec![entry.clone()],
-            asset: options.icon.as_ref().and_then(Picked::added),
-            ..Changes::default()
-        };
+                if let Some(link) = link {
+                    self.tell_wine(env, &install.name, link, None, &entry.choices)
+                        .await?;
+                }
 
-        let exposure = self.exposure(&install, entrypoints).await?;
-        let link = exposure.program(&name);
+                if entry.choices.capabilities.is_some() {
+                    let source = link.map(|link| link.source.clone());
+                    self.touch_before(&install.name, source, Some(&name)).await;
+                }
 
-        if let Some(link) = link {
-            let Choices { wine, prefix, .. } = &entry.choices;
-            Self::check_wine(link, wine.is_some(), prefix.is_some())?;
-            self.check_capabilities(&install, link, &entry.choices)
-                .await?;
-        }
+                let state = self
+                    .state(
+                        scope,
+                        env,
+                        &install,
+                        &policy,
+                        &exposure,
+                        &name,
+                        &entry.choices,
+                    )
+                    .await?;
 
-        let edits = self
-            .change_entrypoints(
-                &install,
-                &exposure,
-                changes,
-                options.icon,
-                options.force.into(),
-            )
-            .await?;
+                let instead = if instead {
+                    ", instead of the automatic one"
+                } else {
+                    ""
+                };
 
-        if let Some(link) = link {
-            self.tell_wine(env, &install.name, link, None, &entry.choices)
-                .await?;
-        }
-
-        if entry.choices.capabilities.is_some() {
-            let source = link.map(|link| link.source.clone());
-            self.touch_before(&install.name, source, Some(&name)).await;
-        }
-
-        let state = self
-            .state(env, &install, &policy, &exposure, &name, &entry.choices)
-            .await?;
-
-        let instead = if instead {
-            ", instead of the automatic one"
-        } else {
-            ""
-        };
-
-        task.done_with(
-            format!("Added {name} to {what}, {state}{instead}"),
-            edits.describe(),
-        );
-        Ok(())
+                self.done_with(
+                    scope,
+                    format!("Added {name} to {what}, {state}{instead}"),
+                    edits.describe(),
+                );
+                Ok(())
+            })
+            .await
     }
 
     /// Change something that a package is run by.
     pub async fn edit_entrypoint(
         &self,
+        scope: &Scope,
         env: &Env,
         spec: &str,
         name: &str,
@@ -4061,207 +4129,221 @@ impl App {
         let install = self.in_use(spec).await?;
         let package = &install.name;
         let what = format!("{package} {}", install.version);
-        let task = self.ui.task("Changing", format!("{name} in {package}"));
+        let install = &install;
 
-        let policy = self.db.policy(package).await?;
-        let before = self.db.entrypoints(package).await?;
-        let planned = self.automatic(&install, &before).await?;
-        let mut after = before.clone();
+        scope
+            .step(format_args!("changing {name} in {package}"))
+            .run_async(|scope| async move {
+                let scope = &scope;
+                let policy = self.db.policy(package).await?;
+                let before = self.db.entrypoints(package).await?;
+                let planned = self.automatic(install, &before).await?;
+                let mut after = before.clone();
 
-        let place = Place {
-            name: package,
-            version: &install.version,
-            policy: &policy,
-            contents: Contents::Installed(&install),
-        };
-
-        let path = match &options.path {
-            Some(text) => Some(self.runnable(&place, text).await?.0),
-            None => None,
-        };
-
-        let mut changes = Changes {
-            asset: options.icon.as_ref().and_then(Picked::added),
-            ..Changes::default()
-        };
-
-        let chooses_wine = options.choices.wine.is_some();
-        let chooses_prefix = options.choices.prefix.is_some();
-        let chooses_capabilities = options.choices.capabilities.is_some();
-
-        let (target, choices) =
-            if let Some(i) = before.explicit.iter().position(|entry| entry.name == name) {
-                let mut entry = after.explicit.remove(i);
-
-                if options.reset {
-                    entry.choices = Choices::default();
-                }
-
-                options.apply(&mut entry.choices);
-                entry.name = options.name.unwrap_or(entry.name);
-                entry.path = path.unwrap_or(entry.path);
-
-                if options.reset {
-                    changes.forget.push(name.to_owned());
-                } else if entry.name != name {
-                    changes.rename = Some((name.to_owned(), entry.name.clone()));
-                }
-
-                changes.add.push(entry.clone());
-                after.explicit.insert(i, entry.clone());
-                (entry.name, entry.choices)
-            } else {
-                let mut entry = match before.modified.iter().find(|entry| entry.name() == name) {
-                    Some(entry) => entry.clone(),
-                    None if is_automatic(&before, &policy, &planned, name)
-                        || (options.reset && before.removed.contains(name)) =>
-                    {
-                        Modified::new(name)
-                    }
-                    None => return Err(self.not_an_entrypoint(&install, name).await?),
+                let place = Place {
+                    name: package,
+                    version: &install.version,
+                    policy: &policy,
+                    contents: Contents::Installed(install),
                 };
 
-                if options.reset {
-                    entry = Modified::new(&entry.automatic);
-                    changes.reset.push(entry.automatic.clone());
+                let path = match &options.path {
+                    Some(text) => Some(self.runnable(&place, text).await?.0),
+                    None => None,
+                };
+
+                let mut changes = Changes {
+                    asset: options.icon.as_ref().and_then(Picked::added),
+                    ..Changes::default()
+                };
+
+                let chooses_wine = options.choices.wine.is_some();
+                let chooses_prefix = options.choices.prefix.is_some();
+                let chooses_capabilities = options.choices.capabilities.is_some();
+
+                let (target, choices) = if let Some(i) =
+                    before.explicit.iter().position(|entry| entry.name == name)
+                {
+                    let mut entry = after.explicit.remove(i);
+
+                    if options.reset {
+                        entry.choices = Choices::default();
+                    }
+
+                    options.apply(&mut entry.choices);
+                    entry.name = options.name.unwrap_or(entry.name);
+                    entry.path = path.unwrap_or(entry.path);
+
+                    if options.reset {
+                        changes.forget.push(name.to_owned());
+                    } else if entry.name != name {
+                        changes.rename = Some((name.to_owned(), entry.name.clone()));
+                    }
+
+                    changes.add.push(entry.clone());
+                    after.explicit.insert(i, entry.clone());
+                    (entry.name, entry.choices)
+                } else {
+                    let mut entry = match before.modified.iter().find(|entry| entry.name() == name)
+                    {
+                        Some(entry) => entry.clone(),
+                        None if is_automatic(&before, &policy, &planned, name)
+                            || (options.reset && before.removed.contains(name)) =>
+                        {
+                            Modified::new(name)
+                        }
+                        None => return Err(self.not_an_entrypoint(install, name).await?),
+                    };
+
+                    if options.reset {
+                        entry = Modified::new(&entry.automatic);
+                        changes.reset.push(entry.automatic.clone());
+                    }
+
+                    let link = planned.iter().find(|link| {
+                        link.area == Area::Bin && link.dest == entry.automatic.as_str()
+                    });
+
+                    options.apply(&mut entry.choices);
+
+                    // What is the same as it would be on its own is not a change.
+                    if let Some(name) = options.name {
+                        entry.name = (name != entry.automatic).then_some(name);
+                    }
+
+                    if let Some(path) = path {
+                        entry.path = link.is_none_or(|link| link.source != path).then_some(path);
+                    }
+
+                    after.modified.retain(|e| e.automatic != entry.automatic);
+                    after.removed.remove(&entry.automatic);
+                    changes.modify = Some(entry.clone());
+
+                    if !entry.is_unchanged() {
+                        after.modified.push(entry.clone());
+                        after.modified.sort_by(|a, b| a.automatic.cmp(&b.automatic));
+                    }
+
+                    (entry.name().to_owned(), entry.choices)
+                };
+
+                // There is no other copy of an icon, so this is how to get it back.
+                let restores_icon = match &options.icon {
+                    Some(picked) if picked.image.is_some() => {
+                        !self.has_asset(&picked.asset).await?
+                    }
+                    _ => false,
+                };
+
+                // They can be missing even if they have been chosen before.
+                if chooses_capabilities {
+                    let before = after.get(&target, &planned).and_then(|(path, _)| path);
+                    let before = before.map(RelativePath::to_owned);
+                    self.touch_before(package, before, Some(&target)).await;
                 }
 
-                let link = planned
-                    .iter()
-                    .find(|link| link.area == Area::Bin && link.dest == entry.automatic.as_str());
-
-                options.apply(&mut entry.choices);
-
-                // What is the same as it would be on its own is not a change.
-                if let Some(name) = options.name {
-                    entry.name = (name != entry.automatic).then_some(name);
+                if after == before && !restores_icon {
+                    self.done(scope, format!("{name} in {what} already is like that"));
+                    return Ok(());
                 }
 
-                if let Some(path) = path {
-                    entry.path = link.is_none_or(|link| link.source != path).then_some(path);
+                if target != name {
+                    check_name(&target, "--as")?;
+
+                    if before.get(&target, &planned).is_some()
+                        || is_automatic(&before, &policy, &planned, &target)
+                    {
+                        fail!(Message::EntrypointTaken {
+                            target,
+                            package: package.to_owned()
+                        });
+                    }
                 }
 
-                after.modified.retain(|e| e.automatic != entry.automatic);
-                after.removed.remove(&entry.automatic);
-                changes.modify = Some(entry.clone());
-
-                if !entry.is_unchanged() {
-                    after.modified.push(entry.clone());
-                    after.modified.sort_by(|a, b| a.automatic.cmp(&b.automatic));
+                if choices.kind == Some(entry::Kind::Link) && !choices.env.is_empty() {
+                    fail!(Message::EnvOnLink { name: target });
                 }
 
-                (entry.name().to_owned(), entry.choices)
-            };
+                let exposure = self.exposure(install, after).await?;
 
-        // There is no other copy of an icon, so this is how to get it back.
-        let restores_icon = match &options.icon {
-            Some(picked) if picked.image.is_some() => !self.has_asset(&picked.asset).await?,
-            _ => false,
-        };
+                if let Some(missing) = exposure.missing.iter().find(|m| m.name == target) {
+                    fail!(Message::NothingToRun {
+                        reason: missing.reason.to_string(),
+                        has_kind: choices.kind.is_some(),
+                        target
+                    });
+                }
 
-        // They can be missing even if they have been chosen before.
-        if chooses_capabilities {
-            let before = after.get(&target, &planned).and_then(|(path, _)| path);
-            let before = before.map(RelativePath::to_owned);
-            self.touch_before(package, before, Some(&target)).await;
-        }
+                let link = exposure.program(&target);
 
-        if after == before && !restores_icon {
-            task.done(format!("{name} in {what} already is like that"));
-            return Ok(());
-        }
+                if let Some(link) = link {
+                    Self::check_wine(link, chooses_wine, chooses_prefix)?;
 
-        if target != name {
-            check_name(&target, "--as")?;
+                    if chooses_capabilities {
+                        self.check_capabilities(install, link, &choices).await?;
+                    }
+                }
 
-            if before.get(&target, &planned).is_some()
-                || is_automatic(&before, &policy, &planned, &target)
-            {
-                fail!(Message::EntrypointTaken {
-                    target,
-                    package: package.to_owned()
-                });
-            }
-        }
+                let edits = self
+                    .change_entrypoints(
+                        scope,
+                        install,
+                        &exposure,
+                        changes,
+                        options.icon,
+                        options.force.into(),
+                    )
+                    .await?;
 
-        if choices.kind == Some(entry::Kind::Link) && !choices.env.is_empty() {
-            fail!(Message::EnvOnLink { name: target });
-        }
+                if let Some(link) = link {
+                    let before = before.get(name, &planned);
+                    let before = before.map(|(_, choices)| choices.clone());
+                    let before = before.unwrap_or_default();
 
-        let exposure = self.exposure(&install, after).await?;
+                    self.tell_wine(env, package, link, Some(&before), &choices)
+                        .await?;
+                }
 
-        if let Some(missing) = exposure.missing.iter().find(|m| m.name == target) {
-            fail!(Message::NothingToRun {
-                reason: missing.reason.to_string(),
-                has_kind: choices.kind.is_some(),
-                target
-            });
-        }
+                let state = self
+                    .state(scope, env, install, &policy, &exposure, &target, &choices)
+                    .await?;
 
-        let link = exposure.program(&target);
+                let renamed = if target == name {
+                    String::new()
+                } else {
+                    format!(" to {target}")
+                };
 
-        if let Some(link) = link {
-            Self::check_wine(link, chooses_wine, chooses_prefix)?;
+                // What an explicit one was used instead of.
+                let again = exposure
+                    .program(name)
+                    .filter(|_| target != name)
+                    .map(|link| {
+                        format!(
+                            ", so the automatic {name} which {} {} is used again",
+                            report::how(link.kind),
+                            link.source
+                        )
+                    })
+                    .unwrap_or_default();
 
-            if chooses_capabilities {
-                self.check_capabilities(&install, link, &choices).await?;
-            }
-        }
-
-        let edits = self
-            .change_entrypoints(
-                &install,
-                &exposure,
-                changes,
-                options.icon,
-                options.force.into(),
-            )
-            .await?;
-
-        if let Some(link) = link {
-            let before = before.get(name, &planned);
-            let before = before.map(|(_, choices)| choices.clone());
-            let before = before.unwrap_or_default();
-
-            self.tell_wine(env, package, link, Some(&before), &choices)
-                .await?;
-        }
-
-        let state = self
-            .state(env, &install, &policy, &exposure, &target, &choices)
-            .await?;
-
-        let renamed = if target == name {
-            String::new()
-        } else {
-            format!(" to {target}")
-        };
-
-        // What an explicit one was used instead of.
-        let again = exposure
-            .program(name)
-            .filter(|_| target != name)
-            .map(|link| {
-                format!(
-                    ", so the automatic {name} which {} {} is used again",
-                    report::how(link.kind),
-                    link.source
-                )
+                let verb = if options.reset { "Reset" } else { "Changed" };
+                self.done_with(
+                    scope,
+                    format!("{verb} {name}{renamed} in {what}, {state}{again}"),
+                    edits.describe(),
+                );
+                Ok(())
             })
-            .unwrap_or_default();
-
-        let verb = if options.reset { "Reset" } else { "Changed" };
-        task.done_with(
-            format!("{verb} {name}{renamed} in {what}, {state}{again}"),
-            edits.describe(),
-        );
-        Ok(())
+            .await
     }
 
     /// Describe how something is run after changing it, and warn about what
     /// might not be as expected.
+    #[expect(clippy::too_many_arguments)]
     async fn state(
         &self,
+        scope: &Scope,
         env: &Env,
         install: &Install,
         policy: &Policy,
@@ -4281,10 +4363,10 @@ impl App {
             && let Ok(Some(file)) = self.file(install, &link.source).await
             && !file.executable
         {
-            tracing::warn!(
+            scope.warning(format_args!(
                 "{} is not marked as something that can be run, so it fails until it is",
                 link.source
-            );
+            ));
         }
 
         let unused = [
@@ -4309,10 +4391,13 @@ impl App {
             (true, None) => String::from(" and is in the menu"),
             (false, _) => {
                 if let Some(unused) = unused {
-                    tracing::info!(
-                        "{name} is not in the menu of applications, which is where {unused} used"
+                    self.done(
+                        scope,
+                        format!(
+                            "{name} is not in the menu of applications, which is where {unused} used"
+                        ),
                     );
-                    hint!(self.ui, "use --desktop to add {name} to it");
+                    hint!(scope, "use --desktop to add {name} to it");
                 }
 
                 String::new()
@@ -4401,64 +4486,74 @@ impl App {
     }
 
     /// Remove something that a package is run by.
-    pub async fn remove_entrypoint(&self, spec: &str, name: &str) -> Result<()> {
+    pub async fn remove_entrypoint(&self, scope: &Scope, spec: &str, name: &str) -> Result<()> {
         let _guard = self.commit.lock().await;
 
         let install = self.in_use(spec).await?;
         let package = &install.name;
-        let task = self.ui.task("Removing", format!("{name} from {package}"));
+        let install = &install;
 
-        let policy = self.db.policy(package).await?;
-        let mut entrypoints = self.db.entrypoints(package).await?;
-        let planned = self.automatic(&install, &entrypoints).await?;
-        let mut changes = Changes::default();
+        scope
+            .step(format_args!("removing {name} from {package}"))
+            .run_async(|scope| async move {
+                let scope = &scope;
+                let policy = self.db.policy(package).await?;
+                let mut entrypoints = self.db.entrypoints(package).await?;
+                let planned = self.automatic(install, &entrypoints).await?;
+                let mut changes = Changes::default();
 
-        if entrypoints.origin(name) == Origin::Explicit {
-            entrypoints.explicit.retain(|entry| entry.name != name);
-            changes.forget.push(name.to_owned());
-        } else {
-            let modified = entrypoints.modified.iter().find(|e| e.name() == name);
+                if entrypoints.origin(name) == Origin::Explicit {
+                    entrypoints.explicit.retain(|entry| entry.name != name);
+                    changes.forget.push(name.to_owned());
+                } else {
+                    let modified = entrypoints.modified.iter().find(|e| e.name() == name);
 
-            let automatic = match modified {
-                Some(entry) => entry.automatic.clone(),
-                None if is_automatic(&entrypoints, &policy, &planned, name) => name.to_owned(),
-                None => return Err(self.not_an_entrypoint(&install, name).await?),
-            };
+                    let automatic = match modified {
+                        Some(entry) => entry.automatic.clone(),
+                        None if is_automatic(&entrypoints, &policy, &planned, name) => {
+                            name.to_owned()
+                        }
+                        None => return Err(self.not_an_entrypoint(install, name).await?),
+                    };
 
-            entrypoints.modified.retain(|e| e.automatic != automatic);
-            entrypoints.removed.insert(automatic.clone());
-            changes.reset.push(automatic.clone());
-            changes.remove = Some(automatic);
-        }
+                    entrypoints.modified.retain(|e| e.automatic != automatic);
+                    entrypoints.removed.insert(automatic.clone());
+                    changes.reset.push(automatic.clone());
+                    changes.remove = Some(automatic);
+                }
 
-        let exposure = self.exposure(&install, entrypoints).await?;
-        let edits = self
-            .change_entrypoints(
-                &install,
-                &exposure,
-                changes,
-                None,
-                Force::with_use(&install),
-            )
-            .await?;
+                let exposure = self.exposure(install, entrypoints).await?;
+                let edits = self
+                    .change_entrypoints(
+                        scope,
+                        install,
+                        &exposure,
+                        changes,
+                        None,
+                        Force::with_use(install),
+                    )
+                    .await?;
 
-        // What it was used instead of.
-        let instead = exposure
-            .program(name)
-            .map(|link| {
-                format!(
-                    ", so the automatic one which {} {} is used again",
-                    report::how(link.kind),
-                    link.source
-                )
+                // What it was used instead of.
+                let instead = exposure
+                    .program(name)
+                    .map(|link| {
+                        format!(
+                            ", so the automatic one which {} {} is used again",
+                            report::how(link.kind),
+                            link.source
+                        )
+                    })
+                    .unwrap_or_default();
+
+                self.done_with(
+                    scope,
+                    format!("Removed {name} from {package}{instead}"),
+                    edits.describe(),
+                );
+                Ok(())
             })
-            .unwrap_or_default();
-
-        task.done_with(
-            format!("Removed {name} from {package}{instead}"),
-            edits.describe(),
-        );
-        Ok(())
+            .await
     }
 
     /// List what packages are run by, which is all of them by default.
@@ -4560,7 +4655,13 @@ impl App {
     }
 
     /// Use another install of a package.
-    pub async fn activate(&self, spec: &str, force: bool, allow_missing: &[String]) -> Result<()> {
+    pub async fn activate(
+        &self,
+        scope: &Scope,
+        spec: &str,
+        force: bool,
+        allow_missing: &[String],
+    ) -> Result<()> {
         let installs = self.find(spec).await?;
 
         let install = match installs.as_slice() {
@@ -4575,18 +4676,28 @@ impl App {
         };
 
         let Install { name, version, .. } = install;
-        let task = self.ui.task("Switching", format!("{name} {version}"));
-        let _guard = self.commit.lock().await;
-        let edits = self
-            .switch(install, force.into(), allow_missing, Command::This)
-            .await?;
-        task.done_with(format!("Using {name} {version}"), edits.describe());
-        Ok(())
+        scope
+            .step(format_args!("switching to {name} {version}"))
+            .run_async(|scope| async move {
+                let scope = &scope;
+                let _guard = self.commit.lock().await;
+                let edits = self
+                    .switch(scope, install, force.into(), allow_missing, Command::This)
+                    .await?;
+                self.done_with(scope, format!("Using {name} {version}"), edits.describe());
+                Ok(())
+            })
+            .await
     }
 
     /// Remove installs of one package. Nothing is removed if any of them is
     /// refused.
-    pub async fn remove(&self, installs: &[Install], force: bool) -> Vec<Result<()>> {
+    pub async fn remove(
+        &self,
+        scope: &Scope,
+        installs: &[Install],
+        force: bool,
+    ) -> Vec<Result<()>> {
         let force = Force::from(force);
         let _guard = self.commit.lock().await;
 
@@ -4595,21 +4706,30 @@ impl App {
         let mut errors = Vec::new();
 
         for install in installs {
-            match self.check_removable(install, installs, &force).await {
-                Ok(task) => removable.push((install, task)),
+            let Install { name, version, .. } = install;
+            let step = scope.step(format_args!("removing {name} {version}"));
+
+            match self.check_removable(&step, install, installs, &force).await {
+                Ok(()) => removable.push((install, step)),
                 Err(e) => {
-                    refused.push(install.version.as_str());
+                    step.fail();
+                    refused.push(version.as_str());
                     errors.push(Err(e));
                 }
             }
         }
 
         if !refused.is_empty() {
-            for (Install { name, version, .. }, _) in removable {
-                tracing::info!(
-                    "{name} {version} was left as it is, since {} can't be removed",
-                    refused.join(", ")
+            for (Install { name, version, .. }, step) in removable {
+                self.done(
+                    &step,
+                    format!(
+                        "{name} {version} was left as it is, since {} can't be removed",
+                        refused.join(", ")
+                    ),
                 );
+
+                step.skip("left as it is");
             }
 
             return errors;
@@ -4617,8 +4737,9 @@ impl App {
 
         let mut results = Vec::new();
 
-        for (install, task) in removable {
-            results.push(self.remove_install(install, task).await.map(drop));
+        for (install, step) in removable {
+            let result = self.remove_install(&step, install).await.map(drop);
+            results.push(tell::end(step, result));
         }
 
         results
@@ -4626,10 +4747,10 @@ impl App {
 
     /// Remove an install without looking at what is in it. Returns how large it
     /// was.
-    async fn remove_install(&self, install: &Install, task: Task) -> Result<u64> {
+    async fn remove_install(&self, scope: &Scope, install: &Install) -> Result<u64> {
         let Install { name, version, .. } = install;
         let dir = self.dirs.install(name, version);
-        task.phase("Removing");
+        tell::phase(scope, "removing");
 
         let live = self.live(install).await?;
         let before = self.there(self.db.exposed(install.id).await?).await?;
@@ -4707,7 +4828,8 @@ impl App {
 
         let prefix = prefix.unwrap_or_default();
 
-        task.done_with(
+        self.done_with(
+            scope,
             format!("Removed {name} {version}{prefix}"),
             edits.describe(),
         );
@@ -4720,19 +4842,19 @@ impl App {
     /// removed, including this one.
     async fn check_removable(
         &self,
+        scope: &Scope,
         install: &Install,
         removing: &[Install],
         force: &Force,
-    ) -> Result<Task> {
+    ) -> Result<()> {
         let Install { name, version, .. } = install;
-        let task = self.ui.task("Checking", format!("{name} {version}"));
 
         let Force::No(command) = force else {
-            return Ok(task);
+            return Ok(());
         };
 
         let rules = self.db.rules(name).await?;
-        let (files, differences) = self.compare(install, rules, &task).await?;
+        let (files, differences) = self.compare(install, rules, scope).await?;
         let installs = self.db.installs_of(name).await?;
         let active = installs.iter().find(|i| i.active && i.version != *version);
 
@@ -4766,7 +4888,7 @@ impl App {
         .await?;
 
         if precious.is_empty() {
-            return Ok(task);
+            return Ok(());
         }
 
         let more = precious.len().saturating_sub(10);
@@ -4847,19 +4969,20 @@ impl App {
 
     /// Remove all but the last few installs of each package, followed by the
     /// archives which there is no longer any reason to keep.
-    pub async fn prune(&self, installs: Vec<Install>, force: bool) -> Pruned {
-        self.prune_with(installs, |_| force.into()).await
+    pub async fn prune(&self, scope: &Scope, installs: Vec<Install>, force: bool) -> Pruned {
+        self.prune_with(scope, installs, |_| force.into()).await
     }
 
     async fn prune_with(
         &self,
+        scope: &Scope,
         installs: Vec<Install>,
         force: impl Fn(&Install) -> Force,
     ) -> Pruned {
         let mut pruned = Pruned::default();
 
         for install in superseded(installs, self.config.keep_versions) {
-            match self.remove_old(&install, &force(&install)).await {
+            match self.remove_old(scope, &install, &force(&install)).await {
                 Ok(size) => {
                     pruned.installs += 1;
                     pruned.unpacked = pruned.unpacked.saturating_add(size);
@@ -4877,19 +5000,26 @@ impl App {
     }
 
     /// Remove an old install, regardless of if others can be.
-    async fn remove_old(&self, install: &Install, force: &Force) -> Result<u64> {
+    async fn remove_old(&self, scope: &Scope, install: &Install, force: &Force) -> Result<u64> {
         let _guard = self.commit.lock().await;
+        let step = scope.step(format_args!(
+            "removing {} {}",
+            install.name, install.version
+        ));
 
-        let task = self
-            .check_removable(install, slice::from_ref(install), force)
-            .await?;
+        let result = async {
+            self.check_removable(&step, install, slice::from_ref(install), force)
+                .await?;
+            self.remove_install(&step, install).await
+        }
+        .await;
 
-        self.remove_install(install, task).await
+        tell::end(step, result)
     }
 
     /// Remove old installs of what was just updated. The updates are in place,
     /// so nothing that goes wrong here makes them fail.
-    async fn prune_updated(&self, names: BTreeSet<String>) {
+    async fn prune_updated(&self, scope: &Scope, names: BTreeSet<String>) {
         let mut errors = Vec::new();
 
         match self.db.installs().await {
@@ -4901,10 +5031,10 @@ impl App {
                     Force::No(Command::Other(command.into()))
                 };
 
-                let pruned = self.prune_with(installs, force).await;
+                let pruned = self.prune_with(scope, installs, force).await;
 
                 if pruned.installs > 0 {
-                    tracing::info!("{}", pruned.freed());
+                    self.done(scope, pruned.freed());
                 }
 
                 errors.extend(pruned.errors);
@@ -4913,9 +5043,8 @@ impl App {
         }
 
         for e in errors {
-            self.ui
-                .warn(format_args!("could not clean up old installs: {e:#}"), &e);
-            hint!(self.ui, "use `stuva prune` to try again");
+            let warning = format_args!("could not clean up old installs: {e:#}");
+            drop(tell::warn(scope, warning, &e).hint("use `stuva prune` to try again"));
         }
     }
 
@@ -4924,18 +5053,23 @@ impl App {
         &self,
         install: &Install,
         rules: Rules,
-        task: &Task,
+        scope: &Scope,
     ) -> Result<(Vec<FileRow>, Vec<Difference>)> {
         let files = self.db.files(install.id).await?;
         let total = files.iter().map(|f| f.size).sum::<i64>();
-        task.bytes("Checking", u64::try_from(total).unwrap_or_default());
-        self.differences(install, rules, true, Some(task)).await
+        let progress = Progress::bytes(scope, "checking", u64::try_from(total).ok());
+        self.differences(install, rules, true, Some(&progress))
+            .await
     }
 
     /// Check if anything has changed since it was installed, after correcting
     /// what is exposed if that has been moved.
-    pub async fn verify(self: &Arc<Self>, installs: Vec<Install>) -> Result<Vec<Result<Verified>>> {
-        let (mut stale, errors) = self.correct(&installs).await?;
+    pub async fn verify(
+        &self,
+        scope: &Scope,
+        installs: Vec<Install>,
+    ) -> Result<(Vec<Option<Verified>>, Vec<Error>)> {
+        let (mut stale, errors) = self.correct(scope, &installs).await?;
 
         let mut owners = BTreeMap::<String, InstallId>::new();
 
@@ -4954,115 +5088,119 @@ impl App {
             .map(|install| {
                 let has_assets = owners.get(&install.name) == Some(&install.id);
                 let stale = stale.remove(&install.id).unwrap_or_default();
-                (has_assets, install, stale)
+                let name = format!("{} {}", install.name, install.version);
+                (name, (has_assets, install, stale))
             })
             .collect();
 
-        let mut results = self
-            .parallel(installs, |app, (has_assets, install, stale)| async move {
-                let task = app
-                    .ui
-                    .task("Checking", format!("{} {}", install.name, install.version));
+        let app = self;
 
-                let rules = app.db.rules(&install.name).await?;
-                let (files, differences) = app.compare(&install, rules, &task).await?;
-                let [kept, ignored, _] = grouped(&differences, &files);
+        let results = self
+            .parallel(
+                scope,
+                "verify",
+                installs,
+                |scope, (has_assets, install, stale)| async move {
+                    let rules = app.db.rules(&install.name).await?;
+                    let (files, differences) = app.compare(&install, rules, &scope).await?;
+                    let [kept, ignored, _] = grouped(&differences, &files);
 
-                let changes = differences
-                    .into_iter()
-                    .filter(|d| !d.is_kept() && d.decision != Some(Decision::Ignore))
-                    .map(|d| (d.path, d.change))
-                    .collect();
+                    let changes = differences
+                        .into_iter()
+                        .filter(|d| !d.is_kept() && d.decision != Some(Decision::Ignore))
+                        .map(|d| (d.path, d.change))
+                        .collect();
 
-                let dir = app.exposes(&install).await?;
+                    let dir = app.exposes(&install).await?;
 
-                // Otherwise it is as if everything else in it was missing as well.
-                let current = match app.current(&install).await? {
-                    Some((path, _, false)) => {
-                        let Install { name, version, .. } = &install;
+                    // Otherwise it is as if everything else in it was missing as well.
+                    let current = match app.current(&install).await? {
+                        Some((path, _, false)) => {
+                            let Install { name, version, .. } = &install;
 
-                        hint!(
-                            app.ui,
-                            "use `stuva use {name}@{version}` to restore what it is run from"
+                            hint!(
+                                scope,
+                                "use `stuva use {name}@{version}` to restore what it is run from"
+                            );
+                            Some(path)
+                        }
+                        _ => None,
+                    };
+
+                    let exposed = app.db.exposed(install.id).await?;
+                    let (fs, dirs) = (app.fs.clone(), app.dirs.clone());
+
+                    // Those of the package, and others that it uses.
+                    let assets = if has_assets {
+                        let entrypoints = app.db.entrypoints(&install.name).await?;
+                        let used = entrypoints
+                            .icons()
+                            .map(|asset| asset.id)
+                            .collect::<Vec<_>>();
+                        let mut assets = app.db.assets().await?;
+
+                        assets.retain(|asset| {
+                            asset.is_in(Some(&install.name)) || used.contains(&asset.id)
+                        });
+                        assets
+                    } else {
+                        Vec::new()
+                    };
+
+                    let links = run_blocking(move || {
+                        let mut changed = Vec::new();
+
+                        if let Some(current) = current {
+                            changed.push((fate(&*fs, &current), path_text(&current)?));
+                        }
+
+                        changed.extend(
+                            exposed
+                                .into_iter()
+                                .filter(|placed| !expose::intact(&*fs, &dirs, &dir, placed))
+                                .map(|placed| (fate(&*fs, Path::new(&placed.path)), placed.path)),
                         );
-                        Some(path)
-                    }
-                    _ => None,
-                };
 
-                let exposed = app.db.exposed(install.id).await?;
-                let (fs, dirs) = (app.fs.clone(), app.dirs.clone());
+                        // Several of them can have the same file.
+                        let assets = assets
+                            .iter()
+                            .filter(|asset| !stored::intact(&*fs, &dirs, asset))
+                            .map(|asset| {
+                                let path = dirs.asset(asset);
+                                Ok((fate(&*fs, &path), path_text(&path)?))
+                            })
+                            .collect::<Result<BTreeSet<_>>>()?;
 
-                // Those of the package, and others that it uses.
-                let assets = if has_assets {
-                    let entrypoints = app.db.entrypoints(&install.name).await?;
-                    let used = entrypoints
-                        .icons()
-                        .map(|asset| asset.id)
-                        .collect::<Vec<_>>();
-                    let mut assets = app.db.assets().await?;
+                        changed.extend(assets);
 
-                    assets.retain(|asset| {
-                        asset.is_in(Some(&install.name)) || used.contains(&asset.id)
-                    });
-                    assets
-                } else {
-                    Vec::new()
-                };
+                        let stale = stale.into_iter().map(|path| ("stale", path));
+                        changed.extend(stale);
+                        Ok(changed)
+                    })
+                    .await?;
 
-                let links = run_blocking(move || {
-                    let mut changed = Vec::new();
+                    Ok(Verified {
+                        install,
+                        changes,
+                        kept,
+                        ignored,
+                        links,
+                    })
+                },
+            )
+            .await;
 
-                    if let Some(current) = current {
-                        changed.push((fate(&*fs, &current), path_text(&current)?));
-                    }
-
-                    changed.extend(
-                        exposed
-                            .into_iter()
-                            .filter(|placed| !expose::intact(&*fs, &dirs, &dir, placed))
-                            .map(|placed| (fate(&*fs, Path::new(&placed.path)), placed.path)),
-                    );
-
-                    // Several of them can have the same file.
-                    let assets = assets
-                        .iter()
-                        .filter(|asset| !stored::intact(&*fs, &dirs, asset))
-                        .map(|asset| {
-                            let path = dirs.asset(asset);
-                            Ok((fate(&*fs, &path), path_text(&path)?))
-                        })
-                        .collect::<Result<BTreeSet<_>>>()?;
-
-                    changed.extend(assets);
-
-                    let stale = stale.into_iter().map(|path| ("stale", path));
-                    changed.extend(stale);
-                    Ok(changed)
-                })
-                .await?;
-
-                Ok(Verified {
-                    install,
-                    changes,
-                    kept,
-                    ignored,
-                    links,
-                })
-            })
-            .await?;
-
-        results.extend(errors.into_iter().map(Err));
-        Ok(results)
+        Ok((results, errors))
     }
 
     /// Look for newer versions of what is installed. Packages which are not
     /// from GitHub are skipped.
     pub async fn outdated(
-        self: &Arc<Self>,
+        &self,
+        scope: &Scope,
         installs: Vec<Install>,
         prereleases: bool,
-    ) -> Result<Vec<Result<Update>>> {
+    ) -> Vec<Option<Update>> {
         let mut newest = BTreeMap::<String, Install>::new();
 
         for install in installs {
@@ -5077,48 +5215,43 @@ impl App {
             }
         }
 
-        // Not all of them are looked for at the same time, so this is what tells
-        // how many there are left.
-        let all = (newest.len() > 1).then(|| {
-            let all = self.ui.task("Checking", "for updates");
-            all.items("Checking", newest.len());
-            all
-        });
+        let installs = newest
+            .into_values()
+            .map(|install| {
+                let mut what = format!("{} {}", install.name, install.version);
+
+                if let Some(repo) = &install.repo {
+                    what.push_str(&format!(" from {repo}"));
+                }
+
+                (what, install)
+            })
+            .collect();
 
         let results = self
-            .parallel(newest.into_values().collect(), |app, install| {
-                let all = all.as_ref().map(Task::counter);
+            .parallel(
+                scope,
+                "look for updates",
+                installs,
+                |scope, install| async move {
+                    tell::phase(&scope, "looking up");
+                    self.outdated_one(&install, prereleases, &scope).await
+                },
+            )
+            .await;
 
-                async move {
-                    let mut what = format!("{} {}", install.name, install.version);
-
-                    if let Some(repo) = &install.repo {
-                        what.push_str(&format!(" from {repo}"));
-                    }
-
-                    let task = app.ui.task("Looking up", what);
-                    let result = app.outdated_one(&install, prereleases, &task).await;
-                    drop(task);
-
-                    if let Some(all) = all {
-                        all.advance(1);
-                    }
-
-                    result.with_context(|| Message::LookingForUpdates {
-                        name: install.name.clone(),
-                    })
-                }
-            })
-            .await?;
-
-        Ok(results.into_iter().filter_map(Result::transpose).collect())
+        results
+            .into_iter()
+            .filter(|result| !matches!(result, Some(None)))
+            .map(Option::flatten)
+            .collect()
     }
 
     async fn outdated_one(
         &self,
         install: &Install,
         prereleases: bool,
-        task: &Task,
+        scope: &Scope,
     ) -> Result<Option<Update>> {
         let (Some(repo), Some(tag)) = (&install.repo, &install.tag) else {
             tracing::debug!("{} is not from GitHub", install.name);
@@ -5134,7 +5267,7 @@ impl App {
             return Ok(None);
         }
 
-        let releases = self.github.releases(repo, task).await?;
+        let releases = self.github.releases(repo, scope).await?;
 
         let policy = self.db.policy(&install.name).await?;
 
@@ -5172,17 +5305,23 @@ impl App {
     /// Install updates. What the user has decided on is only allowed to disappear
     /// if it is in `allow_missing`.
     pub async fn update(
-        self: &Arc<Self>,
+        &self,
+        scope: &Scope,
         updates: Vec<Update>,
         allow_missing: &[String],
-    ) -> Result<Vec<Result<()>>> {
+    ) -> Vec<Option<()>> {
         let names = updates
             .iter()
             .map(|update| update.install.name.clone())
             .collect::<Vec<_>>();
 
+        let updates = updates
+            .into_iter()
+            .map(|update| (update.install.name.clone(), update))
+            .collect();
+
         let results = self
-            .parallel(updates, |app, update| {
+            .parallel(scope, "update", updates, |scope, update| {
                 let options = Options {
                     previous: Some(update.install.clone()),
                     allow_missing: allow_missing.to_vec(),
@@ -5190,51 +5329,39 @@ impl App {
                 };
 
                 async move {
-                    let name = update.install.name.clone();
-                    let task = app.ui.task("Resolving", name.as_str());
-
-                    let result = async {
-                        let policy = app.db.policy(&update.install.name).await?;
-                        let options = Options {
-                            asset: policy.asset.clone(),
-                            ..options
-                        };
-                        let repo = update.install.repo.clone().unwrap_or_default();
-                        let resolved = app
-                            .resolve_release(
-                                repo,
-                                update.release,
-                                &options,
-                                policy.platform,
-                                false,
-                                policy.asset,
-                                policy.release,
-                                &task,
-                            )
-                            .await?;
-                        app.install_resolved(resolved, &options, &task).await
-                    }
-                    .await
-                    .with_context(|| Message::Updating { name: name.clone() });
-
-                    if result.is_err() {
-                        task.failed(format!("Failed to update {name}"));
-                    }
-
-                    result
+                    tell::phase(&scope, "resolving");
+                    let policy = self.db.policy(&update.install.name).await?;
+                    let options = Options {
+                        asset: policy.asset.clone(),
+                        ..options
+                    };
+                    let repo = update.install.repo.clone().unwrap_or_default();
+                    let resolved = self
+                        .resolve_release(
+                            repo,
+                            update.release,
+                            &options,
+                            policy.platform,
+                            false,
+                            policy.asset,
+                            policy.release,
+                            &scope,
+                        )
+                        .await?;
+                    self.install_resolved(resolved, &options, &scope).await
                 }
             })
-            .await?;
+            .await;
 
         let updated = names
             .into_iter()
             .zip(&results)
-            .filter(|(_, result)| result.is_ok())
+            .filter(|(_, result)| result.is_some())
             .map(|(name, _)| name)
             .collect();
 
-        self.prune_updated(updated).await;
-        Ok(results)
+        self.prune_updated(scope, updated).await;
+        results
     }
 
     /// Remove the archives that there is no longer any reason to keep.
@@ -5255,7 +5382,7 @@ impl App {
     }
 
     /// Tell what was removed from the cache.
-    pub fn tell_swept(&self, swept: &Swept) {
+    pub fn tell_swept(&self, scope: &Scope, swept: &Swept) {
         let removed = swept.files.iter().cloned().map(Removed::File).collect();
 
         let edits = Edits {
@@ -5263,7 +5390,7 @@ impl App {
             ..Edits::default()
         };
 
-        self.ui.done_with(swept.describe(), edits.describe());
+        self.done_with(scope, swept.describe(), edits.describe());
     }
 }
 
@@ -5578,18 +5705,6 @@ fn unused(package: &str, version: &str, automatic: &Applied) {
             classification.describe()
         );
     }
-}
-
-/// Do something which blocks, while counting progress towards a task.
-async fn counted<T>(
-    task: &Task,
-    f: impl FnOnce(&dyn Fn(u64)) -> Result<T> + Send + 'static,
-) -> Result<T>
-where
-    T: Send + 'static,
-{
-    let counter = task.counter();
-    run_blocking(move || f(&|n| counter.advance(n))).await
 }
 
 /// Move `new` to `to`, moving anything there to `aside`. Returns whether there

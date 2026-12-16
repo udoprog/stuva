@@ -3,7 +3,10 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use fanfare::Scope;
+
 use super::{App, path_text};
+
 use crate::blocking::run_blocking;
 use crate::entry::Choices;
 use crate::error::{Message, Result, fail};
@@ -181,74 +184,92 @@ impl App {
 
     /// Add a Wine or Proton which is not found otherwise, or give another name
     /// to one that is.
-    pub async fn add_wine(&self, env: &Env, path: &Path, name: Option<String>) -> Result<()> {
-        let task = self.ui.task("Adding", path.display().to_string());
-        let wines = self.wines(env).await?;
+    pub async fn add_wine(
+        &self,
+        scope: &Scope,
+        env: &Env,
+        path: &Path,
+        name: Option<String>,
+    ) -> Result<()> {
+        scope
+            .step(format_args!("adding {}", path.display()))
+            .run_async(|scope| async move {
+                let scope = &scope;
+                let wines = self.wines(env).await?;
 
-        let (fs, env, path) = (self.fs.clone(), env.clone(), path.to_owned());
+                let (fs, env, path) = (self.fs.clone(), env.clone(), path.to_owned());
 
-        let (wine, new) = run_blocking(move || {
-            let path = wine::check(&*fs, &env, &path)?;
-            wines.name(&*fs, &path, name.as_deref())
-        })
-        .await?;
+                let (wine, new) = run_blocking(move || {
+                    let path = wine::check(&*fs, &env, &path)?;
+                    wines.name(&*fs, &path, name.as_deref())
+                })
+                .await?;
 
-        let path = path_text(&wine.path)?;
+                let path = path_text(&wine.path)?;
 
-        if new {
-            self.db.add_wine(wine.name.clone(), path.clone()).await?;
-            task.done(format!("Added {} as {}", path, wine.name));
-        } else {
-            let how = match wine.origin {
-                Origin::Added => "has already been added as",
-                Origin::Found | Origin::Chosen => "does not have to be added, since it is found as",
-            };
+                if new {
+                    self.db.add_wine(wine.name.clone(), path.clone()).await?;
+                    self.done(scope, format!("Added {} as {}", path, wine.name));
+                } else {
+                    let how = match wine.origin {
+                        Origin::Added => "has already been added as",
+                        Origin::Found | Origin::Chosen => {
+                            "does not have to be added, since it is found as"
+                        }
+                    };
 
-            task.done(format!("{path} {how} {}", wine.name));
-        }
+                    self.done(scope, format!("{path} {how} {}", wine.name));
+                }
 
-        hint!(
-            self.ui,
-            "run something with it by using `stuva entry edit <package> <name> --wine {}`",
-            argument(&wine.name)
-        );
+                hint!(
+                    scope,
+                    "run something with it by using `stuva entry edit <package> <name> --wine {}`",
+                    argument(&wine.name)
+                );
 
-        Ok(())
+                Ok(())
+            })
+            .await
     }
 
     /// Forget about a Wine or Proton that has been added.
-    pub async fn remove_wine(&self, env: &Env, name: &str) -> Result<()> {
-        let task = self.ui.task("Removing", name);
-        let wines = self.wines(env).await?;
-        let wine = wines.get(name)?;
-        let path = wine.path.display();
+    pub async fn remove_wine(&self, scope: &Scope, env: &Env, name: &str) -> Result<()> {
+        scope
+            .step(format_args!("removing {name}"))
+            .run_async(|scope| async move {
+                let scope = &scope;
+                let wines = self.wines(env).await?;
+                let wine = wines.get(name)?;
+                let path = wine.path.display();
 
-        if wine.origin != Origin::Added {
-            fail!(Message::WineNotAdded {
-                name: wine.name.clone(),
-                path: wine.path.clone()
-            });
-        }
+                if wine.origin != Origin::Added {
+                    fail!(Message::WineNotAdded {
+                        name: wine.name.clone(),
+                        path: wine.path.clone()
+                    });
+                }
 
-        let users = self.run_with(wine).await?;
-        self.db.delete_wine(wine.name.clone()).await?;
+                let users = self.run_with(wine).await?;
+                self.db.delete_wine(wine.name.clone()).await?;
 
-        task.done(format!(
-            "Removed {}, which leaves {path} as it is",
-            wine.name
-        ));
+                self.done(
+                    scope,
+                    format!("Removed {}, which leaves {path} as it is", wine.name),
+                );
 
-        for (package, name) in users {
-            tracing::info!("{name} in {package} still is run with {path}");
-            hint!(
-                self.ui,
-                "use `stuva entry edit {} {} --wine {RUNNERS}` to change that",
-                argument(&package),
-                argument(&name)
-            );
-        }
+                for (package, name) in users {
+                    tracing::info!("{name} in {package} still is run with {path}");
+                    hint!(
+                        scope,
+                        "use `stuva entry edit {} {} --wine {RUNNERS}` to change that",
+                        argument(&package),
+                        argument(&name)
+                    );
+                }
 
-        Ok(())
+                Ok(())
+            })
+            .await
     }
 
     /// The package and name of everything that a Wine or Proton has been chosen

@@ -5,8 +5,10 @@ use std::path::Path;
 use std::sync::Arc;
 
 use because::Context as _;
+use fanfare::Scope;
 
 use super::{App, Before};
+
 use crate::blocking::run_blocking;
 use crate::db::{Install, InstallId};
 use crate::edit::Edits;
@@ -15,6 +17,7 @@ use crate::error::{Error, Message, Result};
 use crate::expose::moved::{Correction, Exposed};
 use crate::expose::{self, Ready};
 use crate::strategy::LinkKind;
+use crate::tell;
 
 /// The paths of what is for other directories than those in use, by what has
 /// them exposed.
@@ -23,7 +26,11 @@ pub(super) type Stale = HashMap<InstallId, Vec<String>>;
 impl App {
     /// Generate what is exposed again if it is as stuva made it, but for other
     /// directories. Returns what could not be, and why if it should have been.
-    pub(super) async fn correct(&self, installs: &[Install]) -> Result<(Stale, Vec<Error>)> {
+    pub(super) async fn correct(
+        &self,
+        scope: &Scope,
+        installs: &[Install],
+    ) -> Result<(Stale, Vec<Error>)> {
         let mut stale = Stale::new();
         let mut moved = Vec::new();
 
@@ -42,7 +49,7 @@ impl App {
         }
 
         // There is no need to wait for others in order to look.
-        let _lock = self.lock().await?;
+        let _lock = self.lock(scope).await?;
         let _guard = self.commit.lock().await;
         let mut errors = Vec::new();
 
@@ -66,7 +73,7 @@ impl App {
                 .map(|ready| ready.path.display().to_string())
                 .collect::<Vec<_>>();
 
-            if let Err(e) = self.apply_correction(install, correction).await {
+            if let Err(e) = self.apply_correction(scope, install, correction).await {
                 left.extend(scripts_and_entries);
                 let Install { name, version, .. } = install;
                 let result = Err::<(), _>(e).with_context(|| Message::Correcting {
@@ -141,7 +148,12 @@ impl App {
 
     /// Put what is correct in place and record it. If that fails everything is
     /// as it was.
-    async fn apply_correction(&self, install: &Install, correction: Correction) -> Result<()> {
+    async fn apply_correction(
+        &self,
+        scope: &Scope,
+        install: &Install,
+        correction: Correction,
+    ) -> Result<()> {
         let Correction {
             ready,
             files,
@@ -183,7 +195,7 @@ impl App {
             .await?;
         }
 
-        let task = (!files.is_empty()).then(|| self.ui.task("Correcting", what.as_str()));
+        let step = (!files.is_empty()).then(|| scope.step(format_args!("correcting {what}")));
 
         let result = async {
             self.apply(staged).await?;
@@ -197,19 +209,24 @@ impl App {
             tracing::warn!("could not restore what was exposed before: {e:#}");
         }
 
-        result?;
+        let Some(step) = step else {
+            return result;
+        };
 
-        if let Some(task) = task {
+        if result.is_ok() {
             let edits = Edits {
                 files,
                 ..Edits::default()
             };
 
-            task.done_with(
+            self.done_with(
+                &step,
                 format!("Corrected what {what} exposes, which was for other directories"),
                 edits.describe(),
             );
         }
+
+        tell::end(step, result)?;
 
         Ok(())
     }

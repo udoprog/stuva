@@ -13,6 +13,11 @@ use crate::{Env, Output, icon, release_vodka, windows_program};
 const NOTHING: &str = "nothing was changed, since this is a dry run";
 const ONLY_CACHED: &str = "nothing was changed apart from the cache, since this is a dry run";
 
+/// Whether this is what is told at the end of a dry run.
+fn is_dry_run(note: &str) -> bool {
+    [NOTHING, ONLY_CACHED].contains(&note)
+}
+
 /// Everything there is, which is a line for each file and row.
 #[derive(Debug, PartialEq, Eq)]
 struct Everything {
@@ -112,8 +117,8 @@ impl Env {
         assert_eq!(before, after, "{args:?}: {output:#?}");
 
         let told = if is_cached { NOTHING } else { ONLY_CACHED };
-        let logged = output.logged();
-        let count = logged.iter().filter(|line| **line == told).count();
+        let notes = output.notes();
+        let count = notes.iter().filter(|note| **note == told).count();
         assert_eq!(count, 1, "{output:#?}");
         output
     }
@@ -131,12 +136,12 @@ impl Env {
         assert_eq!(tried.stdout, output.stdout, "{args:?}");
         assert_eq!(tried.ok, output.ok, "{args:?}");
 
-        let logged = output.logged();
-        assert!(!logged.contains(&NOTHING), "{output:#?}");
-        assert!(!logged.contains(&ONLY_CACHED), "{output:#?}");
+        let notes = output.notes();
+        assert!(!notes.contains(&NOTHING), "{output:#?}");
+        assert!(!notes.contains(&ONLY_CACHED), "{output:#?}");
 
         // All of it says that it was not done.
-        for note in tried.notes() {
+        for note in tried.notes().into_iter().filter(|note| !is_dry_run(note)) {
             assert!(
                 note.starts_with("Dry run: ") || note.starts_with("Downloaded "),
                 "{tried:#?}"
@@ -160,11 +165,10 @@ type Told = (
 
 fn told(output: &Output) -> Told {
     let notes = output.notes().into_iter();
-    let notes = notes.filter(|note| !note.starts_with("Downloaded "));
+    let notes = notes.filter(|note| !note.starts_with("Downloaded ") && !is_dry_run(note));
     let notes = notes.map(|note| note.strip_prefix("Dry run: ").unwrap_or(note));
 
     let logged = output.logged().into_iter();
-    let logged = logged.filter(|line| ![NOTHING, ONLY_CACHED].contains(line));
     let owned = |texts: Vec<&str>| texts.into_iter().map(str::to_owned).collect();
 
     (
@@ -289,7 +293,7 @@ async fn updating() {
     let output = env.does(&["update"]).await;
     assert!(output.ok, "{output:#?}");
 
-    for expected in ["kept saves/ (1 file) from 2.0", "freed "] {
+    for expected in ["kept saves/ (1 file) from 2.0", "Freed "] {
         assert!(output.says(expected), "{expected}: {output:#?}");
     }
 

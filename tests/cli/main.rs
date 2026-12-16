@@ -41,8 +41,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use clap::Parser;
-use fanfare::Severity;
 use fanfare::testing::{Described, DescribedResult, Recorder};
+use fanfare::{Report, Severity};
 use stuva::{Db, Opts, Runner, System, Ui};
 use terrarium::{Filesystem, MemoryFs};
 use tracing::Level;
@@ -147,6 +147,9 @@ struct Output {
     /// for what is not about anything in particular.
     stderr: String,
     described: Described,
+    /// The error the run ended with, unless a task or step failed with it,
+    /// which is where it was shown then.
+    ended: Option<Report>,
 }
 
 impl Output {
@@ -171,28 +174,39 @@ impl Output {
         let mut hints = described.hints();
         hints.extend(described.warnings().iter().flat_map(|w| w.hints()));
         hints.extend(described.diagnostics().iter().flat_map(|d| d.hints()));
+        hints.extend(
+            self.ended
+                .iter()
+                .flat_map(|e| e.hints().iter().map(String::as_str)),
+        );
         hints
     }
 
-    /// The errors which were shown, each followed by what caused it as `{:#}`
-    /// writes them, and ending with a newline.
+    /// The errors which were shown, those which tasks and steps failed with
+    /// first, each followed by what caused it as `{:#}` writes them, and ending
+    /// with a newline.
     fn errors(&self) -> Vec<String> {
+        let mut nodes = self.described.tasks();
+        let mut failed = Vec::new();
+
+        while let Some(node) = nodes.pop() {
+            nodes.extend(node.steps());
+
+            if let Some(error) = node.error() {
+                failed.push(described_error(error, node.causes()));
+            }
+        }
+
         let errors = self.described.diagnostics().into_iter();
         let errors = errors.filter(|d| d.severity() == Severity::Error);
+        failed.extend(errors.map(|error| described_error(error.message(), error.notes())));
 
-        errors
-            .map(|error| {
-                let mut text = error.message().to_owned();
+        if let Some(ended) = &self.ended {
+            let causes = ended.causes().iter().map(String::as_str).collect();
+            failed.push(described_error(ended.message(), causes));
+        }
 
-                for note in error.notes() {
-                    text.push_str(": ");
-                    text.push_str(note);
-                }
-
-                text.push('\n');
-                text
-            })
-            .collect()
+        failed
     }
 
     /// Make sure that only one line was told, and nothing else.
@@ -208,7 +222,7 @@ impl Output {
         assert!(self.hints().is_empty(), "{self:#?}");
         assert!(self.warnings().is_empty(), "{self:#?}");
         assert!(self.logged().is_empty(), "{self:#?}");
-        assert!(self.described.diagnostics().is_empty(), "{self:#?}");
+        assert!(self.errors().is_empty(), "{self:#?}");
     }
 
     /// Whether nothing was told, apart from the result.
@@ -218,7 +232,7 @@ impl Output {
             && self.hints().is_empty()
             && self.warnings().is_empty()
             && self.logged().is_empty()
-            && self.described.diagnostics().is_empty()
+            && self.errors().is_empty()
             && self.described.questions().is_empty()
     }
 
@@ -253,6 +267,18 @@ impl Output {
             .chain(logs.map(|log| log.message().to_owned()))
             .collect()
     }
+}
+
+fn described_error(message: &str, causes: Vec<&str>) -> String {
+    let mut text = message.to_owned();
+
+    for cause in causes {
+        text.push_str(": ");
+        text.push_str(cause);
+    }
+
+    text.push('\n');
+    text
 }
 
 impl fmt::Debug for Output {
@@ -488,19 +514,31 @@ impl Env {
         let subscriber =
             tracing_subscriber::registry().with(recorder.log_layer().with_filter(logs));
 
-        let ok = match stuva::run(opts, &system, &ui)
+        let (ok, ended) = match stuva::run(opts, &system, &recorder, &ui)
             .with_subscriber(subscriber)
             .await
         {
-            Ok(ok) => ok,
-            Err(error) => {
-                ui.error(&error);
-                false
-            }
+            Ok(ok) => (ok, None),
+            Err(error) => (false, Some(stuva::errors().report(&error))),
         };
 
         drop(ui);
         let described = recorder.end();
+
+        // As the run would show it, which is not again for a task or step.
+        let ended = ended.filter(|ended| {
+            let mut nodes = described.tasks();
+
+            while let Some(node) = nodes.pop() {
+                nodes.extend(node.steps());
+
+                if node.error() == Some(ended.message()) {
+                    return false;
+                }
+            }
+
+            true
+        });
 
         let mut stdout = Vec::new();
 
@@ -514,12 +552,27 @@ impl Env {
 
         let asked = questions.take();
 
+        let mut stderr = format!("{asked}{described}");
+
+        if let Some(ended) = &ended {
+            stderr.push_str(&format!("found error: {}\n", ended.message()));
+
+            for cause in ended.causes() {
+                stderr.push_str(&format!("note: {cause}\n"));
+            }
+
+            for hint in ended.hints() {
+                stderr.push_str(&format!("hint: {hint}\n"));
+            }
+        }
+
         Output {
             ok,
             stdout: String::from_utf8(stdout).unwrap(),
-            stderr: format!("{asked}{described}"),
+            stderr,
             asked,
             described,
+            ended,
         }
     }
 
@@ -1485,9 +1538,9 @@ async fn prunes_old_versions() {
             "Removed tool 1.0\n  removed directory /root/share/stuva/packages/tool/1.0",
             "Removed tool 2.0\n  removed directory /root/share/stuva/packages/tool/2.0",
             "Removed tool 3.0\n  removed directory /root/share/stuva/packages/tool/3.0",
+            "Freed 243 B",
         ]
     );
-    assert_eq!(output.logged(), ["freed 243 B"]);
     assert_eq!(env.versions("tool").await, ["4.0", "5.0"]);
     assert_eq!(env.versions("other").await.len(), 3);
     assert_eq!(env.bin().len(), 2);
@@ -1497,8 +1550,7 @@ async fn prunes_old_versions() {
     assert_eq!(env.versions("other").await, ["2.0", "3.0"]);
 
     let output = env.ok(&["prune"]).await;
-    assert_eq!(output.notes(), [] as [&str; 0]);
-    assert_eq!(output.logged(), ["there is nothing to remove"]);
+    assert_eq!(output.notes(), ["There is nothing to remove"]);
     env.ok(&["verify"]).await;
 }
 
@@ -1531,7 +1583,7 @@ async fn pruning_takes_archives_along() {
 
     env.configure("keep_archives = 0\n");
     let output = env.ok(&["prune"]).await;
-    let [note] = &output.notes()[..] else {
+    let [note, freed] = &output.notes()[..] else {
         panic!("{output:#?}");
     };
     assert!(note.starts_with("Removed 1 file ("), "{output:#?}");
@@ -1539,9 +1591,6 @@ async fn pruning_takes_archives_along() {
         note.contains("\n  removed file /root/cache/stuva/archives/"),
         "{output:#?}"
     );
-    let [freed] = &output.logged()[..] else {
-        panic!("{output:#?}");
-    };
     assert!(freed.ends_with(" of it in the cache"), "{output:#?}");
     assert_eq!(env.cached(), [name("2.0"), name("3.0")]);
 
@@ -1566,7 +1615,7 @@ async fn pruning_leaves_changed_versions_alone() {
         .await;
     assert!(output.stderr.contains("README.md (modified)"));
     assert!(output.stderr.contains("Removed tool 2.0"), "{output:#?}");
-    assert!(output.stderr.contains("freed 81 B"), "{output:#?}");
+    assert!(output.stderr.contains("Freed 81 B"), "{output:#?}");
     assert_eq!(env.versions("tool").await, ["1.0", "3.0", "4.0"]);
 
     // Nothing that an update fails over.
@@ -1579,7 +1628,7 @@ async fn pruning_leaves_changed_versions_alone() {
 
     // Counts what is there, rather than what was installed.
     let output = env.ok(&["prune", "--force"]).await;
-    assert!(output.stderr.contains("freed 1.1 KiB"), "{output:#?}");
+    assert!(output.stderr.contains("Freed 1.1 KiB"), "{output:#?}");
     assert_eq!(env.versions("tool").await, ["4.0", "5.0"]);
 }
 
@@ -1604,10 +1653,10 @@ async fn updating_removes_old_versions() {
             "Installed tool 4.0, up from 3.0 (tool)",
             "Removed tool 2.0\n  removed directory /root/share/stuva/packages/tool/2.0",
             "Removed tool 3.0\n  removed directory /root/share/stuva/packages/tool/3.0",
+            "Freed 162 B",
         ]),
         "{output:#?}"
     );
-    assert_eq!(output.logged(), ["freed 162 B"]);
     assert_eq!(env.versions("tool").await, ["1.0", "4.0"]);
     assert_eq!(env.versions("other").await.len(), 3);
 
@@ -1631,7 +1680,9 @@ async fn failed_updates_remove_nothing() {
     let asset = Asset::new(&name, b"not an archive".to_vec());
     env.server.release("owner/tool", "v4.0", vec![asset]);
 
-    env.fails(&["update"], "could not update tool").await;
+    let output = env.fails(&["update"], "").await;
+    let update = output.described.group("update").task("tool");
+    assert_eq!(update.error(), Some("reading the archive"), "{output:#?}");
     assert_eq!(env.versions("tool").await, ["1.0", "2.0", "3.0"]);
 }
 
@@ -1687,10 +1738,12 @@ async fn warnings_show_what_can_be_done() {
 
     let output = env.ok(&["update"]).await;
     let warnings = output.described.warnings();
-    let [warning] = &warnings[..] else {
+    let [left, warning] = &warnings[..] else {
         panic!("{output:#?}");
     };
 
+    let expected = "tool: these were added or changed in 1.0, and are not in 2.0: notes.txt";
+    assert_eq!(left.message(), expected);
     assert_eq!(
         warning.message(),
         "could not clean up old installs: tool 1.0 has changed since it was installed:\n  notes.txt (added)",
@@ -1701,10 +1754,9 @@ async fn warnings_show_what_can_be_done() {
             "use `stuva files keep tool notes.txt` to keep what was added or changed in the version that is in use, or `stuva files ignore tool notes.txt` if it does not matter",
             "use `stuva files edit tool` to choose for each of them",
             "use `stuva prune tool --force` to remove it anyway",
+            "use `stuva prune` to try again",
         ]
     );
-    let again = "use `stuva prune` to try again";
-    assert!(output.described.hints().ends_with(&[again]), "{output:#?}");
 }
 
 /// What is asked about a project which is only for Windows.
