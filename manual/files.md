@@ -35,11 +35,12 @@ of it:
 
 ```text
 > stuva install ./game-1.3.tar.gz
-warning: game: these were added or changed in 1.2, and are not in 1.3: game.ini, logs/ (1 file), mods/ (2 files)
+!   warn game: these were added or changed in 1.2, and are not in 1.3: game.ini, logs/ (1 file), mods/ (2 files)
 Hint: use `stuva files keep game game.ini logs mods` to bring them along, or `stuva files ignore game game.ini logs mods` if they do not matter
 Hint: use `stuva files edit game` to choose for each of them
-✓ Installed game 1.3 (game)
-  version: 1.2 -> 1.3
+    note Installed game 1.3 (game)
+           version: 1.2 -> 1.3
+✓   0.0s stuva install ./game-1.3.tar.gz
 ```
 
 Nothing is lost at this point. The files are where they were, in the previous
@@ -48,15 +49,17 @@ time, before or after switching to another version:
 
 ```text
 > stuva files keep game mods game.ini
-✓ Keeping mods, game.ini in game
-  game.ini: undecided -> kept
-  mods: undecided -> kept
-· game: moved game.ini, mods/ (2 files) from 1.2 to 1.3
-warning: game: game.ini is the one that was kept, and the one which came with this version is in game.ini.stuva-default
+    note game: moved game.ini, mods/ (2 files) from 1.2 to 1.3
+!   warn game: game.ini is the one that was kept, and the one which came with this version is in game.ini.stuva-default
+    note Keeping mods, game.ini in game
+           game.ini: undecided -> kept
+           mods: undecided -> kept
+✓   0.0s stuva looking at game
 
 > stuva files ignore game logs
-✓ Ignoring logs in game
-  logs: undecided -> ignored
+    note Ignoring logs in game
+           logs: undecided -> ignored
+✓   0.0s stuva looking at game
 ```
 
 * What is **kept** follows along to whichever version is in use, both when
@@ -111,19 +114,21 @@ extra:
 
 ```text
 > stuva files edit -i --extra game
-(1/3) game.ini: extra
-Keep or ignore game.ini? [k/i/s/q/?] k
-(2/3) logs/: extra
-  logs/today.log
-Keep or ignore logs/? [k/i/e/s/q/?] i
-(3/3) mods/: 2 extra
-  mods/hats.dat
-  mods/map.dat
-Keep or ignore mods/? [k/i/e/s/q/?] k
-✓ Keeping game.ini, mods; ignoring logs in game
-  game.ini: undecided -> kept
-  logs: undecided -> ignored
-  mods: undecided -> kept
+✓   0.0s stuva checking game
+    note (1/3) game.ini: extra
+?    ask keep or ignore game.ini? (k/i/s/q/?) k
+    note (2/3) logs/: extra
+           logs/today.log
+?    ask keep or ignore logs/? (k/i/e/s/q/?) i
+    note (3/3) mods/: 2 extra
+           mods/hats.dat
+           mods/map.dat
+?    ask keep or ignore mods/? (k/i/e/s/q/?) k
+    note Keeping game.ini, mods; ignoring logs in game
+           game.ini: undecided -> kept
+           logs: undecided -> ignored
+           mods: undecided -> kept
+✓   0.0s stuva looking at game
 ```
 
 | Answer | What happens |
@@ -184,11 +189,14 @@ for all packages or those that you name:
 
 ```text
 > stuva files list game
-game  1.2  ignored  added     logs/today.log
-game  1.3  kept     modified  game.ini
-game  1.3  kept     added     mods/hats.dat
-game  1.3  kept     added     mods/map.dat
+✓   0.0s stuva checking game 1.2
+✓   0.0s stuva checking game 1.3
 Hint: use `stuva files edit <package>` or `stuva files keep|ignore|forget <package> <path>` to change what is decided
+PACKAGE  VERSION  DECISION  CHANGE    PATH
+game     1.2      ignored   added     logs/today.log
+game     1.3      kept      modified  game.ini
+game     1.3      kept      added     mods/hats.dat
+game     1.3      kept      added     mods/map.dat
 ```
 
 Those which you have not decided on are `undecided`. `stuva info` has a summary
@@ -225,13 +233,12 @@ your settings with it:
 
 ```text
 > stuva remove game
-· game 1.2 was left as it is, since 1.3 can't be removed
-error: game 1.3 has changed since it was installed:
-  game.ini (modified, kept)
-  mods/hats.dat (added, kept)
-  mods/map.dat (added, kept)
-this is the only copy of what is kept
+✗   0.0s stuva removing game 1.3 · failed
+    note game 1.2 was left as it is, since 1.3 can't be removed
+○        stuva removing game 1.2 · skipped: left as it is
+✗  error game 1.3 has changed since it was installed:   game.ini (modified, kept)   mods/hats.dat (added, kept)   mods/map.dat (added, kept) this is the only copy of what is kept
 Hint: use --force to remove it anyway
+✗   0.0s stuva · 1 error
 ```
 
 If `stuva remove` is refused for one install of a package, none of those that
@@ -257,16 +264,17 @@ game 1.3, with checksums that are XXH3 with 128 bits
 
 checksum                          bytes  executable  path
 158ac3067d29e2b6839df3dc0691afd0     14  no          README.txt
-f6cbf956d0cf22ef0f37ef74abb61a0d     24  yes         bin/game
-5fbd7071d9650c7c37732531a90ca16d   8893  no          data/levels.dat
+a8befa9d89ce595f0bbd57445e71587e     25  yes         bin/game
+b580e64971d57ef18222b1d8bf3566f8   8893  no          data/levels.dat
+7f73a6854ad11a608e1e9373ef83bdc7      9  no          game.ini
 -                                     -  -           lib/libgame.so -> libgame.so.1
-dbcc25c732d1bdc30659d2dafc73edad     21  no          lib/libgame.so.1
-1cccdacf159ed404505a2c27a2000280     53  no          share/applications/game.desktop
+e7f2b19b0610621fec64b9f7b8cd1c23     24  no          lib/libgame.so.1
+8b2d8655c3b44b12b10710f9abc20537     63  no          share/applications/game.desktop
+ebaf2bdb96fffa25c8b2d0f78200796b    113  no          share/icons/hicolor/scalable/apps/game.svg
 
 generated to be exposed
-3fbd8812ed54a22db128b1478dda86a9  /home/you/.local/bin/game
-61f46e0494c68eb334d3ecbcbebf3cfb  /home/you/.local/share/applications/game.desktop
-207107a83c26f262ee64e379da16744d  /home/you/.local/share/stuva/icons/game.svg
+3511aaa6514fb8f23428e1c56c7a53ab  /home/you/.local/bin/game
+113a3fd9180ff72d988c29cc2a17762c  /home/you/.local/share/applications/game.desktop
 ```
 
 The files are not read, so this is how they were, whatever has happened to them

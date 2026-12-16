@@ -58,7 +58,8 @@ called](recipes.md#checksums), and tells you when it has used one:
 
 ```text
 > stuva install BurntSushi/ripgrep
-✓ Downloaded ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz (2.2 MiB in 0.4s), and verified it with its .sha256
+    note Downloaded ripgrep-16.0.0-x86_64-unknown-linux-gnu.tar.gz (1.9 MiB in 50ms), and verified it with its .sha256
+    ...
 ```
 
 If the file does not match then nothing is installed. A project might have made a
@@ -189,7 +190,8 @@ Use `-q` or `--quiet` with any command to leave all of this out:
 
 ```text
 > stuva -q use ripgrep@16.0.0
-✓ Using ripgrep 16.0.0
+    note Using ripgrep 16.0.0
+✓   0.0s stuva switching to ripgrep 16.0.0
 ```
 
 ### Trying it out first
@@ -199,11 +201,12 @@ changed, the same way as when it is, and leaves everything as it was:
 
 ```text
 > stuva entry edit ripgrep rg --as grep --dry-run
-✓ Dry run: Changed rg to grep in ripgrep 16.0.0, which links to rg
-  name of rg: rg -> grep
-  created link /home/you/.local/bin/grep
-  removed link /home/you/.local/bin/rg
-· nothing was changed, since this is a dry run
+    note Dry run: Changed rg to grep in ripgrep 16.0.0, which links to rg
+           name of rg: rg -> grep
+           created link /home/you/.local/bin/grep
+           removed link /home/you/.local/bin/rg
+✓   0.0s stuva changing rg in ripgrep
+    note nothing was changed, since this is a dry run
 ```
 
 With `stuva install` and `stuva update` what you try out is downloaded to [the
@@ -219,12 +222,13 @@ gets full.
 
 ```text
 > stuva list
-*  fd       10.5.2  github.com/sharkdp/fd
-   ripgrep  14.1.0  github.com/BurntSushi/ripgrep
-*  ripgrep  16.0.0  github.com/BurntSushi/ripgrep
+   NAME     VERSION  SOURCE
+*  fd       10.5.2   github.com/sharkdp/fd
+   ripgrep  14.1.0   github.com/BurntSushi/ripgrep
+*  ripgrep  16.0.0   github.com/BurntSushi/ripgrep
 ```
 
-Each line is an **install**, which is one version of a package. A package can
+Each line below the headings is an **install**, which is one version of a package. A package can
 have several installs next to each other, and the one that is in use is marked
 with a `*`.
 
@@ -296,11 +300,18 @@ See what has a newer release, and then install all of them in one go:
 
 ```text
 > stuva outdated
-ripgrep  14.1.0  ->  16.0.0
+✓   0.0s fd 10.5.2 from sharkdp/fd              look for updates 1/2
+✓   0.0s ripgrep 14.1.0 from BurntSushi/ripgrep look for updates 2/2
+NAME     INSTALLED  LATEST
+ripgrep  14.1.0     16.0.0
 
 > stuva update
-✓ Downloaded ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz (2.1 MiB in 46ms)
-✓ Installed ripgrep 16.0.0, up from 14.1.0 (rg)
+✓   0.0s ripgrep 14.1.0 from BurntSushi/ripgrep look for updates 1/2
+✓   0.0s fd 10.5.2 from sharkdp/fd              look for updates 2/2
+✓   0.0s stuva look for updates · 2 ok
+    note Downloaded ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz (2.1 MiB in 49ms), and verified it with its .sha256
+    note Installed ripgrep 16.0.0, up from 14.1.0 (rg)
+✓   0.8s stuva update ripgrep
 ```
 
 Both take the names of packages to limit what they look at. Pre-releases are
@@ -326,8 +337,9 @@ updated, so you can go right back to it:
 
 ```text
 > stuva use ripgrep@14.1.0
-✓ Using ripgrep 14.1.0
-  version: 16.0.0 -> 14.1.0
+    note Using ripgrep 14.1.0
+           version: 16.0.0 -> 14.1.0
+✓   0.1s stuva switching to ripgrep 14.1.0
 ```
 
 Files that you [keep](files.md) follow along in both directions.
@@ -339,11 +351,16 @@ previous one are removed:
 
 ```text
 > stuva update
-✓ Downloaded ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz (2.1 MiB in 65ms)
-✓ Installed ripgrep 16.0.0, up from 14.1.1 (rg)
-✓ Removed ripgrep 14.1.1
-  removed directory /home/you/.local/share/stuva/packages/ripgrep/14.1.1
-· freed 6.6 MiB
+✓   0.0s fd 10.5.2 from sharkdp/fd              look for updates 1/2
+✓   0.0s ripgrep 14.1.1 from BurntSushi/ripgrep look for updates 2/2
+✓   0.0s stuva look for updates · 2 ok
+    note Downloaded ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz (2.1 MiB in 67ms), and verified it with its .sha256
+    note Installed ripgrep 16.0.0, up from 14.1.1 (rg)
+✓   0.3s stuva update ripgrep
+    note Removed ripgrep 14.1.1
+           removed directory /home/you/.local/share/stuva/packages/ripgrep/14.1.1
+✓   0.0s stuva removing ripgrep 14.1.1
+    note Freed 6.6 MiB
 ```
 
 The ones that are kept are those which were used most recently, and not
@@ -355,9 +372,10 @@ updating, either for every package or for those that you name:
 
 ```text
 > stuva prune
-✓ Removed ripgrep 13.0.0
-  removed directory /home/you/.local/share/stuva/packages/ripgrep/13.0.0
-· freed 5.3 MiB
+    note Removed ripgrep 13.0.0
+           removed directory /home/you/.local/share/stuva/packages/ripgrep/13.0.0
+✓   0.0s stuva removing ripgrep 13.0.0
+    note Freed 5.3 MiB
 ```
 
 This also removes archives from [the cache](configuration.md#the-cache) which
@@ -377,11 +395,14 @@ exits with an error if anything differs:
 
 ```text
 > stuva verify
+✓   0.0s fd 10.5.2      verify 1/3
+✓   0.0s ripgrep 16.0.0 verify 2/3
+✓   0.0s ripgrep 14.1.0 verify 3/3
+Hint: use `stuva files edit ripgrep` to choose what to keep or ignore out of what has changed
 fd 10.5.2: ok
 ripgrep 14.1.0: changed
   modified README.md
 ripgrep 16.0.0: ok
-Hint: use `stuva files edit ripgrep` to choose what to keep or ignore out of what has changed
 ```
 
 Files can be `modified`, `missing` or `added`. What is exposed can be `missing`
@@ -400,12 +421,14 @@ version that you have is enough to get it back:
 
 ```text
 > stuva verify fd
+✓   0.0s stuva verify fd 10.5.2
 Hint: use `stuva use fd@10.5.2` to restore what it is run from
 fd 10.5.2: changed
   missing  /home/you/.local/share/stuva/packages/fd/current
 
 > stuva use fd@10.5.2
-· using fd 10.5.2
+    note Using fd 10.5.2
+✓   0.0s stuva switching to fd 10.5.2
 ```
 
 Files that you have decided to [keep or ignore](files.md) are supposed to be

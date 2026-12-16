@@ -6,16 +6,18 @@ you have. Since that might not be what you had in mind, it asks first:
 
 ```text
 > stuva install skuza-oss/vodka
-v0.6.1 of skuza-oss/vodka is for Windows, and not x86_64-linux. Install it to be run through Wine? [y/N] y
-✓ Downloaded vodka-win64.zip (16.5 MiB in 492ms)
-Add vodka-launcher to the menu of applications? [y/N] y
-✓ Installed vodka 0.6.1 (vodka, vodka-launcher)
-  platform: default -> windows
-  desktop: no -> yes
-  created script /home/you/.local/bin/vodka
-  created script /home/you/.local/bin/vodka-launcher
-  created desktop entry /home/you/.local/share/applications/vodka-launcher.desktop
-  created icon /home/you/.local/share/stuva/icons/vodka-launcher.png
+!   warn v0.7.6 of skuza-oss/vodka is for Windows, not x86_64-linux
+?    ask install it to be run through Wine? [y/N] y
+    note Downloaded vodka-win64.zip (19.4 MiB in 634ms), and verified it with SHA256SUMS.txt
+?    ask add vodka-launcher to the menu of applications? [y/N] y
+    note Installed vodka 0.7.6 (vodka, vodka-launcher)
+           platform: default -> windows
+           desktop: no -> yes
+           created script /home/you/.local/bin/vodka
+           created script /home/you/.local/bin/vodka-launcher
+           created desktop entry /home/you/.local/share/applications/vodka-launcher.desktop
+           created icon /home/you/.local/share/stuva/icons/vodka-launcher.png
+✓  37.8s stuva install skuza-oss/vodka
 ```
 
 From there on they are like any other programs: `vodka` runs `vodka.exe`, and
@@ -72,10 +74,12 @@ already installed, what was unpacked is left as it is:
 
 ```text
 > stuva install skuza-oss/vodka --no-desktop
-✓ Changed how vodka 0.6.1 is exposed, which was already installed
-  desktop: yes -> no
-  removed desktop entry /home/you/.local/share/applications/vodka-launcher.desktop
-  removed icon /home/you/.local/share/stuva/icons/vodka-launcher.png
+    note Verified vodka-win64.zip with SHA256SUMS.txt
+    note Changed how vodka 0.7.6 is exposed, which was already installed
+           desktop: yes -> no
+           removed desktop entry /home/you/.local/share/applications/vodka-launcher.desktop
+           removed icon /home/you/.local/share/stuva/icons/vodka-launcher.png
+✓   0.3s stuva install skuza-oss/vodka
 ```
 
 If the project starts to publish something for your platform, you keep getting
@@ -124,18 +128,19 @@ with Proton, even if there is a Wine:
 
 ```text
 > stuva entry edit vodka vodka --wine proton
-· vodka uses the prefix in /home/you/.local/share/stuva/prefixes/vodka/proton from now on, instead of the one in /home/you/.local/share/stuva/prefixes/vodka/wine
-✓ Changed vodka in vodka 0.6.3, which runs vodka.exe with proton
-  wine of vodka: default -> proton
-  changed script /home/you/.local/bin/vodka
-    @@ -27,7 +27,7 @@
-      program=$stuva_dir/'.local/share/stuva/packages/vodka/current/vodka.exe'
-      wine_prefix=$stuva_dir/'.local/share/stuva/prefixes/vodka/wine'
-      proton_prefix=$stuva_dir/'.local/share/stuva/prefixes/vodka/proton'
-    - chosen=''
-    + chosen='proton'
-      graphical=no
-      edit='stuva entry edit vodka vodka --wine <wine|proton|NAME|PATH>'
+!   warn vodka uses the prefix in /home/you/.local/share/stuva/prefixes/vodka/proton from now on, which does not have what was saved on the C: drive before; that still is in /home/you/.local/share/stuva/prefixes/vodka/wine
+    note Changed vodka in vodka 0.7.6, which runs vodka.exe with proton
+           wine of vodka: default -> proton
+           changed script /home/you/.local/bin/vodka
+             @@ -27,7 +27,7 @@
+               program=$stuva_dir/'.local/share/stuva/packages/vodka/current/vodka.exe'
+               wine_prefix=$stuva_dir/'.local/share/stuva/prefixes/vodka/wine'
+               proton_prefix=$stuva_dir/'.local/share/stuva/prefixes/vodka/proton'
+             - chosen=''
+             + chosen='proton'
+               graphical=no
+               edit='stuva entry edit vodka vodka --wine <wine|proton|NAME|PATH>'
+✓   0.0s stuva changing vodka in vodka
 ```
 
 It can be any of these:
@@ -184,12 +189,13 @@ you have not chosen anything for them:
 
 ```text
 > stuva wine list
+Hint: run something with another one by using `stuva entry edit <package> <name> --wine proton-experimental-6870ed`
+   NAME                        KIND    STATE  PATH
 *  wine                        wine    found  /usr/bin/wine
-   proton-experimental-2b7eec  proton  found  /home/you/.steam/root/steamapps/common/Proton - Experimental/proton
-   proton-experimental-12e926  proton  found  /mnt/games/SteamLibrary/steamapps/common/Proton - Experimental/proton
+   proton-experimental-6870ed  proton  found  /home/you/.steam/root/steamapps/common/Proton - Experimental/proton
+   proton-experimental-d7f3ca  proton  found  /mnt/games/SteamLibrary/steamapps/common/Proton - Experimental/proton
    proton-ge-latest            proton  found  /home/you/.steam/root/compatibilitytools.d/Proton-GE Latest/proton
    proton-hotfix               proton  found  /mnt/games/SteamLibrary/steamapps/common/Proton Hotfix/proton
-Hint: run something with another one by using `stuva entry edit <package> <name> --wine proton-experimental-2b7eec`
 ```
 
 After the `*` is what it is called, whether it is a Wine or a Proton, how stuva
@@ -207,7 +213,8 @@ it:
 
 ```text
 > stuva wine add ~/wine-11/bin/wine
-✓ Added /home/you/wine-11/bin/wine as wine-11
+    note Added /home/you/wine-11/bin/wine as wine-11
+✓   0.0s stuva adding /home/you/wine-11/bin/wine
 Hint: run something with it by using `stuva entry edit <package> <name> --wine wine-11`
 ```
 
@@ -307,12 +314,13 @@ something that you want to keep:
 
 ```text
 > stuva remove vodka
-✓ Removed vodka 0.6.1 and its Wine prefix in /home/you/.local/share/stuva/prefixes/vodka
-  removed script /home/you/.local/bin/vodka
-  removed script /home/you/.local/bin/vodka-launcher
-  removed desktop entry /home/you/.local/share/applications/vodka-launcher.desktop
-  removed icon /home/you/.local/share/stuva/icons/vodka-launcher.png
-  removed directory /home/you/.local/share/stuva/packages/vodka/0.6.1
+    note Removed vodka 0.7.6 and its Wine prefix in /home/you/.local/share/stuva/prefixes/vodka
+           removed script /home/you/.local/bin/vodka
+           removed script /home/you/.local/bin/vodka-launcher
+           removed desktop entry /home/you/.local/share/applications/vodka-launcher.desktop
+           removed icon /home/you/.local/share/stuva/icons/vodka-launcher.png
+           removed directory /home/you/.local/share/stuva/packages/vodka/0.7.6
+✓   0.1s stuva removing vodka 0.7.6
 ```
 
 This does not need `--force`. Links in a prefix are removed, but never what they
@@ -327,21 +335,22 @@ already have:
 
 ```text
 > stuva entry edit vodka vodka --prefix ~/games/vodka
-· vodka uses the prefix in /home/you/games/vodka from now on, instead of the one in /home/you/.local/share/stuva/prefixes/vodka/wine
-✓ Changed vodka in vodka 0.6.3, which uses Wine to run vodka.exe
-  prefix of vodka: default -> /home/you/games/vodka
-  changed script /home/you/.local/bin/vodka
-    @@ -25,8 +25,8 @@
-      stuva_dir=$(stuva_find ../..) || exit 127
-      stuva_dir=${stuva_dir%/}
-      program=$stuva_dir/'.local/share/stuva/packages/vodka/current/vodka.exe'
-    - wine_prefix=$stuva_dir/'.local/share/stuva/prefixes/vodka/wine'
-    - proton_prefix=$stuva_dir/'.local/share/stuva/prefixes/vodka/proton'
-    + wine_prefix=$stuva_dir/'games/vodka'
-    + proton_prefix=$stuva_dir/'games/vodka'
-      chosen=''
-      graphical=no
-      edit='stuva entry edit vodka vodka --wine <wine|proton|NAME|PATH>'
+!   warn vodka uses the prefix in /home/you/games/vodka from now on, which does not have what was saved on the C: drive before; that still is in /home/you/.local/share/stuva/prefixes/vodka/wine
+    note Changed vodka in vodka 0.7.6, which uses Wine to run vodka.exe
+           prefix of vodka: default -> /home/you/games/vodka
+           changed script /home/you/.local/bin/vodka
+             @@ -25,8 +25,8 @@
+               stuva_dir=$(stuva_find ../..) || exit 127
+               stuva_dir=${stuva_dir%/}
+               program=$stuva_dir/'.local/share/stuva/packages/vodka/current/vodka.exe'
+             - wine_prefix=$stuva_dir/'.local/share/stuva/prefixes/vodka/wine'
+             - proton_prefix=$stuva_dir/'.local/share/stuva/prefixes/vodka/proton'
+             + wine_prefix=$stuva_dir/'games/vodka'
+             + proton_prefix=$stuva_dir/'games/vodka'
+               chosen=''
+               graphical=no
+               edit='stuva entry edit vodka vodka --wine <wine|proton|NAME|PATH>'
+✓   0.0s stuva changing vodka in vodka
 ```
 
 It is remembered in the same way as `--wine`, and `--no-prefix` goes back to that

@@ -13,9 +13,10 @@ would expose, have it stowed and nothing else:
 
 ```text
 > stuva install acme/workbench --stow
-✓ Downloaded workbench-1.0-x86_64-linux.tar.gz (74.2 KiB in 1ms)
-✓ Stowed workbench 1.0
-  stow: no -> yes
+    note Downloaded workbench-1.0-x86_64-linux.tar.gz (36.0 KiB in 0ms)
+    note Stowed workbench 1.0
+           stow: no -> yes
+✓   0.0s stuva install acme/workbench
 Hint: use `stuva entry add workbench <path>` to name something to run in it
 ```
 
@@ -37,11 +38,11 @@ Leave out the path to see what looks like a program:
 
 ```text
 > stuva entry add workbench
-error: tell which file in workbench 1.0 to run, these look like programs:
-  engine/workbench
-  engine/worker
-  scripts/export.sh
-  windows/viewer.exe
+✗   0.0s stuva adding to workbench 1.0 · tell which file in workbench 1.0 to run, these look like programs:
+           engine/workbench
+           engine/worker
+           scripts/export.sh
+           windows/viewer.exe
 ```
 
 Then add what you want. The path is relative to the directory of the install,
@@ -49,22 +50,25 @@ and the name is that of the file unless you use `--as`:
 
 ```text
 > stuva entry add workbench engine/workbench
-✓ Added workbench to workbench 1.0, which links to engine/workbench
-  entrypoint workbench: none -> engine/workbench
-  created link /home/you/.local/bin/workbench
+    note Added workbench to workbench 1.0, which links to engine/workbench
+           entrypoint workbench: none -> engine/workbench
+           created link /home/you/.local/bin/workbench
+✓   0.0s stuva adding to workbench 1.0
 
 > stuva entry add workbench scripts/export.sh --as workbench-export
-✓ Added workbench-export to workbench 1.0, which runs scripts/export.sh
-  entrypoint workbench-export: none -> scripts/export.sh
-  created script /home/you/.local/bin/workbench-export
+    note Added workbench-export to workbench 1.0, which runs scripts/export.sh
+           entrypoint workbench-export: none -> scripts/export.sh
+           created script /home/you/.local/bin/workbench-export
+✓   0.0s stuva adding to workbench 1.0
 
 > stuva entry add workbench windows/viewer.exe --desktop
-✓ Added viewer to workbench 1.0, which uses Wine to run windows/viewer.exe and is in the menu
-  entrypoint viewer: none -> windows/viewer.exe
-  desktop of viewer: no -> yes
-  created script /home/you/.local/bin/viewer
-  created desktop entry /home/you/.local/share/applications/viewer.desktop
-  created icon /home/you/.local/share/stuva/icons/viewer.svg
+    note Added viewer to workbench 1.0, which uses Wine to run windows/viewer.exe and is in the menu
+           entrypoint viewer: none -> windows/viewer.exe
+           desktop of viewer: no -> yes
+           created script /home/you/.local/bin/viewer
+           created desktop entry /home/you/.local/share/applications/viewer.desktop
+           created icon /home/you/.local/share/stuva/icons/viewer.svg
+✓   0.0s stuva adding to workbench 1.0
 ```
 
 How it is run is worked out from what is in the file:
@@ -101,13 +105,14 @@ installs the package, which is of use if you know what is in it:
 
 ```text
 > stuva install acme/workbench --stow --entry engine/workbench --entry workbench-export=scripts/export.sh
-✓ Downloaded workbench-1.0-x86_64-linux.tar.gz (15.1 KiB in 0ms)
-✓ Stowed workbench 1.0 (workbench, workbench-export)
-  stow: no -> yes
-  entrypoint workbench: none -> engine/workbench
-  entrypoint workbench-export: none -> scripts/export.sh
-  created link /home/you/.local/bin/workbench
-  created script /home/you/.local/bin/workbench-export
+    note Downloaded workbench-1.0-x86_64-linux.tar.gz (36.0 KiB in 0ms)
+    note Stowed workbench 1.0 (workbench, workbench-export)
+           stow: no -> yes
+           entrypoint workbench: none -> engine/workbench
+           entrypoint workbench-export: none -> scripts/export.sh
+           created link /home/you/.local/bin/workbench
+           created script /home/you/.local/bin/workbench-export
+✓   0.0s stuva install acme/workbench
 ```
 
 It takes `[NAME=]PATH` and can be repeated. It works the same as `stuva entry
@@ -132,7 +137,7 @@ the commands that change it:
 ```text
 > stuva entry info vodka-launcher
 vodka-launcher
-  package   vodka 0.6.1
+  package   vodka 0.7.6
   runs      vodka-launcher.exe
   kind      wine
   origin    automatic
@@ -166,6 +171,8 @@ vodka-launcher
       stuva entry edit vodka vodka-launcher --wine <wine|proton|NAME|PATH>
     choose where it keeps its files, which is its Wine prefix
       stuva entry edit vodka vodka-launcher --prefix <DIR>
+    set an environment variable when running it
+      stuva entry edit vodka vodka-launcher --env <NAME=VALUE>
     remove it, but not the package
       stuva entry remove vodka vodka-launcher
 ```
@@ -181,24 +188,26 @@ vodka-launcher`.
 
 ```text
 > stuva entry edit workbench viewer --title "Workbench Viewer"
-✓ Changed viewer in workbench 1.0, which uses Wine to run windows/viewer.exe and is in the menu as Workbench Viewer
-  title of viewer: default -> Workbench Viewer
-  changed desktop entry /home/you/.local/share/applications/viewer.desktop
-    @@ -1,7 +1,7 @@
-      # stuva-package: workbench
-      [Desktop Entry]
-      Type=Application
-    - Name=viewer
-    + Name=Workbench Viewer
-      Exec=/home/you/.local/bin/viewer
-      Icon=/home/you/.local/share/stuva/icons/viewer.svg
-      Path=/home/you/.local/share/stuva/packages/workbench/current/windows
+    note Changed viewer in workbench 1.0, which uses Wine to run windows/viewer.exe and is in the menu as Workbench Viewer
+           title of viewer: default -> Workbench Viewer
+           changed desktop entry /home/you/.local/share/applications/viewer.desktop
+             @@ -1,7 +1,7 @@
+               # stuva-package: workbench
+               [Desktop Entry]
+               Type=Application
+             - Name=viewer
+             + Name=Workbench Viewer
+               Exec=/home/you/.local/bin/viewer
+               Icon=/home/you/.local/share/stuva/icons/viewer.svg
+               Path=/home/you/.local/share/stuva/packages/workbench/current/windows
+✓   0.0s stuva changing viewer in workbench
 
 > stuva entry edit workbench workbench-export --as wb-export
-✓ Changed workbench-export to wb-export in workbench 1.0, which runs scripts/export.sh
-  name of workbench-export: workbench-export -> wb-export
-  created script /home/you/.local/bin/wb-export
-  removed script /home/you/.local/bin/workbench-export
+    note Changed workbench-export to wb-export in workbench 1.0, which runs scripts/export.sh
+           name of workbench-export: workbench-export -> wb-export
+           created script /home/you/.local/bin/wb-export
+           removed script /home/you/.local/bin/workbench-export
+✓   0.0s stuva changing workbench-export in workbench
 ```
 
 Scripts, desktop entries and icons are made again right away, while what was
@@ -210,35 +219,37 @@ This also works for what stuva came up with on its own:
 
 ```text
 > stuva entry edit nvim nvim --as vi --title "Text editor"
-✓ Changed nvim to vi in nvim 0.13.0, which links to bin/nvim and is in the menu as Text editor
-  name of nvim: nvim -> vi
-  title of vi: default -> Text editor
-  changed desktop entry /home/you/.local/share/applications/org.neovim.nvim.desktop
-    @@ -1,6 +1,6 @@
-      # stuva-package: nvim
-      [Desktop Entry]
-    - Name=Neovim
-    + Name=Text editor
-      GenericName=Text Editor
-      GenericName[ckb]=دەستکاریکەری دەق
-      GenericName[de]=Texteditor
-    @@ -78,8 +78,8 @@
-      Comment[wa]=Asspougnî des fitchîs tecses
-      Comment[zh_CN]=编辑文本文件
-      Comment[zh_TW]=編輯文字檔
-    - TryExec=/home/you/.local/bin/nvim
-    - Exec=/home/you/.local/bin/nvim %F
-    + TryExec=/home/you/.local/bin/vi
-    + Exec=/home/you/.local/bin/vi %F
-      Terminal=true
-      Type=Application
-      Keywords=Text;editor;
-  created link /home/you/.local/bin/vi
-  removed link /home/you/.local/bin/nvim
+    note Changed nvim to vi in nvim 0.13.0, which links to bin/nvim and is in the menu as Text editor
+           name of nvim: nvim -> vi
+           title of vi: default -> Text editor
+           changed desktop entry /home/you/.local/share/applications/org.neovim.nvim.desktop
+             @@ -1,6 +1,6 @@
+               # stuva-package: nvim
+               [Desktop Entry]
+             - Name=Neovim
+             + Name=Text editor
+               GenericName=Text Editor
+               GenericName[ckb]=دەستکاریکەری دەق
+               GenericName[de]=Texteditor
+             @@ -78,8 +78,8 @@
+               Comment[wa]=Asspougnî des fitchîs tecses
+               Comment[zh_CN]=编辑文本文件
+               Comment[zh_TW]=編輯文字檔
+             - TryExec=/home/you/.local/bin/nvim
+             - Exec=/home/you/.local/bin/nvim %F
+             + TryExec=/home/you/.local/bin/vi
+             + Exec=/home/you/.local/bin/vi %F
+               Terminal=true
+               Type=Application
+               Keywords=Text;editor;
+           created link /home/you/.local/bin/vi
+           removed link /home/you/.local/bin/nvim
+✓   0.0s stuva changing nvim in nvim
 
 > stuva entry list nvim
-nvim  vi  link  modified  bin/nvim
 Hint: use `stuva entry info <name>` to see how to change one of them
+PACKAGE  NAME  KIND  ORIGIN    PATH
+nvim     vi    link  modified  bin/nvim
 ```
 
 It is then listed as modified. Only what you changed is remembered, and the rest
@@ -272,7 +283,8 @@ Windows](#icons-in-programs-for-windows), to show in the menu of applications:
 
 ```text
 > stuva -q entry edit nvim nvim --icon ~/Pictures/editor.svg
-✓ Changed nvim in nvim 0.13.0, which links to bin/nvim and is in the menu
+    note Changed nvim in nvim 0.13.0, which links to bin/nvim and is in the menu
+✓   0.0s stuva changing nvim in nvim
 ```
 
 What the file is gets determined from what is in it, and not from what it is
@@ -354,11 +366,13 @@ be used by its name:
 
 ```text
 > stuva asset add ~/Pictures/logo.png
-✓ Added stuva://asset/icon/logo
+    note Added stuva://asset/icon/logo
+✓   0.0s stuva adding /home/you/Pictures/logo.png
 Hint: use it with `stuva entry edit <package> <name> --icon logo`
 
 > stuva -q entry edit nvim nvim --icon logo
-✓ Changed nvim in nvim 0.13.0, which links to bin/nvim and is in the menu
+    note Changed nvim in nvim 0.13.0, which links to bin/nvim and is in the menu
+✓   0.0s stuva changing nvim in nvim
 ```
 
 It is named after the file, unless you use `--as` to call it something else. The
@@ -397,18 +411,24 @@ stuva asks about it the first time that you install a program which a
 [recipe](recipes.md#programs-that-need-capabilities) says needs some:
 
 ```text
-> stuva install GyulyVGC/sniffnet
-✓ Installed sniffnet 1.6.0 (sniffnet)
-sniffnet might need capabilities to work, which let it do some of what only root can:
-  cap_net_admin  change the settings of the network, such as interfaces, routes and the firewall
-  cap_net_raw    see and send anything on the network, including the traffic of other programs
-Anything that you run can use it to do the same. This is done with sudo, for every version of it.
-Give sniffnet these capabilities? [y/N] y
-✓ Changed sniffnet in sniffnet 1.6.0, which links to usr/bin/sniffnet and is in the menu
-  capabilities of sniffnet: default -> cap_net_admin, cap_net_raw
-· running sudo setcap cap_net_admin,cap_net_raw=ep /home/you/.local/share/stuva/packages/sniffnet/current/usr/bin/sniffnet
+> stuva install GyulyVGC/sniffnet --asset .rpm
+    note Downloaded Sniffnet_LinuxRPM_x86_64.rpm (15.1 MiB in 529ms)
+    note Installed sniffnet 1.6.0 (sniffnet)
+           created link /home/you/.local/bin/sniffnet
+           created desktop entry /home/you/.local/share/applications/sniffnet.desktop
+           ...
+✓   2.6s stuva install GyulyVGC/sniffnet
+    note sniffnet might need capabilities to work, which let it do some of what only root can:
+           cap_net_admin  change the settings of the network, such as interfaces, routes and the firewall
+           cap_net_raw    see and send anything on the network, including the traffic of other programs
+         Anything that you run can use it to do the same. This is done with sudo, for every version of it.
+?    ask give sniffnet these capabilities? [y/N] y
+    note Changed sniffnet in sniffnet 1.6.0, which links to usr/bin/sniffnet and is in the menu
+           capabilities of sniffnet: default -> cap_net_admin, cap_net_raw
+✓   0.0s stuva changing sniffnet in sniffnet
+    note Running sudo setcap cap_net_admin,cap_net_raw=ep /home/you/.local/share/stuva/packages/sniffnet/current/usr/bin/sniffnet
 [sudo] password for you:
-✓ Gave cap_net_admin, cap_net_raw to sniffnet
+    note Gave cap_net_admin, cap_net_raw to sniffnet
 ```
 
 A program is never given any without you having said so. What you answer is
@@ -448,7 +468,8 @@ change at the same time is kept:
 
 ```text
 > stuva -q entry edit nvim vi --reset
-✓ Reset vi to nvim in nvim 0.13.0, which links to bin/nvim
+    note Reset vi to nvim in nvim 0.13.0, which links to bin/nvim
+✓   0.0s stuva changing vi in nvim
 ```
 
 ## Listing and removing
@@ -458,17 +479,19 @@ you name one. `stuva info` has it as well:
 
 ```text
 > stuva entry list
+Hint: use `stuva entry info <name>` to see how to change one of them
+PACKAGE    NAME              KIND    ORIGIN    PATH
 workbench  viewer            wine    explicit  windows/viewer.exe
 workbench  workbench         link    explicit  engine/workbench
 workbench  workbench-export  script  explicit  scripts/export.sh
-Hint: use `stuva entry info <name>` to see how to change one of them
 
 > stuva entry remove workbench viewer
-✓ Removed viewer from workbench
-  entrypoint viewer: windows/viewer.exe -> none
-  removed script /home/you/.local/bin/viewer
-  removed desktop entry /home/you/.local/share/applications/viewer.desktop
-  removed icon /home/you/.local/share/stuva/icons/viewer.svg
+    note Removed viewer from workbench
+           entrypoint viewer: windows/viewer.exe -> none
+           removed script /home/you/.local/bin/viewer
+           removed desktop entry /home/you/.local/share/applications/viewer.desktop
+           removed icon /home/you/.local/share/stuva/icons/viewer.svg
+✓   0.0s stuva removing viewer from workbench
 ```
 
 Automatic ones can be removed too, and stay that way when the package is
@@ -486,10 +509,10 @@ are told about every entrypoint that it goes for:
 
 ```text
 > stuva update
-✓ Downloaded workbench-1.1-x86_64-linux.tar.gz (74.2 KiB in 1ms)
-✗ Failed to update workbench
-error: could not update workbench: these entrypoints would disappear with workbench 1.1:
-  workbench-export: there is no file at scripts/export.sh
+✓   0.0s stuva look for updates workbench 1.0 from acme/workbench
+    note Downloaded workbench-1.1-x86_64-linux.tar.gz (36.0 KiB in 1ms)
+✗   0.0s stuva update workbench · these entrypoints would disappear with workbench 1.1:
+           workbench-export: there is no file at scripts/export.sh
 Hint: use --allow-missing workbench-export to go on without them, and add them again if they are somewhere else
 ```
 
@@ -499,16 +522,18 @@ then forgotten, so if what they ran has moved you have to add them again:
 
 ```text
 > stuva update --allow-missing workbench-export
-✓ Downloaded workbench-1.1-x86_64-linux.tar.gz (74.2 KiB in 1ms)
-· workbench: the entrypoint workbench-export is gone, since there is no file at scripts/export.sh
-✓ Stowed workbench 1.1, up from 1.0 (viewer, workbench)
-  entrypoint workbench-export: scripts/export.sh -> none
-  removed script /home/you/.local/bin/workbench-export
+✓   0.0s stuva look for updates workbench 1.0 from acme/workbench
+    note workbench: the entrypoint workbench-export is gone, since there is no file at scripts/export.sh
+    note Stowed workbench 1.1, up from 1.0 (workbench)
+           entrypoint workbench-export: scripts/export.sh -> none
+           removed script /home/you/.local/bin/workbench-export
+✓   0.0s stuva update workbench
 
 > stuva entry add workbench tools/export.sh --as workbench-export
-✓ Added workbench-export to workbench 1.1, which runs tools/export.sh
-  entrypoint workbench-export: none -> tools/export.sh
-  created script /home/you/.local/bin/workbench-export
+    note Added workbench-export to workbench 1.1, which runs tools/export.sh
+           entrypoint workbench-export: none -> tools/export.sh
+           created script /home/you/.local/bin/workbench-export
+✓   0.0s stuva adding to workbench 1.1
 ```
 
 `stuva use` and `stuva install` do the same when they switch to a version that
@@ -523,8 +548,8 @@ have modified are treated like your own, since your changes would be lost:
 
 ```text
 > stuva use photo@1.1
-error: these entrypoints would disappear with photo 1.1:
-  photo-batch: there is no automatic photo-batch in this version
+✗   0.0s stuva switching to photo 1.1 · these entrypoints would disappear with photo 1.1:
+           photo-batch: there is no automatic photo-batch in this version
 Hint: use --allow-missing photo-batch to go on without them, and add them again if they are somewhere else
 ```
 

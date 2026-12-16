@@ -16,6 +16,7 @@ change or disable those that are built in.
 
 ```text
 > stuva recipe ls
+NAME          STATE     DESCRIPTION
 capabilities  built-in  Programs that need to do some of what only root can, which you are asked about
 checksums     built-in  Files in a release with the checksums of the others, which they are compared to
 completions   built-in  Completions for shells, in a directory that is for them
@@ -205,8 +206,9 @@ is in conflict. The one that is built in is then used the way that it is, and
 
 ```text
 > stuva recipe ls
+NAME          STATE     DESCRIPTION
 ...
-internal     conflict  Programs that others start, which are of no use on their own
+internal      conflict  Programs that others start, which are of no use on their own
 ...
 
 internal:
@@ -235,7 +237,8 @@ If a recipe causes problems, you don't have to use it:
 
 ```text
 > stuva recipe disable vendored
-✓ Disabled vendored
+    note Disabled vendored
+✓   0.0s stuva changing vendored
 ```
 
 This works for those that are built in as well as for your own, and lasts until
@@ -249,13 +252,15 @@ what is wrong:
 
 ```text
 > stuva recipe ls
+NAME          STATE     DESCRIPTION
 ...
-my-helpers   broken
+my-helpers    broken
+...
 
 my-helpers:
-  reading the recipe: TOML parse error at line 4, column 6
+  reading the recipe: TOML parse error at line 3, column 6
     |
-  4 | is = "helper"
+  3 | is = "helper"
     |      ^^^^^^^^
   unknown variant `helper`, expected one of `internal`, `installer`, `vendored`, `source`, `completions`, `shared`, `privileged`, `checksums`
 ```

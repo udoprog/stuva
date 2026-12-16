@@ -51,6 +51,7 @@ that is for you:
 
 ```text
 > stuva paths
+URI                               PATH
 stuva://home                      /home/you
 stuva://bin                       /home/you/.local/bin
 stuva://data                      /home/you/.local/share
@@ -99,17 +100,19 @@ correct those. It shows what it changes:
 
 ```text
 > stuva verify
-✓ Corrected what sketch 1.0 exposes, which was for other directories
-  changed desktop entry /home/new/.local/share/applications/sketch.desktop
-    @@ -1,6 +1,6 @@
-      # stuva-package: sketch
-      [Desktop Entry]
-    - Icon=/home/you/.local/share/stuva/icons/sketch.svg
-    + Icon=/home/new/.local/share/stuva/icons/sketch.svg
-      Type=Application
-      Name=Sketch
-    - Exec=/home/you/.local/bin/sketch
-    + Exec=/home/new/.local/bin/sketch
+    note Corrected what sketch 1.0 exposes, which was for other directories
+           changed desktop entry /home/new/.local/share/applications/sketch.desktop
+             @@ -1,6 +1,6 @@
+               # stuva-package: sketch
+               [Desktop Entry]
+             - Icon=/home/you/.local/share/stuva/icons/sketch.svg
+             + Icon=/home/new/.local/share/stuva/icons/sketch.svg
+               Type=Application
+               Name=Sketch
+             - Exec=/home/you/.local/bin/sketch
+             + Exec=/home/new/.local/bin/sketch
+✓   0.0s stuva correcting sketch 1.0
+✓   0.0s stuva verify sketch 1.0
 sketch 1.0: ok
 ```
 

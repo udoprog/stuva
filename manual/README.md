@@ -9,14 +9,18 @@ This is all it takes:
 
 ```text
 > stuva install sharkdp/fd
-✓ Downloaded fd-v10.5.2-x86_64-unknown-linux-gnu.tar.gz (1.7 MiB in 81ms)
-✓ Installed fd 10.5.2 (fd)
-  created link /home/you/.local/bin/fd
-  created link /home/you/.local/share/bash-completion/completions/fd
-  created link /home/you/.local/share/fish/vendor_completions.d/fd.fish
-  created link /home/you/.local/share/man/man1/fd.1
-  created link /home/you/.local/share/zsh/site-functions/_fd
+    note Downloaded fd-v10.5.2-x86_64-unknown-linux-gnu.tar.gz (1.7 MiB in 45ms)
+    note Installed fd 10.5.2 (fd)
+           created link /home/you/.local/bin/fd
+           created link /home/you/.local/share/bash-completion/completions/fd
+           created link /home/you/.local/share/fish/vendor_completions.d/fd.fish
+           created link /home/you/.local/share/man/man1/fd.1
+           created link /home/you/.local/share/zsh/site-functions/_fd
+✓   0.6s stuva install sharkdp/fd
 ```
+
+Examples in this manual show what `--plain` writes: a line for each thing as it
+happens. In a terminal the same is shown with progress bars and colors.
 
 ## Getting started
 

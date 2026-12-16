@@ -41,8 +41,9 @@ unpacked, and nothing that has been saved is lost:
 
 ```text
 > stuva install sharkdp/fd --current symlink
-✓ Changed how fd 10.5.2 is exposed, which was already installed
-  current: hardlink -> symlink
+    note Changed how fd 10.5.2 is exposed, which was already installed
+           current: hardlink -> symlink
+✓   0.1s stuva install sharkdp/fd
 ```
 
 It is remembered for the package until the last install of it is removed, and
@@ -203,16 +204,18 @@ and the class is one of those above:
 
 ```text
 > stuva classify sketch lib/convert --as entry
-✓ Classified lib/convert in sketch 1.0 as entry
-  class of lib/convert: default -> entry
-  created link /home/you/.local/bin/convert
+    note Classified lib/convert in sketch 1.0 as entry
+           class of lib/convert: default -> entry
+           created link /home/you/.local/bin/convert
+✓   0.0s stuva classifying lib/convert in sketch
 
 > stuva classify sketch art/dark.svg --as icon
-✓ Classified art/dark.svg in sketch 1.0 as icon
-  class of art/dark.svg: default -> icon
-  changed link /home/you/.local/share/stuva/icons/sketch.svg
-    - ../packages/sketch/current/share/icons/hicolor/scalable/apps/sketch.svg
-    + ../packages/sketch/current/art/dark.svg
+    note Classified art/dark.svg in sketch 1.0 as icon
+           class of art/dark.svg: default -> icon
+           changed link /home/you/.local/share/stuva/icons/sketch.svg
+             - ../packages/sketch/current/share/icons/hicolor/scalable/apps/sketch.svg
+             + ../packages/sketch/current/art/dark.svg
+✓   0.0s stuva classifying art/dark.svg in sketch
 ```
 
 Everything that depends on it is made again right away, such as scripts, desktop
@@ -245,8 +248,9 @@ highest one is used:
 
 ```text
 > stuva -q classify sketch art/dark.svg --as icon --priority 500000
-✓ Classified art/dark.svg in sketch 1.0 as icon with priority 500000
-· nothing that is exposed is different because of it
+    note Classified art/dark.svg in sketch 1.0 as icon with priority 500000
+    note nothing that is exposed is different because of it
+✓   0.0s stuva classifying art/dark.svg in sketch
 Hint: see `stuva classify sketch art/dark.svg` for what is used
 ```
 
@@ -264,12 +268,13 @@ stuva comes up with is used there:
 
 ```text
 > stuva install ./sketch-1.1-x86_64-linux.tar.gz
-warning: sketch: art/dark.svg as icon with priority 500000 makes no difference to 1.1, since there is nothing at art/dark.svg
-✓ Installed sketch 1.1 (convert, sketch)
-  version: 1.0 -> 1.1
-  changed link /home/you/.local/share/stuva/icons/sketch.svg
-    - ../packages/sketch/current/art/dark.svg
-    + ../packages/sketch/current/share/icons/hicolor/scalable/apps/sketch.svg
+!   warn sketch: art/dark.svg as icon with priority 500000 makes no difference to 1.1, since there is nothing at art/dark.svg
+    note Installed sketch 1.1 (convert, sketch)
+           version: 1.0 -> 1.1
+           changed link /home/you/.local/share/stuva/icons/sketch.svg
+             - ../packages/sketch/current/art/dark.svg
+             + ../packages/sketch/current/share/icons/hicolor/scalable/apps/sketch.svg
+✓   0.0s stuva install ./sketch-1.1-x86_64-linux.tar.gz
 ```
 
 `stuva info` and `stuva inspect` show what you have classified, and the commands to
@@ -284,16 +289,24 @@ nothing is installed. stuva shows what it did figure out instead, followed by
 the structure of the archive:
 
 ```text
-jq-1.7.1.tar.gz
-  name      jq (from the name of the archive)
-  version   1.7.1 (from the name of the archive)
-  platform  not mentioned
-  strategy  none of them apply
+> stuva install ./jq-1.7.1.tar.gz
+✗   0.0s stuva install ./jq-1.7.1.tar.gz · stuva does not know how to install this archive
 
-strategies which were tried:
-  prefix  there is no bin directory with programs in it
-  flat    the only programs at the root are scripts, and none of them are named jq: compile-ios.sh
-  lone    there are no native programs which can be run here
+         jq-1.7.1.tar.gz
+           name      jq (from the name of the archive)
+           version   1.7.1 (from the name of the archive)
+           platform  not mentioned
+           strategy  none of them apply
+
+         strategies which were tried:
+           prefix  there is no bin directory with programs in it
+           flat    the only programs at the root are scripts, and none of them are named jq: compile-ios.sh
+           lone    there are no native programs which can be run here
+
+         structure, 351 entries of 4.2 MiB inside of jq-jq-1.7.1:
+           .github/
+           ...
+Hint: use --stow to only unpack it, and --entry or `stuva entry add` to name what to run in it
 ```
 
 This one is right to be rejected, since it is the source code. If you come
