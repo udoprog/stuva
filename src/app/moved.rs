@@ -35,7 +35,7 @@ impl App {
         let mut moved = Vec::new();
 
         for install in installs {
-            let correction = self.correction(install).await?;
+            let correction = self.correction(scope, install).await?;
 
             if correction.placed.is_some() {
                 moved.push(install);
@@ -61,7 +61,7 @@ impl App {
                 continue;
             };
 
-            let mut correction = self.correction(install).await?;
+            let mut correction = self.correction(scope, install).await?;
             let left = stale.entry(install.id).or_default();
             left.append(&mut correction.stale);
 
@@ -88,7 +88,7 @@ impl App {
     }
 
     /// Determine what to correct for an install, without changing anything.
-    async fn correction(&self, install: &Install) -> Result<Correction> {
+    async fn correction(&self, scope: &Scope, install: &Install) -> Result<Correction> {
         let placed = self.db.exposed(install.id).await?;
 
         if placed.is_empty() {
@@ -109,7 +109,10 @@ impl App {
         };
 
         // What is missing from the package is told about on its own.
-        let ready = match self.generate(install, &exposed.install, entries).await {
+        let ready = match self
+            .generate(scope, install, &exposed.install, entries)
+            .await
+        {
             Ok(ready) => ready,
             Err(e) => {
                 tracing::debug!(
@@ -127,6 +130,7 @@ impl App {
     /// and the icons for those.
     async fn generate(
         &self,
+        scope: &Scope,
         install: &Install,
         exposes: &Path,
         entries: bool,
@@ -142,7 +146,7 @@ impl App {
 
         let dir = self.live(install).await?;
         let files = self.db.files(install.id).await?;
-        self.prepare(name, &dir, exposes, &files, links, names)
+        self.prepare(scope, name, &dir, exposes, &files, (links, names))
             .await
     }
 
@@ -204,9 +208,10 @@ impl App {
         .await;
 
         if result.is_err()
-            && let Err(e) = self.restore(name, &before, &ready).await
+            && let Err(e) = self.restore(scope, name, &before, &ready).await
         {
-            tracing::warn!("could not restore what was exposed before: {e:#}");
+            let warning = format_args!("could not restore what was exposed before: {e:#}");
+            tell::warn(scope, warning, &e);
         }
 
         let Some(step) = step else {

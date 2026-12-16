@@ -154,27 +154,18 @@ impl Env {
 
 /// What is told about something being done, which is the same whether it is
 /// only tried or not. What is downloaded is only told once.
-type Told = (
-    String,
-    Vec<String>,
-    Vec<String>,
-    Vec<String>,
-    Vec<String>,
-    Vec<String>,
-);
+type Told = (String, Vec<String>, Vec<String>, Vec<String>, Vec<String>);
 
 fn told(output: &Output) -> Told {
     let notes = output.notes().into_iter();
     let notes = notes.filter(|note| !note.starts_with("Downloaded ") && !is_dry_run(note));
     let notes = notes.map(|note| note.strip_prefix("Dry run: ").unwrap_or(note));
 
-    let logged = output.logged().into_iter();
     let owned = |texts: Vec<&str>| texts.into_iter().map(str::to_owned).collect();
 
     (
         output.asked.clone(),
         notes.map(str::to_owned).collect(),
-        logged.map(str::to_owned).collect(),
         owned(output.hints()),
         output.warnings(),
         output.errors(),

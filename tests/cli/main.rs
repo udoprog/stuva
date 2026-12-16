@@ -236,36 +236,28 @@ impl Output {
             && self.described.questions().is_empty()
     }
 
-    /// Whether `text` is in what was told to have been done or was logged along
-    /// with it, each of which ends with a newline.
+    /// Whether `text` is in what was told to have been done, each of which ends
+    /// with a newline.
     fn says(&self, text: &str) -> bool {
-        let notes = self.notes().into_iter().chain(self.logged());
+        let notes = self.notes().into_iter();
         notes
             .map(|note| format!("{note}\n"))
             .any(|note| note.contains(text))
     }
 
-    /// What stuva logged to be shown along with what was done, such as how much
-    /// space was freed.
+    /// What stuva logged that would be shown, rather than told in a note, a
+    /// warning or a hint.
     fn logged(&self) -> Vec<&str> {
         let logs = self.described.logs().into_iter();
-        let logs =
-            logs.filter(|log| log.level() == Level::INFO && log.target().starts_with("stuva"));
+        let shown = |level: Level| level == Level::INFO || level == Level::WARN;
+        let logs = logs.filter(|log| shown(log.level()) && log.target().starts_with("stuva"));
         logs.map(|log| log.message()).collect()
     }
 
-    /// The warnings, whether they were given or logged.
+    /// The warnings that were given.
     fn warnings(&self) -> Vec<String> {
-        let described = &self.described;
-        let given = described
-            .warnings()
-            .into_iter()
-            .map(|w| w.message().to_owned());
-        let logs = described.logs().into_iter();
-        let logs = logs.filter(|log| log.level() == Level::WARN);
-        given
-            .chain(logs.map(|log| log.message().to_owned()))
-            .collect()
+        let warnings = self.described.warnings().into_iter();
+        warnings.map(|w| w.message().to_owned()).collect()
     }
 }
 

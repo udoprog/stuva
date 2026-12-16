@@ -35,6 +35,7 @@ use crate::fs::optional;
 use crate::icon::find::{self, Candidate, Type, Wanted};
 use crate::icon::{self, Image};
 use crate::strategy::{Area, Link, LinkKind, themed_name};
+use crate::tell::Told;
 use crate::tree::confine;
 use crate::unpack::checksum;
 use crate::wine::{RUNNERS, Runner};
@@ -138,6 +139,7 @@ struct Icons<'a> {
     links: &'a Links<'a>,
     /// What has been read so far, by what it is bundled with.
     bundled: HashMap<&'a RelativePath, Bundled>,
+    told: Told,
 }
 
 impl<'a> Icons<'a> {
@@ -178,8 +180,12 @@ impl<'a> Icons<'a> {
             .and_then(|data| asset.file.in_theme(&data, &self.comment()));
 
         if sizes.is_none() {
-            tracing::warn!("{asset} is gone or has changed, so another icon is used for {command}");
-            tracing::info!("put it back with `stuva asset edit {asset} --path <PATH>`");
+            self.told.hinted(
+                format_args!(
+                    "{asset} is gone or has changed, so another icon is used for {command}"
+                ),
+                format_args!("put it back with `stuva asset edit {asset} --path <PATH>`"),
+            );
         }
 
         let found = sizes.map(|sizes| {
@@ -315,7 +321,8 @@ pub struct Unpacked<'a> {
     pub images: &'a [RelativePathBuf],
 }
 
-/// Determine where links go and what they contain.
+/// Determine where links go and what they contain, along with what is to be
+/// told about that.
 ///
 /// Which icons there are follows from what is in the menu, so those in `links`
 /// are not used.
@@ -326,7 +333,7 @@ pub fn prepare(
     from: &Unpacked<'_>,
     links: &[Link],
     names: &Names,
-) -> Result<Vec<Ready>> {
+) -> Result<(Vec<Ready>, Told)> {
     let Unpacked { dir, install, .. } = *from;
 
     let programs = links
@@ -364,6 +371,7 @@ pub fn prepare(
         links: &to,
         chosen: HashMap::new(),
         bundled: HashMap::new(),
+        told: Told::default(),
     };
 
     let empty_env = BTreeMap::new();
@@ -463,10 +471,10 @@ pub fn prepare(
                 };
 
                 let Some(text) = desktop(name, &text, &program, &packaged, shown)? else {
-                    tracing::warn!(
+                    icons.told.warning(format_args!(
                         "leaving out {}, since it does not run any of the programs in {name}",
                         link.source
-                    );
+                    ));
                     continue;
                 };
 
@@ -528,7 +536,7 @@ pub fn prepare(
     used.sort_by(|a, b| a.path.cmp(&b.path));
     used.dedup_by(|a, b| a.path == b.path);
     used.extend(out);
-    Ok(used)
+    Ok((used, icons.told))
 }
 
 /// Read what is in the place of something that is exposed, in order to put it
@@ -617,17 +625,23 @@ pub fn any_size(kind: LinkKind, path: &Path) -> Option<PathBuf> {
 }
 
 /// Remove something that was exposed, unless it has been replaced since.
-pub fn remove(fs: &dyn Filesystem, dirs: &Dirs, name: &str, path: &Path) -> Result<()> {
+pub fn remove(
+    fs: &dyn Filesystem,
+    dirs: &Dirs,
+    name: &str,
+    path: &Path,
+    told: &mut Told,
+) -> Result<()> {
     match occupant(fs, dirs, name, path)? {
         Occupant::Nothing => {}
         Occupant::Ours => fs.remove_file(path).with_context(|| Message::Removing {
             path: path.to_owned(),
         })?,
         Occupant::Directory | Occupant::Other => {
-            tracing::warn!(
+            told.warning(format_args!(
                 "leaving {} alone, since it is no longer what stuva put there",
                 path.display()
-            );
+            ));
         }
     }
 

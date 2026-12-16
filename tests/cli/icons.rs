@@ -426,7 +426,7 @@ async fn gone_or_damaged() {
                 "stuva://asset/apps/icon/a is gone or has changed, so another icon is used for {name}"
             );
             assert!(output.warnings().contains(&expected), "{output:#?}");
-            assert!(output.logged().contains(&back), "{output:#?}");
+            assert!(output.hints().contains(&back), "{output:#?}");
         }
 
         assert_eq!(env.text(ART), before);

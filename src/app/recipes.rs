@@ -63,7 +63,7 @@ impl App {
                 }
 
                 if let Some(reason) = before.as_ref().and_then(Recipe::problem) {
-                    tracing::warn!("{name}: {reason}");
+                    scope.warning(format_args!("{name}: {reason}"));
                 }
 
                 // It gets the terminal to itself.
@@ -105,7 +105,7 @@ impl App {
                 .await;
 
                 if let (Err(_), Some(dir)) = (&saved, &temporary) {
-                    tracing::warn!("what you wrote is still in {}", dir.display());
+                    scope.warning(format_args!("what you wrote is still in {}", dir.display()));
                 }
 
                 saved?;
@@ -181,7 +181,7 @@ impl App {
                 );
 
                 if enabled && let Some(reason) = recipe.problem() {
-                    tracing::warn!("{name}: {reason}");
+                    scope.warning(format_args!("{name}: {reason}"));
                 }
 
                 Ok(())
@@ -207,17 +207,17 @@ impl App {
 
         match &recipe.state {
             State::Broken(reason) => {
-                tracing::warn!(
-                    "{name} is not used, since there is something wrong with it: {reason}"
-                );
-                hint!(scope, "{again}");
+                scope
+                    .warning(format_args!(
+                        "{name} is not used, since there is something wrong with it: {reason}"
+                    ))
+                    .hint(again);
             }
             State::Conflict(reason) => {
-                tracing::warn!("{name}: {reason}");
-                hint!(scope, "{again}");
+                scope.warning(format_args!("{name}: {reason}")).hint(again);
             }
             _ if recipe.disabled => {
-                tracing::info!("{name} is disabled");
+                scope.note(format_args!("{name} is disabled"));
                 hint!(
                     scope,
                     "use `stuva recipe enable {}` to use it",

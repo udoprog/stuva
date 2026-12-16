@@ -259,6 +259,8 @@ pub struct Exposure {
     /// Those of what the user has decided on which are in the menu of
     /// applications.
     pub menu: BTreeSet<String>,
+    /// Why some of what would be in the menu of applications is not.
+    pub left_out: Vec<String>,
 }
 
 impl Exposure {
@@ -853,11 +855,10 @@ impl Entrypoints {
             plan.launch(link);
 
             if let Some(taken) = plan.links.iter().find(|link| out.has(link)) {
-                tracing::warn!(
+                out.left_out.push(format!(
                     "{} is not in the menu of applications, since something else in the package uses {}",
-                    link.dest,
-                    taken.dest
-                );
+                    link.dest, taken.dest
+                ));
                 continue;
             }
 

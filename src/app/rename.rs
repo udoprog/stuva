@@ -20,6 +20,7 @@ use crate::error::{Message, Result, fail};
 use crate::expose::Ready;
 use crate::fs::optional;
 use crate::identify;
+use crate::tell;
 use crate::wine::Runner;
 
 /// What has been prepared to re-expose for one install during a rename.
@@ -183,7 +184,14 @@ impl App {
                         };
                         let files = self.db.files(active.id).await?;
                         let ready = self
-                            .prepare(&to, &dir, &install, &files, exposure.links, exposure.names)
+                            .prepare(
+                                scope,
+                                &to,
+                                &dir,
+                                &install,
+                                &files,
+                                (exposure.links, exposure.names),
+                            )
                             .await?;
 
                         self.check(&from, &ready, force.into()).await?;
@@ -225,12 +233,12 @@ impl App {
                     let files = self.db.files(dep_active.id).await?;
                     let ready = self
                         .prepare(
+                            scope,
                             &dep_active.name,
                             &dir,
                             &install,
                             &files,
-                            exposure.links,
-                            exposure.names,
+                            (exposure.links, exposure.names),
                         )
                         .await?;
 
@@ -280,7 +288,7 @@ impl App {
                         Some(prepared) => match prepared.exposing.take() {
                             Some(exposing) => {
                                 exposed_main = true;
-                                let placed = self.expose(exposing).await?;
+                                let placed = self.expose(scope, exposing).await?;
                                 Some((prepared.id, placed))
                             }
                             None => Some((prepared.id, Vec::new())),
@@ -293,7 +301,7 @@ impl App {
                     for (idx, dep) in deps_prepared.iter_mut().enumerate() {
                         if let Some(exposing) = dep.exposing.take() {
                             exposed_deps.push(idx);
-                            let placed = self.expose(exposing).await?;
+                            let placed = self.expose(scope, exposing).await?;
                             dep_placed.push((dep.package.clone(), dep.id, placed));
                         }
                     }
@@ -321,7 +329,9 @@ impl App {
                         .await;
 
                         if let Err(undo_err) = undo {
-                            tracing::warn!("could not move directory back: {undo_err:#}");
+                            let warning =
+                                format_args!("could not move directory back: {undo_err:#}");
+                            tell::warn(scope, warning, &undo_err);
                         }
                     }
 
@@ -330,31 +340,37 @@ impl App {
                             continue;
                         };
 
-                        if let Err(undo_err) =
-                            self.restore(&dep.package, &dep.before, &dep.ready).await
+                        if let Err(undo_err) = self
+                            .restore(scope, &dep.package, &dep.before, &dep.ready)
+                            .await
                         {
-                            tracing::warn!(
+                            let warning = format_args!(
                                 "could not restore what {} exposed before: {undo_err:#}",
                                 dep.package
                             );
+                            tell::warn(scope, warning, &undo_err);
                         }
                     }
 
                     if exposed_main
                         && let Some(prepared) = &main_prepared
-                        && let Err(undo_err) =
-                            self.restore(&to, &prepared.before, &prepared.ready).await
+                        && let Err(undo_err) = self
+                            .restore(scope, &to, &prepared.before, &prepared.ready)
+                            .await
                     {
-                        tracing::warn!(
+                        let warning = format_args!(
                             "could not restore what {from} exposed before: {undo_err:#}"
                         );
+                        tell::warn(scope, warning, &undo_err);
                     }
 
                     return Err(e);
                 }
 
                 for Missing { name, reason, .. } in &missing {
-                    tracing::warn!("{name} is not exposed for now, since {reason}");
+                    scope.warning(format_args!(
+                        "{name} is not exposed for now, since {reason}"
+                    ));
                 }
 
                 self.done_with(scope, format!("Renamed {from} to {to}"), edits.describe());

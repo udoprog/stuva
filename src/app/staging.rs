@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use because::Context as _;
+use fanfare::Scope;
 use terrarium::{Filesystem, Operation, StagedFs};
 use tracing::instrument::WithSubscriber;
 use tracing::subscriber::NoSubscriber;
@@ -26,6 +27,7 @@ use crate::edit::Edits;
 use crate::entry::Exposure;
 use crate::error::{Message, Result};
 use crate::expose::{self, Ready};
+use crate::tell::Told;
 
 /// How something that is installed is about to be exposed.
 pub(super) struct Changing<'a> {
@@ -49,6 +51,7 @@ pub(super) struct Prepared {
 pub(super) struct Exposing {
     staged: StagedFs,
     placed: Vec<Placed>,
+    told: Told,
 }
 
 impl App {
@@ -75,6 +78,7 @@ impl App {
     /// it the one in use. If what changes has an icon, that is `picked`.
     pub(super) async fn prepare_change(
         &self,
+        scope: &Scope,
         changing: Changing<'_>,
         picked: Option<Picked>,
     ) -> Result<Prepared> {
@@ -113,7 +117,7 @@ impl App {
         let Exposure { links, names, .. } = exposure;
 
         let (ready, before) = trial
-            .prepare_installed(install, links, names, force)
+            .prepare_installed(scope, install, links, names, force)
             .await?;
 
         let decided = Decided {
@@ -158,25 +162,37 @@ impl App {
         let (ready, previous) = (ready.clone(), before.paths.clone());
 
         run_blocking(move || {
+            let mut told = Told::default();
+
             for ready in &*ready {
                 expose::place(&staged, ready)?;
             }
 
             for path in previous {
                 if !ready.iter().any(|ready| ready.path == path) {
-                    expose::remove(&staged, &dirs, &name, &path)?;
+                    expose::remove(&staged, &dirs, &name, &path, &mut told)?;
                 }
             }
 
-            Ok(Exposing { staged, placed })
+            Ok(Exposing {
+                staged,
+                placed,
+                told,
+            })
         })
         .await
     }
 
     /// Put everything that is exposed in place. Returns what to record.
-    pub(super) async fn expose(&self, exposing: Exposing) -> Result<Vec<Placed>> {
-        let Exposing { staged, placed } = exposing;
+    pub(super) async fn expose(&self, scope: &Scope, exposing: Exposing) -> Result<Vec<Placed>> {
+        let Exposing {
+            staged,
+            placed,
+            told,
+        } = exposing;
+
         self.apply(staged).await?;
+        told.tell(scope);
         Ok(placed)
     }
 

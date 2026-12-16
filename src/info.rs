@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use std::slice;
 
 use because::Context as _;
+use fanfare::Scope;
 
 use crate::app::assets::Described;
 use crate::app::capabilities::Capable;
@@ -23,12 +24,13 @@ use crate::recipe::{Recipe, Recipes, State};
 use crate::report::how;
 use crate::strategy::{Area, Link, LinkKind};
 use crate::system::Env;
+use crate::tell;
 use crate::ui::{Theme, sanitize};
 use crate::wine::{PREFIX_VARIABLE, VARIABLE};
 
 /// Describe the given installs, grouped by the package they are of. Text which
 /// did not come from stuva is made safe to print.
-pub async fn describe(app: &App, env: &Env, installs: &[Install]) -> Result<String> {
+pub async fn describe(app: &App, scope: &Scope, env: &Env, installs: &[Install]) -> Result<String> {
     let mut names = Vec::<&str>::new();
 
     for install in installs {
@@ -156,7 +158,7 @@ pub async fn describe(app: &App, env: &Env, installs: &[Install]) -> Result<Stri
             .filter(|(_, kind, _)| matches!(kind, LinkKind::Wine | LinkKind::WineWrapper))
             .collect::<Vec<_>>();
 
-        run_with(&mut out, app, env, name, &programs).await?;
+        run_with(&mut out, app, scope, env, name, &programs).await?;
         prefixes(&mut out, app, name, [uses_wine, scripts_use_wine], true).await?;
 
         let mut others = Vec::new();
@@ -465,11 +467,12 @@ async fn prefixes(
 async fn run_with(
     out: &mut String,
     app: &App,
+    scope: &Scope,
     env: &Env,
     package: &str,
     programs: &[(&str, LinkKind, Choices)],
 ) -> Result<()> {
-    let described = wine(app, env, package, "      ", programs).await?;
+    let described = wine(app, scope, env, package, "      ", programs).await?;
     let mut groups = Vec::<(Vec<&str>, &str)>::new();
 
     for ((name, ..), (text, _)) in programs.iter().zip(&described) {
@@ -495,6 +498,7 @@ async fn run_with(
 /// same install. Also returns whether it is known which prefix it is.
 async fn wine(
     app: &App,
+    scope: &Scope,
     env: &Env,
     package: &str,
     indent: &str,
@@ -511,10 +515,10 @@ async fn wine(
         (PREFIX_VARIABLE, Some("prefix")),
     ] {
         if let (Some(value), Some(what)) = (env.var(name), what) {
-            tracing::info!(
+            scope.note(format_args!(
                 "{name} is set to {}, which goes before the {what} that is shown",
                 value.display()
-            );
+            ));
         }
     }
 
@@ -552,8 +556,8 @@ async fn wine(
 }
 
 /// Find what is run by `name`, in the package `spec` if there is one.
-async fn find_entry(app: &App, spec: Option<&str>, name: &str) -> Result<Listed> {
-    let mut found = app.list_entrypoints(spec).await?;
+async fn find_entry(app: &App, scope: &Scope, spec: Option<&str>, name: &str) -> Result<Listed> {
+    let mut found = app.list_entrypoints(scope, spec).await?;
     found.retain(|listed| listed.name == name);
 
     if found.len() > 1 {
@@ -599,6 +603,7 @@ async fn find_entry(app: &App, spec: Option<&str>, name: &str) -> Result<Listed>
 /// them unless `spec` is one.
 pub async fn describe_entry(
     app: &App,
+    scope: &Scope,
     env: &Env,
     spec: Option<&str>,
     name: &str,
@@ -609,7 +614,7 @@ pub async fn describe_entry(
         kind,
         origin,
         ..
-    } = find_entry(app, spec, name).await?;
+    } = find_entry(app, scope, spec, name).await?;
 
     let policy = app.db.policy(&package).await?;
     let entrypoints = app.db.entrypoints(&package).await?;
@@ -630,7 +635,7 @@ pub async fn describe_entry(
                 Ok(exposure) => exposure,
                 // The rest of it is still of use.
                 Err(e) => {
-                    tracing::warn!("{e:#}");
+                    tell::warn(scope, format_args!("{e:#}"), &e);
                     Exposure::default()
                 }
             };
@@ -750,7 +755,7 @@ pub async fn describe_entry(
     let program = uses.map(|kind| (name, kind, choices.clone()));
     let program = program.as_slice();
 
-    for (text, known) in wine(app, env, &package, "  ", program).await? {
+    for (text, known) in wine(app, scope, env, &package, "  ", program).await? {
         out.push_str(&text);
 
         if !known {

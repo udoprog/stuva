@@ -89,7 +89,9 @@ impl App {
                         missing: true,
                         reason,
                         ..
-                    }) => tracing::warn!("it makes no difference to {what}, since {reason}"),
+                    }) => drop(scope.warning(format_args!(
+                        "it makes no difference to {what}, since {reason}"
+                    ))),
                     Some(Unused { reason, .. }) => fail!(Message::NotUsed {
                         reason: reason.clone()
                     }),
@@ -120,7 +122,7 @@ impl App {
                 tell(self.telling, scope, name, &path, &after, &exposure);
 
                 if is_same {
-                    tracing::info!("nothing that is exposed is different because of it");
+                    scope.note("nothing that is exposed is different because of it");
                     hint!(
                         scope,
                         "see `stuva classify {} {}` for what is used",

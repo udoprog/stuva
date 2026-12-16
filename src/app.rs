@@ -16,6 +16,7 @@ mod wine;
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::mem;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::slice;
@@ -65,7 +66,7 @@ use crate::report::{self, Inspection};
 use crate::source::{self, Source};
 use crate::strategy::{self, Area, Link, LinkKind, Outcome, Plan};
 use crate::system::{Editor, Env, Runner, System};
-use crate::tell::{self, Progress, Telling, counted};
+use crate::tell::{self, Progress, Telling, Told, counted};
 use crate::tree::{NodeKind, Tree, confine};
 use crate::ui::{self, Ui};
 use crate::unpack::{self, Change};
@@ -246,6 +247,8 @@ struct Leaving {
     files: Vec<FileRow>,
     rules: Rules,
     differences: Vec<Difference>,
+    /// What is told once it is left for real.
+    told: Told,
 }
 
 /// What a package exposed before it was changed.
@@ -454,12 +457,13 @@ impl App {
         ui: Ui,
         system: &System,
         telling: Telling,
+        scope: &Scope,
     ) -> Result<Self> {
         let client = crate::http::client(system.proxy)?;
         let archives = dirs.archives.clone();
 
         let Rehearsal { fs, dry, locked } = match telling.dry_run {
-            true => Rehearsal::new(&system.fs, &dirs).await?,
+            true => Rehearsal::new(scope, &system.fs, &dirs).await?,
             false => Rehearsal {
                 fs: system.fs.clone(),
                 dry: None,
@@ -542,13 +546,14 @@ impl App {
         let staging = self.dirs.packages.join(STAGING);
         let locked = self.locked.lock().await.take();
         let is_dry = self.dry.is_some();
+        let waiting = scope.clone();
 
         let lock = run_blocking(move || {
             let lock: Lock = match locked {
                 Some(lock) => lock,
                 // There was nothing to lock.
                 None if is_dry => Box::new(()),
-                None => take_lock(&*fs, &path)?,
+                None => take_lock(&*fs, &path, || waiting.note(WAITING))?,
             };
 
             // Anything there is from a stuva which did not get to finish.
@@ -557,7 +562,7 @@ impl App {
         })
         .await?;
 
-        let mut broken = self.recover_switches().await?;
+        let mut broken = self.recover_switches(scope).await?;
 
         let fs = self.fs.clone();
         let staging = self.dirs.packages.join(STAGING);
@@ -882,8 +887,9 @@ impl App {
                 let edits = self
                     .expose_again(scope, same, install, &exposure, command)
                     .await?;
-                forgotten(&name, &exposure.missing);
-                unused(&name, &version, &exposure.automatic);
+                forgotten(scope, &name, &exposure.missing);
+                unused(scope, &name, &version, &exposure.automatic);
+                not_in_menu(scope, &exposure.left_out);
                 self.done_with(scope, done, edits.describe());
                 return Ok(());
             }
@@ -955,6 +961,7 @@ impl App {
             names,
             missing,
             automatic,
+            left_out,
             ..
         } = exposure;
 
@@ -971,7 +978,7 @@ impl App {
         .await?;
 
         let ready = trial
-            .prepare(&name, &staging, &current, &files, links, names)
+            .prepare(scope, &name, &staging, &current, &files, (links, names))
             .await?;
 
         // Find out about conflicts before anything is changed.
@@ -1043,7 +1050,7 @@ impl App {
                 switched = Some(self.replace(replacing, to).await?);
             }
 
-            let placed = self.expose(exposing).await?;
+            let placed = self.expose(scope, exposing).await?;
 
             let install = NewInstall {
                 name: name.clone(),
@@ -1075,7 +1082,7 @@ impl App {
                     // Nothing else is until this has been, since what was
                     // saved is in there.
                     if let Some(switched) = switched {
-                        self.put_back(switched).await?;
+                        self.put_back(scope, switched).await?;
                     }
 
                     if replaced {
@@ -1090,11 +1097,11 @@ impl App {
                         })
                         .await?;
 
-                        self.restore(&name, &exposed_before, &ready).await
+                        self.restore(scope, &name, &exposed_before, &ready).await
                     } else {
                         // Comes first, since this is what is exposed until
                         // then.
-                        self.restore(&name, &exposed_before, &ready).await?;
+                        self.restore(scope, &name, &exposed_before, &ready).await?;
 
                         let fs = self.fs.clone();
                         run_blocking(move || remove_unpacked(&*fs, &dir)).await
@@ -1102,8 +1109,12 @@ impl App {
                 };
 
                 if let Err(e) = undo.await {
-                    tracing::warn!(
-                        "could not restore what was there before {name} {version}: {e:#}"
+                    tell::warn(
+                        scope,
+                        format_args!(
+                            "could not restore what was there before {name} {version}: {e:#}"
+                        ),
+                        &e,
                     );
                 }
 
@@ -1111,7 +1122,7 @@ impl App {
             }
         };
 
-        self.clean_assets(Some(&name)).await;
+        self.clean_assets(scope, Some(&name)).await;
         let carried = carried.into_iter().collect();
         self.switched(scope, &name, &version, id, switched, carried)
             .await;
@@ -1122,15 +1133,16 @@ impl App {
         }
 
         for note in &plan.notes {
-            tracing::info!("{name}: {note}");
+            scope.note(format_args!("{name}: {note}"));
         }
 
         for hint in &plan.hints {
             hint!(scope, "{hint}");
         }
 
-        forgotten(&name, &missing);
-        unused(&name, &version, &automatic);
+        forgotten(scope, &name, &missing);
+        unused(scope, &name, &version, &automatic);
+        not_in_menu(scope, &left_out);
 
         let from = options
             .previous
@@ -1762,7 +1774,7 @@ impl App {
 
         if reset {
             if policy.asset.is_none() {
-                tracing::info!("{package} has no saved asset pattern");
+                scope.note(format_args!("{package} has no saved asset pattern"));
                 return Ok(());
             }
 
@@ -1801,16 +1813,16 @@ impl App {
                     let matched = github::matching_assets(&release, &trimmed)?;
 
                     if matched.is_empty() {
-                        tracing::warn!(
+                        scope.warning(format_args!(
                             "{package}: {trimmed:?} matches no assets in {} of {repo}",
                             release.tag_name
-                        );
+                        ));
                     } else if matched.len() > 1 {
-                        tracing::warn!(
+                        scope.warning(format_args!(
                             "{package}: {trimmed:?} matches {} assets in {} of {repo}",
                             matched.len(),
                             release.tag_name
-                        );
+                        ));
                     }
 
                     let single = match matched.as_slice() {
@@ -1973,7 +1985,7 @@ impl App {
 
         if reset {
             if policy.release.is_none() {
-                tracing::info!("{package} has no saved release pattern");
+                scope.note(format_args!("{package} has no saved release pattern"));
                 return Ok(());
             }
 
@@ -2003,7 +2015,9 @@ impl App {
                     let matched = github::matching_releases(&releases, &trimmed, prereleases)?;
 
                     if matched.is_empty() {
-                        tracing::warn!("{package}: {trimmed:?} matches no releases of {repo}");
+                        scope.warning(format_args!(
+                            "{package}: {trimmed:?} matches no releases of {repo}"
+                        ));
                     }
 
                     let newest = github::pick_release(&releases, repo, &trimmed, prereleases)
@@ -2269,11 +2283,10 @@ impl App {
 
         if expected.is_empty() {
             for (file, reason) in unusable {
-                tracing::warn!(
+                scope.warning(format_args!(
                     "{} is not verified, since {} {reason}",
-                    asset.name,
-                    file.name
-                );
+                    asset.name, file.name
+                ));
             }
         }
 
@@ -2614,6 +2627,8 @@ impl App {
             version: install.version.clone(),
         };
 
+        let mut told = Told::default();
+
         let (files, differences) = match self
             .differences(&install, rules.clone(), false, None)
             .await
@@ -2622,7 +2637,7 @@ impl App {
             Ok(found) => found,
             // There only is something to warn about.
             Err(e) if !rules.keeps() => {
-                tracing::warn!("{e:#}");
+                told.warn(format_args!("{e:#}"), &e);
                 (Vec::new(), Vec::new())
             }
             Err(e) => return Err(e),
@@ -2633,6 +2648,7 @@ impl App {
             files,
             rules,
             differences,
+            told,
         })
     }
 
@@ -2673,7 +2689,11 @@ impl App {
             if conflict == Conflict::Replace
                 && let Err(e) = kept::fill(&*fs, &leaving.rules, from, to, &mut carried)
             {
-                undo(&*fs, carried);
+                // There is nothing to tell it in, since this fails.
+                if let Err(undo) = undo(&*fs, carried) {
+                    tracing::warn!("{UNDOING}: {undo:#}");
+                }
+
                 return Err(e);
             }
 
@@ -2855,13 +2875,8 @@ impl App {
         if let Some((_, carried)) = carried {
             let fs = self.fs.clone();
 
-            let result = run_blocking(move || {
-                undo(&*fs, carried);
-                Ok(())
-            });
-
-            if let Err(e) = result.await {
-                tell::warn(scope, format_args!("{e:#}"), &e);
+            if let Err(e) = run_blocking(move || undo(&*fs, carried)).await {
+                tell::warn(scope, format_args!("{UNDOING}: {e:#}"), &e);
             }
         }
     }
@@ -2873,9 +2888,11 @@ impl App {
             install,
             files,
             differences,
+            told,
             ..
         } = leaving;
 
+        told.tell(scope);
         let name = &install.name;
         let before = &install.version;
 
@@ -3004,7 +3021,8 @@ impl App {
                 // Find out if it can be moved along before anything is decided.
                 if is_kept {
                     let trial = self.trial(&self.stage_changes());
-                    unheard(trial.bring_along(installs.clone(), &rules)).await?;
+                    // What it tells is told once it is done for real.
+                    let _told = unheard(trial.bring_along(installs.clone(), &rules)).await?;
                 }
 
                 self.db.decide(name.clone(), rules.clone()).await?;
@@ -3016,7 +3034,7 @@ impl App {
                 let result = async {
                     if is_kept {
                         let active = installs.iter().find(|install| install.active).cloned();
-                        self.bring_along(installs, &rules).await?;
+                        self.bring_along(installs, &rules).await?.tell(scope);
 
                         if let Some(active) = active {
                             edits.files = self.refresh(scope, &active).await;
@@ -3050,12 +3068,12 @@ impl App {
 
             let ready = self
                 .prepare(
+                    scope,
                     name,
                     &dir,
                     &exposes,
                     &files,
-                    exposure.links.clone(),
-                    exposure.names.clone(),
+                    (exposure.links.clone(), exposure.names.clone()),
                 )
                 .await?;
 
@@ -3102,12 +3120,13 @@ impl App {
 
     /// Bring what is kept from other installs to the one in use. Nothing in
     /// that one is replaced, other than what came with it.
-    async fn bring_along(&self, mut installs: Vec<Install>, rules: &Rules) -> Result<()> {
+    async fn bring_along(&self, mut installs: Vec<Install>, rules: &Rules) -> Result<Told> {
+        let mut told = Told::default();
         installs.sort_by_key(|i| Reverse((i.active, i.activated)));
 
         let (active, others) = match installs.split_first() {
             Some((active, others)) if active.active => (active, others),
-            _ => return Ok(()),
+            _ => return Ok(told),
         };
 
         let name = &active.name;
@@ -3118,7 +3137,8 @@ impl App {
 
         for install in others {
             let before = &install.version;
-            let leaving = self.leaving_by(install.clone(), rules.clone()).await?;
+            let mut leaving = self.leaving_by(install.clone(), rules.clone()).await?;
+            told.append(mem::take(&mut leaving.told));
 
             let (leaving, carried) = self
                 .carry(leaving, &dir, &files, Conflict::Leave)
@@ -3131,29 +3151,34 @@ impl App {
             let moved = kept::group(carried.paths(), &leaving.files);
 
             if !moved.is_empty() {
-                tracing::info!("{name}: moved {} from {before} to {current}", list(&moved));
+                told.done(
+                    self.telling,
+                    format!("{name}: moved {} from {before} to {current}", list(&moved)),
+                );
             }
 
             for note in &carried.notes {
-                tracing::warn!("{name}: {note}");
+                told.warning(format_args!("{name}: {note}"));
             }
 
             for path in &carried.left {
-                tracing::warn!(
+                let warning = format!(
                     "{name}: {path} was left in {before}, since there is another one in {current}; they are {} and {}",
                     self.dirs.install(name, before).join(path).display(),
                     dir.join(path).display()
                 );
+
+                told.warning(warning);
             }
 
             let fs = self.fs.clone();
 
             for e in run_blocking(move || Ok(carried.finish(&*fs))).await? {
-                tracing::warn!("{name}: {e:#}");
+                told.warn(format_args!("{name}: {e:#}"), &e);
             }
         }
 
-        Ok(())
+        Ok(told)
     }
 
     /// List everything that is not the way it was unpacked.
@@ -3193,12 +3218,12 @@ impl App {
 
     async fn prepare(
         &self,
+        scope: &Scope,
         name: &str,
         dir: &Path,
         install: &Path,
         files: &[FileRow],
-        links: Vec<Link>,
-        names: Names,
+        (links, names): (Vec<Link>, Names),
     ) -> Result<Arc<[Ready]>> {
         let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
         let name = name.to_owned();
@@ -3217,16 +3242,20 @@ impl App {
                 images: &images,
             };
 
-            let ready = expose::prepare(&*fs, &dirs, &name, &from, &links, &names)?;
-            Ok(Arc::from(ready))
+            expose::prepare(&*fs, &dirs, &name, &from, &links, &names)
         })
         .await
+        .map(|(ready, told)| {
+            told.tell(scope);
+            Arc::from(ready)
+        })
     }
 
     /// Prepare to expose something that is in place already, without changing
     /// anything. Returns what is exposed until then as well.
     async fn prepare_installed(
         &self,
+        scope: &Scope,
         install: &Install,
         links: &[Link],
         names: &Names,
@@ -3238,7 +3267,14 @@ impl App {
         let files = self.db.files(install.id).await?;
 
         let ready = self
-            .prepare(name, &dir, &current, &files, links.to_vec(), names.clone())
+            .prepare(
+                scope,
+                name,
+                &dir,
+                &current,
+                &files,
+                (links.to_vec(), names.clone()),
+            )
             .await?;
 
         self.check(name, &ready, force).await?;
@@ -3394,9 +3430,16 @@ impl App {
     ///
     /// This is not generated again, since what an earlier version of stuva came
     /// up with can be different from what is recorded for it.
-    async fn restore(&self, name: &str, before: &Before, ready: &[Ready]) -> Result<()> {
+    async fn restore(
+        &self,
+        scope: &Scope,
+        name: &str,
+        before: &Before,
+        ready: &[Ready],
+    ) -> Result<()> {
         let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
         let (name, before) = (name.to_owned(), before.ready.clone());
+        let scope = scope.clone();
         let replaced = ready.iter().map(|r| r.path.clone()).collect::<Vec<_>>();
 
         run_blocking(move || {
@@ -3406,11 +3449,15 @@ impl App {
                 expose::place(&*fs, ready)?;
             }
 
+            let mut told = Told::default();
+
             for path in replaced {
                 if !before.iter().any(|ready| ready.path == path) {
-                    expose::remove(&*fs, &dirs, &name, &path)?;
+                    expose::remove(&*fs, &dirs, &name, &path, &mut told)?;
                 }
             }
+
+            told.tell(&scope);
 
             Ok(())
         })
@@ -3444,7 +3491,7 @@ impl App {
             before: exposed_before,
             edits,
             exposing,
-        } = self.prepare_change(changing, None).await?;
+        } = self.prepare_change(scope, changing, None).await?;
 
         let replacing = self
             .replacing(&name, &version, install.policy.current, false)
@@ -3466,14 +3513,14 @@ impl App {
                 switched = Some(replaced);
             }
 
-            let placed = self.expose(exposing).await?;
+            let placed = self.expose(scope, exposing).await?;
             self.db.install(install, placed).await
         }
         .await;
 
         match result {
             Ok(id) => {
-                self.clean_assets(Some(&name)).await;
+                self.clean_assets(scope, Some(&name)).await;
                 let carried = carried.into_iter().collect();
                 self.switched(scope, &name, &version, id, switched, carried)
                     .await;
@@ -3502,7 +3549,7 @@ impl App {
 
         // This comes first, since what is carried over is gone from there after.
         let gathered = match switched {
-            Some(switched) => self.gather_late(switched).await.map(Some),
+            Some(switched) => self.gather_late(scope, switched).await.map(Some),
             None => Ok(None),
         };
 
@@ -3519,7 +3566,9 @@ impl App {
         };
 
         if let Err(e) = result.await {
-            tracing::warn!("{name}: could not finish replacing what was in use before: {e:#}");
+            let warning =
+                format_args!("{name}: could not finish replacing what was in use before: {e:#}");
+            tell::warn(scope, warning, &e);
         }
     }
 
@@ -3535,13 +3584,15 @@ impl App {
         carried: Option<(Leaving, Carried)>,
     ) {
         if let Some(switched) = switched
-            && let Err(e) = self.put_back(switched).await
+            && let Err(e) = self.put_back(scope, switched).await
         {
-            tracing::warn!("could not put back what was in use before: {e:#}");
+            let warning = format_args!("could not put back what was in use before: {e:#}");
+            tell::warn(scope, warning, &e);
         }
 
-        if let Err(e) = self.restore(name, before, ready).await {
-            tracing::warn!("could not restore what was exposed before: {e:#}");
+        if let Err(e) = self.restore(scope, name, before, ready).await {
+            let warning = format_args!("could not restore what was exposed before: {e:#}");
+            tell::warn(scope, warning, &e);
         }
 
         self.uncarry(scope, carried).await;
@@ -3550,7 +3601,7 @@ impl App {
     /// Remove what is left of the assets of a package that there no longer are,
     /// or of those which are global. Whatever that is because of has already been
     /// done, so it does not fail if this does. Returns where they were.
-    async fn clean_assets(&self, package: Option<&str>) -> Vec<PathBuf> {
+    async fn clean_assets(&self, scope: &Scope, package: Option<&str>) -> Vec<PathBuf> {
         let result = async {
             let assets = self.db.assets().await?;
             let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
@@ -3562,7 +3613,9 @@ impl App {
         result.await.unwrap_or_else(|e| {
             let of = package.map(|package| format!(" of {package}"));
             let of = of.unwrap_or_default();
-            tracing::warn!("could not remove assets{of} that are no longer used: {e:#}");
+            let warning =
+                format_args!("could not remove assets{of} that are no longer used: {e:#}");
+            tell::warn(scope, warning, &e);
             Vec::new()
         })
     }
@@ -3613,8 +3666,9 @@ impl App {
         let edits = self
             .change(scope, install, &exposure, changes, None, force)
             .await?;
-        forgotten(name, &exposure.missing);
-        unused(name, version, &exposure.automatic);
+        forgotten(scope, name, &exposure.missing);
+        unused(scope, name, version, &exposure.automatic);
+        not_in_menu(scope, &exposure.left_out);
         Ok(edits)
     }
 
@@ -3703,7 +3757,7 @@ impl App {
             .await;
 
         // This is the one from before, or the new one if it did not work out.
-        self.clean_assets(Some(&install.name)).await;
+        self.clean_assets(scope, Some(&install.name)).await;
         result
     }
 
@@ -3732,7 +3786,7 @@ impl App {
             before,
             edits,
             exposing,
-        } = self.prepare_change(changing, picked).await?;
+        } = self.prepare_change(scope, changing, picked).await?;
 
         let given = self.given(install).await?;
         let replacing = self.replacing(name, version, policy.current, false).await?;
@@ -3746,7 +3800,7 @@ impl App {
                 switched = Some(self.replace(replacing, to).await?);
             }
 
-            let placed = self.expose(exposing).await?;
+            let placed = self.expose(scope, exposing).await?;
             let snapshot = switched.as_ref().and_then(Replaced::snapshot);
 
             self.db
@@ -3814,8 +3868,12 @@ impl App {
             .await?;
 
         for Missing { name, reason, .. } in &exposure.missing {
-            tracing::warn!("{name} is not exposed for now, since {reason}");
+            scope.warning(format_args!(
+                "{name} is not exposed for now, since {reason}"
+            ));
         }
+
+        not_in_menu(scope, &exposure.left_out);
 
         Ok(edits)
     }
@@ -4078,7 +4136,7 @@ impl App {
                     .await?;
 
                 if let Some(link) = link {
-                    self.tell_wine(env, &install.name, link, None, &entry.choices)
+                    self.tell_wine(scope, env, &install.name, link, None, &entry.choices)
                         .await?;
                 }
 
@@ -4300,7 +4358,7 @@ impl App {
                     let before = before.map(|(_, choices)| choices.clone());
                     let before = before.unwrap_or_default();
 
-                    self.tell_wine(env, package, link, Some(&before), &choices)
+                    self.tell_wine(scope, env, package, link, Some(&before), &choices)
                         .await?;
                 }
 
@@ -4557,7 +4615,7 @@ impl App {
     }
 
     /// List what packages are run by, which is all of them by default.
-    pub async fn list_entrypoints(&self, spec: Option<&str>) -> Result<Vec<Listed>> {
+    pub async fn list_entrypoints(&self, scope: &Scope, spec: Option<&str>) -> Result<Vec<Listed>> {
         let installs = match spec {
             Some(spec) => self.package(spec).await?,
             None => self.db.installs().await?,
@@ -4580,7 +4638,7 @@ impl App {
                     Ok(planned) => planned,
                     // The rest of it is still of use.
                     Err(e) => {
-                        tracing::warn!("{e:#}");
+                        tell::warn(scope, format_args!("{e:#}"), &e);
                         self.db.links(install.id).await?
                     }
                 };
@@ -4770,12 +4828,12 @@ impl App {
             .stage_exposed(self.stage_changes(), name, &nothing, &before)
             .await?;
 
-        let taken = self.take_away(install).await?;
+        let taken = self.take_away(scope, install).await?;
 
         // What is left behind if this is interrupted is replaced if the same
         // version is installed again.
         let result = async {
-            self.expose(exposing).await?;
+            self.expose(scope, exposing).await?;
             self.db.delete_install(name.clone(), version.clone()).await
         }
         .await;
@@ -4785,18 +4843,20 @@ impl App {
                 let fs = self.fs.clone();
 
                 if let Err(e) = run_blocking(move || taken.undo(&*fs)).await {
-                    tracing::warn!("could not put back what was in use: {e:#}");
+                    let warning = format_args!("could not put back what was in use: {e:#}");
+                    tell::warn(scope, warning, &e);
                 }
             }
 
-            if let Err(e) = self.restore(name, &before, &[]).await {
-                tracing::warn!("could not restore what was exposed before: {e:#}");
+            if let Err(e) = self.restore(scope, name, &before, &[]).await {
+                let warning = format_args!("could not restore what was exposed before: {e:#}");
+                tell::warn(scope, warning, &e);
             }
 
             return Err(e);
         }
 
-        let icons = self.clean_assets(Some(name)).await;
+        let icons = self.clean_assets(scope, Some(name)).await;
         edits.removed.extend(icons.into_iter().map(Removed::Icon));
         edits.removed.push(Removed::Directory(dir.clone()));
 
@@ -5259,11 +5319,10 @@ impl App {
         };
 
         if !Tag::parse(tag).versioned {
-            tracing::info!(
+            scope.note(format_args!(
                 "can't tell if there is anything newer than {} {}, since it is not a version",
-                install.name,
-                install.version
-            );
+                install.name, install.version
+            ));
             return Ok(None);
         }
 
@@ -5404,9 +5463,10 @@ struct Rehearsal {
 impl Rehearsal {
     /// Run on top of `fs` without changing it. What is there is locked right
     /// away, since it is copied before anything is done.
-    async fn new(fs: &Arc<dyn Filesystem>, dirs: &Dirs) -> Result<Self> {
+    async fn new(scope: &Scope, fs: &Arc<dyn Filesystem>, dirs: &Dirs) -> Result<Self> {
         let staged = StagedFs::new(fs.clone());
         let (fs, path) = (fs.clone(), dirs.lock.clone());
+        let waiting = scope.clone();
 
         let locked = run_blocking(move || {
             let context = || Message::Reading {
@@ -5416,7 +5476,7 @@ impl Rehearsal {
             // Locking it creates the file. Nothing else can have been running if
             // that is missing.
             match optional(fs.metadata(&path)).with_context(context)? {
-                Some(..) => take_lock(&*fs, &path).map(Some),
+                Some(..) => take_lock(&*fs, &path, || waiting.note(WAITING)).map(Some),
                 None => Ok(None),
             }
         })
@@ -5443,7 +5503,8 @@ async fn has_database(fs: &Arc<dyn Filesystem>, dirs: &Dirs) -> Result<bool> {
     .await
 }
 
-fn take_lock(fs: &dyn Filesystem, path: &Path) -> Result<Lock> {
+/// Take the lock at `path`, after telling that it is `waiting` if it has to.
+fn take_lock(fs: &dyn Filesystem, path: &Path, waiting: impl FnOnce()) -> Result<Lock> {
     let context = || Message::Locking {
         path: path.to_owned(),
     };
@@ -5452,9 +5513,15 @@ fn take_lock(fs: &dyn Filesystem, path: &Path) -> Result<Lock> {
         return Ok(lock);
     }
 
-    tracing::info!("waiting for another stuva to finish");
+    waiting();
     fs.lock(path).with_context(context)
 }
+
+/// What is told when what was carried over to another install can't be undone.
+const UNDOING: &str = "could not undo what was carried over to another install";
+
+/// What is told while another stuva holds the lock.
+const WAITING: &str = "waiting for another stuva to finish";
 
 /// How many files or directories are told about at once.
 const SHOWN: usize = 10;
@@ -5529,10 +5596,8 @@ fn recover(fs: &dyn Filesystem, staging: &Path) -> Result<()> {
 
 /// Undo having carried something over, which does not lose anything if it
 /// fails.
-fn undo(fs: &dyn Filesystem, carried: Carried) {
-    if let Err(e) = carried.undo(fs) {
-        tracing::warn!("could not undo what was carried over to another install: {e:#}");
-    }
+fn undo(fs: &dyn Filesystem, carried: Carried) -> Result<()> {
+    carried.undo(fs)
 }
 
 /// Group what is kept, what is ignored and what is undecided.
@@ -5674,7 +5739,7 @@ fn agreed(
 }
 
 /// Tell about what was decided on that is gone.
-fn forgotten(package: &str, missing: &[Missing]) {
+fn forgotten(scope: &Scope, package: &str, missing: &[Missing]) {
     for Missing {
         name,
         automatic,
@@ -5683,27 +5748,38 @@ fn forgotten(package: &str, missing: &[Missing]) {
     {
         match automatic {
             Some(..) => {
-                tracing::info!("{package}: the changes to {name} are gone, since {reason}");
+                scope.note(format_args!(
+                    "{package}: the changes to {name} are gone, since {reason}"
+                ));
             }
-            None => tracing::info!("{package}: the entrypoint {name} is gone, since {reason}"),
+            None => scope.note(format_args!(
+                "{package}: the entrypoint {name} is gone, since {reason}"
+            )),
         }
     }
 }
 
 /// Warn about what the user has told about files which makes no difference to
 /// an install.
-fn unused(package: &str, version: &str, automatic: &Applied) {
+fn unused(scope: &Scope, package: &str, version: &str, automatic: &Applied) {
     for Unused {
         classification,
         reason,
         ..
     } in &automatic.unused
     {
-        tracing::warn!(
+        scope.warning(format_args!(
             "{package}: {} as {} makes no difference to {version}, since {reason}",
             classification.path,
             classification.describe()
-        );
+        ));
+    }
+}
+
+/// Warn about what is not in the menu of applications.
+fn not_in_menu(scope: &Scope, left_out: &[String]) {
+    for warning in left_out {
+        scope.warning(warning);
     }
 }
 

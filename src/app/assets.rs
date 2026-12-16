@@ -165,7 +165,7 @@ impl App {
                         self.store_asset(&asset, &image).await?;
 
                         if let Err(e) = self.db.add_asset(asset.clone()).await {
-                            self.clean_assets(None).await;
+                            self.clean_assets(scope, None).await;
                             return Err(e);
                         }
 
@@ -239,7 +239,7 @@ impl App {
                 let package = before.address.package.as_deref();
 
                 if let Err(e) = result {
-                    self.clean_assets(package).await;
+                    self.clean_assets(scope, package).await;
                     return Err(e);
                 }
 
@@ -252,7 +252,7 @@ impl App {
                     Default::default()
                 };
 
-                self.clean_assets(package).await;
+                self.clean_assets(scope, package).await;
 
                 let renamed = if after.address == before.address {
                     String::new()
@@ -294,7 +294,8 @@ impl App {
 
                 let packages = users.into_iter().map(|(_, package, _)| package).collect();
                 let (edits, errors) = self.expose_all(scope, packages).await;
-                self.clean_assets(asset.address.package.as_deref()).await;
+                self.clean_assets(scope, asset.address.package.as_deref())
+                    .await;
 
                 let details = edits.iter().flat_map(Edits::describe).collect();
                 self.done_with(scope, format!("Removed {asset}"), details);

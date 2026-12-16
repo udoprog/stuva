@@ -15,6 +15,7 @@ use crate::db::FileRow;
 use crate::error::{Error, Message, Result};
 use crate::expose::desktop_runs;
 use crate::format::{Format, head_size, is_graphical};
+use crate::tell::Told;
 
 /// Directories which mean something to a strategy, so an archive with nothing
 /// but one of these at its root is not wrapped in a directory.
@@ -226,7 +227,7 @@ impl Tree {
 
     /// The structure of what has been unpacked to `dir`, as it is there now.
     /// What is gone or is something else by now is left out.
-    pub fn installed(fs: &dyn Filesystem, dir: &Path, files: &[FileRow]) -> Self {
+    pub fn installed(fs: &dyn Filesystem, dir: &Path, files: &[FileRow], told: &mut Told) -> Self {
         let mut tree = Self::default();
 
         for (index, row) in files.iter().enumerate() {
@@ -259,7 +260,7 @@ impl Tree {
                     .and_then(|file| file.take(head_size(name)).read_to_end(&mut head));
 
                 if let Err(e) = read {
-                    tracing::warn!("leaving out {}: {e}", full.display());
+                    told.warning(format_args!("leaving out {}: {e}", full.display()));
                     continue;
                 }
 

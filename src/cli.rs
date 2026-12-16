@@ -1098,7 +1098,7 @@ pub async fn run(opts: Opts, system: &System, scope: &Scope, ui: &Ui) -> Result<
     };
 
     let result = async {
-        let app = App::new(config, dirs, ui.clone(), system, telling).await?;
+        let app = App::new(config, dirs, ui.clone(), system, telling, scope).await?;
         let app = Arc::new(app);
         let recommend = opts.command.recommend();
         // It is as large as the largest command, which is too much for the stack.
@@ -1289,7 +1289,7 @@ async fn run_command(
             let _lock = app.lock(scope).await?;
 
             if class.is_none() && !reset {
-                let text = app.classes_at(&package, &path).await?;
+                let text = app.classes_at(scope, &package, &path).await?;
                 ui.close();
                 ui.print(&text);
                 return Ok(true);
@@ -1318,7 +1318,7 @@ async fn run_command(
         }
         Command::Info { packages } => {
             let installs = select(&app, &packages).await?;
-            let text = info::describe(&app, env, &installs).await?;
+            let text = info::describe(&app, scope, env, &installs).await?;
             ui.close();
             ui.print(&text);
             Ok(true)
@@ -1407,13 +1407,14 @@ async fn run_command(
                 Ok(true)
             }
             EntryCommand::Info { package, name } => {
-                let text = info::describe_entry(&app, env, package.as_deref(), &name).await?;
+                let text =
+                    info::describe_entry(&app, scope, env, package.as_deref(), &name).await?;
                 ui.close();
                 ui.print(&text);
                 Ok(true)
             }
             EntryCommand::Ls { package } => {
-                let listed = app.list_entrypoints(package.as_deref()).await?;
+                let listed = app.list_entrypoints(scope, package.as_deref()).await?;
                 let any = !listed.is_empty();
                 ui.close();
 

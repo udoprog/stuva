@@ -2,6 +2,7 @@
 //! made of, and why things are done in the order they are, is in
 //! [`crate::current`].
 
+use std::mem;
 use std::path::{Path, PathBuf};
 
 use because::Context as _;
@@ -16,7 +17,7 @@ use crate::db::{FileRow, Install, InstallId};
 use crate::error::{Error, Message, Result, fail};
 use crate::fs::optional;
 use crate::kept::{self, Conflict, Decision, Difference, Place, Rules};
-use crate::tell;
+use crate::tell::{self, Told};
 
 /// What is being switched is in, inside of [`STAGING`]. Below it is the name of
 /// the package, and then what is described by [`Switch`].
@@ -56,6 +57,8 @@ pub(super) struct Replacing {
     from: Option<Source>,
     /// The install that goes away, if the same version is installed again.
     again: Option<Source>,
+    /// What is told once it is replaced for real.
+    told: Told,
 }
 
 impl Replacing {
@@ -126,9 +129,9 @@ fn there(fs: &dyn Filesystem, current: &Path) -> Result<There> {
 }
 
 /// Tell about what came out of putting things back.
-fn tell(name: &str, notes: Vec<String>) {
+fn tell(told: &mut Told, name: &str, notes: Vec<String>) {
     for note in notes {
-        tracing::warn!("{name}: {note}");
+        told.warning(format_args!("{name}: {note}"));
     }
 }
 
@@ -273,9 +276,13 @@ impl App {
             });
         }
 
+        let mut told = Told::default();
+
         let from = match source {
             Some(install) if there == There::Dir => {
-                Some(self.settle(install.clone(), current).await?)
+                let (source, settled) = self.settle(install.clone(), current).await?;
+                told.append(settled);
+                Some(source)
             }
             _ => None,
         };
@@ -291,6 +298,7 @@ impl App {
             active: active.map(|active| active.id),
             from,
             again,
+            told,
         }))
     }
 
@@ -304,15 +312,16 @@ impl App {
     }
 
     /// Put what was saved in `current` back in the install it was made from.
-    async fn settle(&self, install: Install, current: PathBuf) -> Result<Source> {
+    async fn settle(&self, install: Install, current: PathBuf) -> Result<(Source, Told)> {
         let source = self.source(install).await?;
 
         let (fs, temporary) = (self.fs.clone(), self.temporary());
 
         run_blocking(move || {
+            let mut told = Told::default();
             let notes = gather(&*fs, &source.dir, &current, &source.base(), &temporary)?;
-            tell(&source.install.name, notes);
-            Ok(source)
+            tell(&mut told, &source.install.name, notes);
+            Ok((source, told))
         })
         .await
     }
@@ -336,7 +345,7 @@ impl App {
     }
 
     /// Replace `current`. If this fails it is as it was.
-    pub(super) async fn replace(&self, replacing: Replacing, to: Target) -> Result<Replaced> {
+    pub(super) async fn replace(&self, mut replacing: Replacing, to: Target) -> Result<Replaced> {
         let dir = self.switching(&replacing.name);
         let current = self.dirs.current(&replacing.name);
         let fs = self.fs.clone();
@@ -362,10 +371,12 @@ impl App {
                 })?;
 
             if let Some(e) = built.copied {
-                tracing::info!(
+                let note = format!(
                     "{}: using copies of its files, since there can't be hard links to them: {e}",
                     replacing.name
                 );
+
+                replacing.told.note(note);
             }
 
             Ok(Replaced {
@@ -387,7 +398,7 @@ impl App {
 
     /// Put back what was there before it was replaced, along with what has been
     /// saved since then.
-    pub(super) async fn put_back(&self, replaced: Replaced) -> Result<()> {
+    pub(super) async fn put_back(&self, scope: &Scope, replaced: Replaced) -> Result<()> {
         let Replaced {
             replacing,
             switch,
@@ -401,8 +412,11 @@ impl App {
             active,
             from,
             again,
+            told,
             ..
         } = replacing;
+
+        told.tell(scope);
 
         let installs = self.db.installs_of(&name).await?;
         let active = installs.iter().find(|i| Some(i.id) == active);
@@ -426,13 +440,13 @@ impl App {
         };
 
         let current = self.dirs.current(&abandoned.name);
-        let fs = self.fs.clone();
+        let (fs, scope) = (self.fs.clone(), scope.clone());
 
         run_blocking(move || {
             switch.undo(&*fs)?;
 
             if switch.was_placed(&*fs)? {
-                abandoned.save(&*fs, &switch, &current)?;
+                abandoned.save(&scope, &*fs, &switch, &current)?;
             }
 
             switch.discard(&*fs);
@@ -443,11 +457,19 @@ impl App {
 
     /// Gather what was saved in what was replaced while that was being done.
     /// Until this has been done it can't be removed.
-    pub(super) async fn gather_late(&self, replaced: Replaced) -> Result<Replaced> {
+    pub(super) async fn gather_late(
+        &self,
+        scope: &Scope,
+        mut replaced: Replaced,
+    ) -> Result<Replaced> {
+        mem::take(&mut replaced.replacing.told).tell(scope);
         let rules = self.db.rules(&replaced.replacing.name).await?;
         let (fs, temporary) = (self.fs.clone(), self.temporary());
+        let scope = scope.clone();
 
         run_blocking(move || {
+            let mut told = Told::default();
+
             let Replacing {
                 name, from, again, ..
             } = &replaced.replacing;
@@ -456,7 +478,7 @@ impl App {
                 && there(&*fs, old)? == There::Dir
             {
                 let notes = gather(&*fs, &from.dir, old, &from.base(), &temporary)?;
-                tell(name, notes);
+                tell(&mut told, name, notes);
             }
 
             // That is going away as well, so this is the last chance to keep
@@ -486,12 +508,11 @@ impl App {
                 }
 
                 let from = Place { dir, rows: files };
-                tell(
-                    name,
-                    kept::carry(&*fs, &late, from, to, Conflict::Beside)?.notes,
-                );
+                let carried = kept::carry(&*fs, &late, from, to, Conflict::Beside)?;
+                tell(&mut told, name, carried.notes);
             }
 
+            told.tell(&scope);
             Ok(replaced)
         })
         .await
@@ -539,7 +560,11 @@ impl App {
     }
 
     /// Move `current` aside, since the install in use is about to be removed.
-    pub(super) async fn take_away(&self, install: &Install) -> Result<Option<Switch>> {
+    pub(super) async fn take_away(
+        &self,
+        scope: &Scope,
+        install: &Install,
+    ) -> Result<Option<Switch>> {
         if !install.active || !install.through_current {
             return Ok(None);
         }
@@ -551,6 +576,7 @@ impl App {
             install.id.to_string(),
             install.version.clone(),
         );
+        let scope = scope.clone();
 
         run_blocking(move || match there(&*fs, &current)? {
             There::Nothing => Ok(None),
@@ -559,10 +585,10 @@ impl App {
                 Ok(Some(switch))
             }
             There::Other => {
-                tracing::warn!(
+                scope.warning(format_args!(
                     "leaving {} alone, since it is no longer what stuva put there",
                     current.display()
-                );
+                ));
                 Ok(None)
             }
         })
@@ -571,7 +597,7 @@ impl App {
 
     /// Finish or undo every switch that was interrupted. Returns the packages
     /// that it was undone for, which might expose something that is not there.
-    pub(super) async fn recover_switches(&self) -> Result<Vec<String>> {
+    pub(super) async fn recover_switches(&self, scope: &Scope) -> Result<Vec<String>> {
         let staging = self.dirs.packages.join(STAGING);
         let fs = self.fs.clone();
 
@@ -612,7 +638,7 @@ impl App {
             let context = || Message::Recovering { name: name.clone() };
 
             if self
-                .recover_switch(&name, dir)
+                .recover_switch(scope, &name, dir)
                 .await
                 .with_context(context)?
             {
@@ -623,7 +649,7 @@ impl App {
         Ok(undone)
     }
 
-    async fn recover_switch(&self, name: &str, dir: PathBuf) -> Result<bool> {
+    async fn recover_switch(&self, scope: &Scope, name: &str, dir: PathBuf) -> Result<bool> {
         let current = self.dirs.current(name);
 
         let switch = {
@@ -663,14 +689,16 @@ impl App {
             };
 
             let (fs, temporary) = (self.fs.clone(), self.temporary());
-            let name = name.to_owned();
+            let (name, scope) = (name.to_owned(), scope.clone());
 
             run_blocking(move || {
                 if let (Some(from), Some((_, old))) = (from, &switch.old)
                     && there(&*fs, old)? == There::Dir
                 {
+                    let mut told = Told::default();
                     let notes = gather(&*fs, &from.dir, old, &from.base(), &temporary)?;
-                    tell(&name, notes);
+                    tell(&mut told, &name, notes);
+                    told.tell(&scope);
                 }
 
                 switch.finish(&*fs)
@@ -694,13 +722,13 @@ impl App {
             name: name.to_owned(),
         };
 
-        let fs = self.fs.clone();
+        let (fs, scope) = (self.fs.clone(), scope.clone());
 
         run_blocking(move || {
             switch.undo(&*fs)?;
 
             if switch.was_placed(&*fs)? {
-                abandoned.save(&*fs, &switch, &current)?;
+                abandoned.save(&scope, &*fs, &switch, &current)?;
             }
 
             switch.discard(&*fs);
@@ -812,7 +840,13 @@ struct Abandoned {
 impl Abandoned {
     /// Save what programs have saved in what was made from it, which has been in
     /// use for a while. What they are run from by now is `current`.
-    fn save(&self, fs: &dyn Filesystem, switch: &Switch, current: &Path) -> Result<()> {
+    fn save(
+        &self,
+        scope: &Scope,
+        fs: &dyn Filesystem,
+        switch: &Switch,
+        current: &Path,
+    ) -> Result<()> {
         let is_dir = |path: &Path| Ok::<_, Error>(there(fs, path)? == There::Dir);
         let built = &switch.built();
         let found = there(fs, built)?;
@@ -861,18 +895,20 @@ impl Abandoned {
         };
 
         if let Some(into) = self.into.as_ref().filter(|_| !saved.is_empty()) {
-            tracing::warn!(
+            scope.warning(format_args!(
                 "{}: what was saved while switching to {}, which did not work, is in {} now: {}",
                 self.name,
                 self.version,
                 into.display(),
                 saved.join(", ")
-            );
+            ));
         }
 
         if stays && found == There::Dir {
+            let mut told = Told::default();
             let notes = gather(fs, &self.dir, built, &self.base, temporary)?;
-            tell(&self.name, notes);
+            tell(&mut told, &self.name, notes);
+            told.tell(scope);
         }
 
         Ok(())

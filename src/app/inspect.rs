@@ -17,6 +17,7 @@ use crate::report;
 use crate::source::Source;
 use crate::strategy;
 use crate::system::Env;
+use crate::tell::Told;
 use crate::tree::Tree;
 
 impl App {
@@ -67,7 +68,7 @@ impl App {
             });
         }
 
-        self.inspect_installed(&install).await
+        self.inspect_installed(scope, &install).await
     }
 
     async fn inspect_source(
@@ -141,11 +142,11 @@ impl App {
         Ok(installs.into_iter().max_by_key(|i| (i.active, i.activated)))
     }
 
-    async fn inspect_installed(&self, install: &Install) -> Result<String> {
+    async fn inspect_installed(&self, scope: &Scope, install: &Install) -> Result<String> {
         let dirs = self.dirs.clone();
         let theme = self.ui.out_theme();
 
-        self.describe_installed(install, move |described| {
+        self.describe_installed(scope, install, move |described| {
             let Described {
                 install,
                 tree,
@@ -161,7 +162,7 @@ impl App {
 
     /// Describe what the files at a path, or which match a pattern, are used as
     /// in what is installed.
-    pub async fn classes_at(&self, spec: &str, text: &str) -> Result<String> {
+    pub async fn classes_at(&self, scope: &Scope, spec: &str, text: &str) -> Result<String> {
         let installs = self.find(spec).await?;
 
         let install = installs
@@ -191,7 +192,7 @@ impl App {
 
         let theme = self.ui.out_theme();
 
-        self.describe_installed(&install, move |mut described| {
+        self.describe_installed(scope, &install, move |mut described| {
             let classes = &mut described.classes;
             classes.all.retain(|c| kept::covers(&of, c.path.as_str()));
 
@@ -210,6 +211,7 @@ impl App {
     /// Determine what the files in an install are used as.
     async fn describe_installed(
         &self,
+        scope: &Scope,
         install: &Install,
         describe: impl FnOnce(Described<'_>) -> String + Send + 'static,
     ) -> Result<String> {
@@ -226,8 +228,12 @@ impl App {
         let (fs, install) = (self.fs.clone(), install.clone());
         let heuristics = self.heuristics().await?.clone();
 
+        let scope = scope.clone();
+
         run_blocking(move || {
-            let tree = Tree::installed(&*fs, &dir, &files);
+            let mut told = Told::default();
+            let tree = Tree::installed(&*fs, &dir, &files, &mut told);
+            told.tell(&scope);
 
             let subject = Subject {
                 name: &install.name,

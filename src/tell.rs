@@ -32,6 +32,11 @@ impl Telling {
     /// Tell that something is done, followed by the details of it unless those
     /// are not wanted.
     pub(crate) fn done_with(self, scope: &Scope, text: impl Into<String>, details: Vec<Line>) {
+        scope.note(self.text(text, details));
+    }
+
+    /// What is told about something that is done.
+    fn text(self, text: impl Into<String>, details: Vec<Line>) -> String {
         let mut text = text.into();
 
         if self.dry_run {
@@ -45,7 +50,7 @@ impl Telling {
             }
         }
 
-        scope.note(text);
+        text
     }
 }
 
@@ -155,4 +160,67 @@ pub(crate) fn warn(scope: &Scope, warning: impl fmt::Display, error: &Error) -> 
     }
 
     warning
+}
+
+/// What is to be told, gathered where there is no scope to tell it in: in work
+/// that is tried out before it is done for real, or deep in blocking code.
+#[derive(Debug, Default)]
+#[must_use = "what is gathered is to be told"]
+pub(crate) struct Told {
+    said: Vec<Said>,
+}
+
+#[derive(Debug)]
+enum Said {
+    Note(String),
+    Warning(String, Vec<String>),
+}
+
+impl Told {
+    /// Something worth keeping, where nothing is wrong.
+    pub(crate) fn note(&mut self, note: impl fmt::Display) {
+        self.said.push(Said::Note(note.to_string()));
+    }
+
+    /// That something is done.
+    pub(crate) fn done(&mut self, telling: Telling, text: impl Into<String>) {
+        self.said.push(Said::Note(telling.text(text, Vec::new())));
+    }
+
+    /// A warning, where the work goes on regardless.
+    pub(crate) fn warning(&mut self, warning: impl fmt::Display) {
+        self.said
+            .push(Said::Warning(warning.to_string(), Vec::new()));
+    }
+
+    /// A warning, along with what can be done about it.
+    pub(crate) fn hinted(&mut self, warning: impl fmt::Display, hint: impl fmt::Display) {
+        let hints = vec![hint.to_string()];
+        self.said.push(Said::Warning(warning.to_string(), hints));
+    }
+
+    /// A warning about an error, with what can be done about it.
+    pub(crate) fn warn(&mut self, warning: impl fmt::Display, error: &Error) {
+        let hints = error::hints(error);
+        self.said.push(Said::Warning(warning.to_string(), hints));
+    }
+
+    /// Add what has been gathered elsewhere.
+    pub(crate) fn append(&mut self, mut other: Told) {
+        self.said.append(&mut other.said);
+    }
+
+    /// Tell all of it in `scope`.
+    pub(crate) fn tell(self, scope: &Scope) {
+        for said in self.said {
+            match said {
+                Said::Note(note) => scope.note(note),
+                Said::Warning(warning, hints) => {
+                    hints
+                        .into_iter()
+                        .fold(scope.warning(warning), |warning, hint| warning.hint(hint));
+                }
+            }
+        }
+    }
 }

@@ -90,6 +90,7 @@ impl App {
     /// or with another prefix. Each prefix has its own saves and settings.
     pub(super) async fn tell_wine(
         &self,
+        scope: &Scope,
         env: &Env,
         package: &str,
         link: &Link,
@@ -103,9 +104,9 @@ impl App {
 
         if !matches!(link.kind, LinkKind::Wine | LinkKind::WineWrapper) {
             if after.wine.is_some() || after.prefix.is_some() {
-                tracing::info!(
+                scope.note(format_args!(
                     "{name} is not run through Wine, so what was chosen for that is not used for now"
-                );
+                ));
             }
 
             return Ok(());
@@ -126,7 +127,7 @@ impl App {
         if link.kind == LinkKind::Wine
             && let Some(missing) = used_after.missing()
         {
-            tracing::warn!("{name} can't be run for now, since {missing}");
+            scope.warning(format_args!("{name} can't be run for now, since {missing}"));
         }
 
         let prefix = |choices: &Choices, used: &Used| {
@@ -158,24 +159,24 @@ impl App {
         let new = new.display();
 
         match old {
-            Some((true, old)) => tracing::warn!(
+            Some((true, old)) => drop(scope.warning(format_args!(
                 "{name} uses the prefix in {new} from now on, which does not have what was saved on the C: drive before; that still is in {}",
                 old.display()
-            ),
-            Some((false, old)) => tracing::info!(
+            ))),
+            Some((false, old)) => scope.note(format_args!(
                 "{name} uses the prefix in {new} from now on, instead of the one in {}",
                 old.display()
-            ),
+            )),
             None => {}
         }
 
         match other {
-            Some(Kind::Proton) => tracing::warn!(
+            Some(Kind::Proton) => drop(scope.warning(format_args!(
                 "{new} has been used with Proton, which keeps its C: drive in `pfx` in it, so {name} does not find what was saved there"
-            ),
-            Some(Kind::Wine) => tracing::warn!(
+            ))),
+            Some(Kind::Wine) => drop(scope.warning(format_args!(
                 "{new} has been used with Wine, while Proton keeps its C: drive in `pfx` in it, so {name} does not find what was saved with Wine"
-            ),
+            ))),
             None => {}
         }
 
@@ -258,7 +259,7 @@ impl App {
                 );
 
                 for (package, name) in users {
-                    tracing::info!("{name} in {package} still is run with {path}");
+                    scope.note(format_args!("{name} in {package} still is run with {path}"));
                     hint!(
                         scope,
                         "use `stuva entry edit {} {} --wine {RUNNERS}` to change that",

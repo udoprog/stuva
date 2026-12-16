@@ -197,7 +197,7 @@ async fn nothing_else_is_used_if_it_is_gone() {
     // It can still be used by its path once there is no name for it.
     let output = env.ok(&["wine", "remove", "wine-11"]).await;
     let expected = format!("vodka in vodka still is run with {wine}");
-    assert!(output.logged().ends_with(&[&expected]), "{output:#?}");
+    assert!(output.notes().ends_with(&[&expected]), "{output:#?}");
     let hint = "use `stuva entry edit vodka vodka --wine <wine|proton|NAME|PATH>` to change that";
     assert_eq!(output.hints(), [hint]);
     assert!(!output.stderr.contains("vodka-launcher"), "{output:#?}");
