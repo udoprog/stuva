@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use fanfare::App;
-use stuva::{Opts, System, Ui};
+use stuva::{Opts, System};
 
 fn main() -> ExitCode {
     let opts = Opts::parse();
@@ -25,8 +25,7 @@ fn main() -> ExitCode {
     let system = System::current();
 
     let code = runtime.block_on(app.run_async(async move |scope| {
-        let ui = Ui::new(&scope);
-        let ok = stuva::run(opts, &system, &scope, &ui).await?;
+        let ok = stuva::run(opts, &system, &scope).await?;
         Ok::<_, stuva::Error>(if ok {
             ExitCode::SUCCESS
         } else {

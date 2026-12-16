@@ -44,7 +44,7 @@ use std::sync::{Arc, Mutex};
 use clap::Parser;
 use fanfare::testing::{Described, DescribedResult, Recorder};
 use fanfare::{Report, Severity};
-use stuva::{Db, Opts, Runner, Stdin, System, Ui};
+use stuva::{Db, Opts, Runner, Stdin, System};
 use terrarium::{Filesystem, MemoryFs};
 use tracing::Level;
 use tracing::instrument::WithSubscriber;
@@ -510,15 +510,13 @@ impl Env {
             }
         }
 
-        let ui = Ui::new(&recorder);
-
         let logs = Targets::new()
             .with_default(Level::WARN)
             .with_target("stuva", Level::INFO);
         let subscriber =
             tracing_subscriber::registry().with(recorder.log_layer().with_filter(logs));
 
-        let (ok, ended) = match stuva::run(opts, &system, &recorder, &ui)
+        let (ok, ended) = match stuva::run(opts, &system, &recorder)
             .with_subscriber(subscriber)
             .await
         {
@@ -526,7 +524,6 @@ impl Env {
             Err(error) => (false, Some(stuva::errors().report(&error))),
         };
 
-        drop(ui);
         let described = recorder.end();
 
         // As the run would show it, which is not again for a task or step.

@@ -1,8 +1,7 @@
 //! Feedback while work is in progress.
 //!
-//! Transitional: [`Ui`] is a bridge from what stuva prints onto the fanfare
-//! [`Scope`] that it is given. Pickers are drawn here, while fanfare leaves the
-//! terminal to them.
+//! The pickers are drawn here, while fanfare leaves the terminal to them, along
+//! with the look of what stuva prints and describes itself.
 
 mod picker;
 mod render;
@@ -14,9 +13,7 @@ pub use self::theme::{Role, Theme};
 use std::io::{self, IsTerminal};
 use std::time::Duration;
 
-use fanfare::{Data, Scope, Stream};
-
-use crate::error::Error;
+use fanfare::{Scope, Stream};
 
 /// What a line that is written tells.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,42 +94,9 @@ fn theme(scope: &Scope) -> Theme {
     Theme::new(scope.is_colored(Stream::Stderr))
 }
 
-/// A handle to what is shown to the user.
-#[derive(Clone)]
-pub struct Ui {
-    scope: Scope,
-    out_theme: Theme,
-}
-
-impl Ui {
-    /// Report to `scope`.
-    pub fn new(scope: &Scope) -> Self {
-        Self {
-            scope: scope.clone(),
-            out_theme: Theme::new(scope.is_colored(Stream::Stdout)),
-        }
-    }
-
-    /// Write the result of a command.
-    pub(crate) fn print(&self, text: &str) {
-        self.print_bytes(text.as_bytes());
-    }
-
-    /// The same for what does not have to be text, such as paths.
-    pub(crate) fn print_bytes(&self, data: &[u8]) {
-        self.scope.print(Data::new(data));
-    }
-
-    /// The theme of what is written to standard output, for [`Ui::print`].
-    pub(crate) fn out_theme(&self) -> Theme {
-        self.out_theme
-    }
-
-    /// Show an error without ending the run, along with what caused it and what
-    /// can be done about it.
-    pub fn error(&self, error: &Error) {
-        crate::tell::error(&self.scope, error);
-    }
+/// The theme of what is printed to standard output.
+pub(crate) fn out_theme(scope: &Scope) -> Theme {
+    Theme::new(scope.is_colored(Stream::Stdout))
 }
 
 /// Make text from elsewhere safe to write to a terminal.

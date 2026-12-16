@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use clap::builder::{NonEmptyStringValueParser, TypedValueParser};
 use clap::{ArgAction, Args, Parser, Subcommand};
-use fanfare::{Cell, Scope, Table};
+use fanfare::{Cell, Data, Scope, Table};
 use terrarium::Capabilities;
 
 use crate::app::capabilities::Recommend;
@@ -30,7 +30,7 @@ use crate::platform::Platform;
 use crate::source::Source;
 use crate::system::{Env, System};
 use crate::tell::{self, Telling};
-use crate::ui::{Ui, sanitize};
+use crate::ui::{self, sanitize};
 use crate::uri::Uri;
 use crate::wine::{Origin, VARIABLE, Wines};
 
@@ -1053,7 +1053,7 @@ impl IdentityArgs {
 
 /// Run a command. What it returns is whether everything went well, with
 /// anything that did not having been written.
-pub async fn run(opts: Opts, system: &System, scope: &Scope, ui: &Ui) -> Result<bool> {
+pub async fn run(opts: Opts, system: &System, scope: &Scope) -> Result<bool> {
     let env = &system.env;
     let config = Config::load(&*system.fs, &env.config_file()?)?;
     let dirs = Dirs::new(env, &config)?;
@@ -1070,7 +1070,7 @@ pub async fn run(opts: Opts, system: &System, scope: &Scope, ui: &Ui) -> Result<
         Command::Path { uri } => {
             let mut path = resolve(&dirs, uri)?.into_os_string();
             path.push("\n");
-            ui.print_bytes(path.as_bytes());
+            scope.print(Data::new(path.as_bytes()));
             return Ok(true);
         }
         Command::Paths => {
@@ -1096,11 +1096,11 @@ pub async fn run(opts: Opts, system: &System, scope: &Scope, ui: &Ui) -> Result<
     };
 
     let result = async {
-        let app = App::new(config, dirs, ui.clone(), system, telling, scope).await?;
+        let app = App::new(config, dirs, ui::out_theme(scope), system, telling, scope).await?;
         let app = Arc::new(app);
         let recommend = opts.command.recommend();
         // It is as large as the largest command, which is too much for the stack.
-        let ok = Box::pin(run_command(opts.command, app.clone(), system, scope, ui)).await?;
+        let ok = Box::pin(run_command(opts.command, app.clone(), system, scope)).await?;
         Ok(Box::pin(app.settle_capabilities(scope, env, recommend)).await? && ok)
     }
     .await;
@@ -1117,7 +1117,6 @@ async fn run_command(
     app: Arc<App>,
     system: &System,
     scope: &Scope,
-    ui: &Ui,
 ) -> Result<bool> {
     let (fs, env) = (&*system.fs, &system.env);
 
@@ -1181,7 +1180,7 @@ async fn run_command(
             let options = identity.options(false)?;
             let _lock = app.lock(scope).await?;
             let text = app.inspect(scope, &source, env, &options).await?;
-            ui.print(&text);
+            scope.print(Data::new(text));
             Ok(true)
         }
         Command::Pick {
@@ -1287,7 +1286,7 @@ async fn run_command(
 
             if class.is_none() && !reset {
                 let text = app.classes_at(scope, &package, &path).await?;
-                ui.print(&text);
+                scope.print(Data::new(text));
                 return Ok(true);
             }
 
@@ -1319,7 +1318,7 @@ async fn run_command(
         Command::Info { packages } => {
             let installs = select(&app, &packages).await?;
             let text = info::describe(&app, scope, env, &installs).await?;
-            ui.print(&text);
+            scope.print(Data::new(text));
             Ok(true)
         }
         Command::Use {
@@ -1408,7 +1407,7 @@ async fn run_command(
             EntryCommand::Info { package, name } => {
                 let text =
                     info::describe_entry(&app, scope, env, package.as_deref(), &name).await?;
-                ui.print(&text);
+                scope.print(Data::new(text));
                 Ok(true)
             }
             EntryCommand::Ls { package } => {
@@ -1486,7 +1485,7 @@ async fn run_command(
                 FilesCommand::Forget { package, paths, .. } => (package, paths, None, false),
                 FilesCommand::Info { package, paths } => {
                     let text = info::files(&app, &package, &paths).await?;
-                    ui.print(&text);
+                    scope.print(Data::new(text));
                     return Ok(true);
                 }
                 FilesCommand::Ls { packages } => {
@@ -1651,7 +1650,7 @@ async fn run_command(
                 ok &= clean;
             }
 
-            ui.print(&out);
+            scope.print(Data::new(out));
 
             let name = match changed.len() {
                 0 => None,
@@ -1778,7 +1777,7 @@ async fn run_command(
         Command::Login { with_token, status } => {
             if status {
                 let text = app.login_status(scope).await?;
-                ui.print(&text);
+                scope.print(Data::new(text));
             } else {
                 app.login(scope, env, with_token).await?;
             }
@@ -1788,13 +1787,13 @@ async fn run_command(
             app.logout(scope, env).await?;
             Ok(true)
         }
-        Command::Asset { command } => Box::pin(run_asset(command, &app, env, scope, ui)).await,
-        Command::Recipe { command } => Box::pin(run_recipe(command, &app, env, scope, ui)).await,
+        Command::Asset { command } => Box::pin(run_asset(command, &app, env, scope)).await,
+        Command::Recipe { command } => Box::pin(run_recipe(command, &app, env, scope)).await,
         Command::Path { uri } if Address::parse(&uri).is_some() => {
             let asset = app.asset(&uri).await?;
             let mut path = app.dirs.asset(&asset).into_os_string();
             path.push("\n");
-            ui.print_bytes(path.as_bytes());
+            scope.print(Data::new(path.as_bytes()));
             Ok(true)
         }
         // Dealt with above, since they need none of the rest.
@@ -1803,13 +1802,7 @@ async fn run_command(
 }
 
 /// Run one of the commands for what the user has added.
-async fn run_asset(
-    command: AssetCommand,
-    app: &App,
-    env: &Env,
-    scope: &Scope,
-    ui: &Ui,
-) -> Result<bool> {
+async fn run_asset(command: AssetCommand, app: &App, env: &Env, scope: &Scope) -> Result<bool> {
     match command {
         AssetCommand::Add { path, name, .. } => {
             let _lock = app.lock(scope).await?;
@@ -1826,7 +1819,7 @@ async fn run_asset(
         }
         AssetCommand::Info { asset } => {
             let text = info::describe_asset(app, &asset).await?;
-            ui.print(&text);
+            scope.print(Data::new(text));
             Ok(true)
         }
         AssetCommand::Ls { package } => {
@@ -1867,13 +1860,7 @@ async fn run_asset(
 }
 
 /// Run one of the commands for recipes.
-async fn run_recipe(
-    command: RecipeCommand,
-    app: &App,
-    env: &Env,
-    scope: &Scope,
-    ui: &Ui,
-) -> Result<bool> {
+async fn run_recipe(command: RecipeCommand, app: &App, env: &Env, scope: &Scope) -> Result<bool> {
     match command {
         RecipeCommand::Ls => {
             let recipes = app.recipes().await?;
@@ -1891,11 +1878,11 @@ async fn run_recipe(
                 .column("state")
                 .column("description");
             print_table(scope, table, rows);
-            ui.print(&info::recipe_problems(&recipes));
+            scope.print(Data::new(info::recipe_problems(&recipes)));
         }
         RecipeCommand::Show { name } => {
-            let text = info::describe_recipe(app.recipes().await?.get(&name)?, ui.out_theme())?;
-            ui.print(&text);
+            let text = info::describe_recipe(app.recipes().await?.get(&name)?, app.out_theme)?;
+            scope.print(Data::new(text));
         }
         // Nothing has to be locked while it is being edited.
         RecipeCommand::Edit { name, from, .. } => {

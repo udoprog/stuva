@@ -177,7 +177,6 @@ pub use crate::error::{Error, errors};
 pub use crate::system::{
     Edited, Editor, Env, RealEditor, RealRunner, RealStdin, Runner, Stdin, System,
 };
-pub use crate::ui::Ui;
 
 /// The version of releases, which are built with it set.
 const VERSION: &str = match option_env!("STUVA_VERSION") {
@@ -191,11 +190,11 @@ const VERSION: &str = match option_env!("STUVA_VERSION") {
 /// It ends as soon as the user asks it to stop. Work which blocks can't be
 /// stopped, so it is not waited for, and what it leaves behind is cleaned up the
 /// next time around.
-pub async fn run(opts: Opts, system: &System, scope: &Scope, ui: &Ui) -> Result<bool, Error> {
+pub async fn run(opts: Opts, system: &System, scope: &Scope) -> Result<bool, Error> {
     let interrupt = scope.interrupt();
 
     tokio::select! {
-        result = cli::run(opts, system, scope, ui) => result,
+        result = cli::run(opts, system, scope) => result,
         () = interrupt.wait_async() => Err(Error::from(error::Message::Interrupted)),
     }
 }

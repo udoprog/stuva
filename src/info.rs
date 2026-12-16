@@ -284,7 +284,7 @@ pub async fn describe(app: &App, scope: &Scope, env: &Env, installs: &[Install])
             in_use.rarely(app, &mut hints, replaceable).await?;
         }
 
-        hints.write(&mut out, app.ui.out_theme())?;
+        hints.write(&mut out, app.out_theme)?;
     }
 
     Ok(out)
@@ -857,7 +857,7 @@ pub async fn describe_entry(
         );
     }
 
-    hints.write(&mut out, app.ui.out_theme())?;
+    hints.write(&mut out, app.out_theme)?;
     Ok(out)
 }
 
@@ -920,7 +920,7 @@ pub async fn describe_asset(app: &App, text: &str) -> Result<String> {
         format!("stuva asset edit {asset} --path <PATH>"),
     );
     hints.add("remove it", format!("stuva asset rm {asset}"));
-    hints.write(&mut out, app.ui.out_theme())?;
+    hints.write(&mut out, app.out_theme)?;
     Ok(out)
 }
 

@@ -68,7 +68,7 @@ use crate::strategy::{self, Area, Link, LinkKind, Outcome, Plan};
 use crate::system::{Editor, Env, Runner, Stdin, System};
 use crate::tell::{self, Progress, Telling, Told, counted};
 use crate::tree::{NodeKind, Tree, confine};
-use crate::ui::{self, Ui};
+use crate::ui::{self, Theme};
 use crate::unpack::{self, Change};
 use crate::version;
 use crate::wine::Used;
@@ -422,7 +422,8 @@ impl Pruned {
 pub struct App {
     pub config: Config,
     pub dirs: Dirs,
-    pub ui: Ui,
+    /// What what is printed looks like.
+    pub out_theme: Theme,
     pub telling: Telling,
     pub db: Db,
     pub host: Host,
@@ -455,7 +456,7 @@ impl App {
     pub async fn new(
         config: Config,
         dirs: Dirs,
-        ui: Ui,
+        out_theme: Theme,
         system: &System,
         telling: Telling,
         scope: &Scope,
@@ -519,7 +520,7 @@ impl App {
             host,
             config,
             dirs,
-            ui,
+            out_theme,
             telling,
             db,
             heuristics: Arc::default(),
@@ -1726,7 +1727,7 @@ impl App {
             }
             None => {
                 let text = "use `stuva login` to raise the rate limit";
-                hint = format!("{}\n", hint::painted(text, self.ui.out_theme()));
+                hint = format!("{}\n", hint::painted(text, self.out_theme));
                 String::from("not authenticated")
             }
         };

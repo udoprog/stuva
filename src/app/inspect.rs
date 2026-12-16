@@ -92,7 +92,7 @@ impl App {
                 } = self.inspect_resolved(resolved, options, scope).await?;
 
                 let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
-                let theme = self.ui.out_theme();
+                let theme = self.out_theme;
                 let heuristics = self.heuristics().await?.clone();
 
                 let text = run_blocking(move || {
@@ -144,7 +144,7 @@ impl App {
 
     async fn inspect_installed(&self, scope: &Scope, install: &Install) -> Result<String> {
         let dirs = self.dirs.clone();
-        let theme = self.ui.out_theme();
+        let theme = self.out_theme;
 
         self.describe_installed(scope, install, move |described| {
             let Described {
@@ -190,7 +190,7 @@ impl App {
             }
         }
 
-        let theme = self.ui.out_theme();
+        let theme = self.out_theme;
 
         self.describe_installed(scope, &install, move |mut described| {
             let classes = &mut described.classes;
