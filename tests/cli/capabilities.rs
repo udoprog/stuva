@@ -4,7 +4,7 @@
 
 use crate::fixtures::{Item, program, tar_gz, target};
 use crate::server::Asset;
-use crate::{Env, Way};
+use crate::{Env, Executable, Way};
 
 const BOTH: &str = "cap_net_admin,cap_net_raw";
 const NAMES: &str = "cap_net_admin, cap_net_raw";

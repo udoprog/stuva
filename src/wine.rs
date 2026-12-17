@@ -12,6 +12,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 
 use because::Context;
+use terrarium::unix::MetadataExt;
 use terrarium::{self, Filesystem};
 
 use crate::dirs::Dirs;
@@ -359,7 +360,7 @@ impl Wines {
             Some(Runner::Proton) => first(Kind::Proton),
             Some(Runner::Path(path)) => {
                 let path = Path::new(path);
-                let there = target(fs, path).is_some_and(|metadata| metadata.executable);
+                let there = target(fs, path).is_some_and(|metadata| metadata.executable());
 
                 return Used {
                     kind: Some(Kind::of(path)),
@@ -492,11 +493,11 @@ pub fn check(fs: &dyn Filesystem, env: &Env, path: &Path) -> Result<PathBuf> {
         fail!(Message::NothingThere { path });
     };
 
-    let metadata = fs.metadata(&resolved).with_context(context)?;
+    let metadata = fs.symlink_metadata(&resolved).with_context(context)?;
 
-    match metadata.kind {
+    match metadata.kind() {
         terrarium::Kind::Dir => fail!(Message::WineDirectory { path }),
-        terrarium::Kind::File if metadata.executable => Ok(path),
+        terrarium::Kind::File if metadata.executable() => Ok(path),
         _ => fail!(Message::NotExecutable { path }),
     }
 }
@@ -531,8 +532,8 @@ pub fn check_prefix(
         path.clone_from(&resolved);
     }
 
-    match optional(fs.metadata(&resolved)) {
-        Ok(Some(metadata)) if metadata.kind != terrarium::Kind::Dir => {
+    match optional(fs.symlink_metadata(&resolved)) {
+        Ok(Some(metadata)) if metadata.kind() != terrarium::Kind::Dir => {
             fail!(Message::NotDirectory { path })
         }
         Ok(..) => Ok(path),
@@ -653,15 +654,15 @@ fn is_file(fs: &dyn Filesystem, path: &Path) -> bool {
 }
 
 fn target(fs: &dyn Filesystem, path: &Path) -> Option<terrarium::Metadata> {
-    let metadata = fs.metadata(&fs.canonicalize(path).ok()?).ok()?;
-    (metadata.kind == terrarium::Kind::File).then_some(metadata)
+    let metadata = fs.symlink_metadata(&fs.canonicalize(path).ok()?).ok()?;
+    (metadata.kind() == terrarium::Kind::File).then_some(metadata)
 }
 
 /// Where a program is, going by `PATH`.
 pub fn in_path(fs: &dyn Filesystem, env: &Env, name: &OsStr) -> Option<PathBuf> {
     std::env::split_paths(env.var("PATH")?)
         .map(|dir| absolute(env, &dir.join(name)))
-        .find(|path| target(fs, path).is_some_and(|metadata| metadata.executable))
+        .find(|path| target(fs, path).is_some_and(|metadata| metadata.executable()))
 }
 
 /// The path of every Proton, starting with the one that goes before the others.
@@ -671,8 +672,8 @@ pub fn in_path(fs: &dyn Filesystem, env: &Env, name: &OsStr) -> Option<PathBuf> 
 fn protons(fs: &dyn Filesystem, dirs: &Dirs) -> Vec<PathBuf> {
     let steam = dirs.steam.iter().find(|dir| {
         let apps = fs.canonicalize(&dir.join("steamapps"));
-        apps.and_then(|dir| fs.metadata(&dir))
-            .is_ok_and(|metadata| metadata.kind == terrarium::Kind::Dir)
+        apps.and_then(|dir| fs.symlink_metadata(&dir))
+            .is_ok_and(|metadata| metadata.kind() == terrarium::Kind::Dir)
     });
 
     let mut libraries = vec![dirs.system_steam.clone().into_os_string()];
@@ -695,7 +696,7 @@ fn protons(fs: &dyn Filesystem, dirs: &Dirs) -> Vec<PathBuf> {
             let mut dir = library.clone();
             dir.push(inside);
 
-            for entry in fs.read_dir(Path::new(&dir)).unwrap_or_default() {
+            for entry in crate::fs::read_dir(fs, Path::new(&dir)).unwrap_or_default() {
                 let Some(name) = entry.path.file_name() else {
                     continue;
                 };

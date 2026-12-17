@@ -164,7 +164,7 @@ impl Recipes {
         fs: &dyn Filesystem,
         dir: &Path,
     ) -> Result<Self> {
-        let entries = optional(fs.read_dir(dir))
+        let entries = optional(crate::fs::read_dir(fs, dir))
             .with_context(|| Message::Reading {
                 path: dir.to_owned(),
             })?

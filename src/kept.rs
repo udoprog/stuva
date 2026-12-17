@@ -799,8 +799,8 @@ fn at(dir: &Path, path: &str) -> PathBuf {
 
 /// What there is at a path, if there is anything.
 fn find(fs: &dyn Filesystem, path: &Path) -> Result<Option<Kind>> {
-    match fs.metadata(path) {
-        Ok(metadata) => Ok(Some(metadata.kind)),
+    match fs.symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata.kind())),
         Err(e)
             if matches!(
                 e.kind(),
@@ -902,7 +902,7 @@ pub fn place(fs: &dyn Filesystem, from: &Path, to: &Path) -> Result<()> {
         path: to.to_owned(),
     };
 
-    if fs.metadata(from).with_context(context)?.kind == Kind::Symlink {
+    if fs.symlink_metadata(from).with_context(context)?.kind() == Kind::Symlink {
         let target = fs.read_link(from).with_context(context)?;
         return fs.symlink(&target, to).with_context(context);
     }

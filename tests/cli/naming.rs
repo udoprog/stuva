@@ -321,7 +321,7 @@ async fn failing_leaves_nothing_behind() {
         let env = Env::new().await;
         env.kit("1.0", KIT);
 
-        env.fs.fail(after, 1);
+        let _ = env.fs.fail(after, 1);
         let output = env
             .run(&[
                 "install",
@@ -334,7 +334,7 @@ async fn failing_leaves_nothing_behind() {
                 "tools/run",
             ])
             .await;
-        env.fs.fail(0, 0);
+        let _ = env.fs.fail(0, 0);
 
         if output.ok {
             assert_eq!(env.commands(), ["app", "run"]);

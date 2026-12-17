@@ -536,9 +536,9 @@ async fn failing_restores_everything() {
         let wines_before = env.ok(&["wine", "list"]).await.stdout;
         let assets_before = env.ok(&["asset", "list"]).await.stdout;
 
-        env.fs.fail(after, 1);
+        let _ = env.fs.fail(after, 1);
         let output = env.run(&["rename", "old", "new"]).await;
-        env.fs.fail(0, 0);
+        let _ = env.fs.fail(0, 0);
 
         if output.ok {
             assert!(env.exists(env.package("new/current/bin/app.exe")));

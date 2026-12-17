@@ -45,6 +45,7 @@ use clap::Parser;
 use fanfare::testing::{Described, DescribedResult, Recorder};
 use fanfare::{Report, Severity};
 use stuva::{Db, Opts, Runner, Stdin, System};
+use terrarium::unix::MetadataExt;
 use terrarium::{Filesystem, MemoryFs};
 use tracing::Level;
 use tracing::instrument::WithSubscriber;
@@ -375,12 +376,11 @@ impl Env {
 
         fs.read_dir(&package)
             .ok()?
-            .into_iter()
-            .map(|entry| entry.path)
+            .map(|entry| entry.unwrap().path())
             .filter(|dir| *dir != current)
             .map(|dir| {
                 let others = |path: &PathBuf| current.join(path.strip_prefix(&dir).unwrap());
-                let id = |path: &Path| fs.metadata(path).ok().map(|m| m.id);
+                let id = |path: &Path| fs.symlink_metadata(path).ok().map(|m| m.id());
                 let files = self.fs.list(&dir);
 
                 // The program of the version goes before other files, which can
@@ -430,7 +430,7 @@ impl Env {
             return;
         }
 
-        let executable = self.fs.metadata(path).is_ok_and(|m| m.executable);
+        let executable = self.fs.symlink_metadata(path).is_ok_and(|m| m.executable());
         let path = self.fs.canonicalize(path).unwrap_or(path.to_owned());
         let temporary = path.with_extension("saving");
         self.fs.put(&temporary, data.as_ref()).unwrap();
@@ -759,8 +759,11 @@ async fn life_cycle() {
     assert_eq!(env.read(env.path("share/man/man1/tool.1")), b".TH A 1\n");
     assert_eq!(env.read(env.path("bin/tool")), program("1.0.0"));
 
-    let metadata = env.fs.metadata(&env.package("tool/1.0.0/tool")).unwrap();
-    assert!(metadata.executable);
+    let metadata = env
+        .fs
+        .symlink_metadata(&env.package("tool/1.0.0/tool"))
+        .unwrap();
+    assert!(metadata.executable());
 
     let output = env.ok(&["install", "owner/tool"]).await;
     assert!(output.stderr.contains("already installed"));
@@ -1172,7 +1175,7 @@ async fn prefix_with_scripts() {
         );
         let program = env.finds(&format!("bin/{name}"), "stuva_program");
         assert_eq!(Path::new(&program), env.unpacked(&real));
-        assert!(env.fs.metadata(&path).unwrap().executable);
+        assert!(env.fs.symlink_metadata(&path).unwrap().executable());
     }
 
     let link = env.package("tool/1.0/bin/alias");
@@ -1347,7 +1350,7 @@ where
         env.release("tool", "1.0");
         env.ok(&["install", "owner/tool"]).await;
         env.release("tool", "2.0");
-        env.fs.fail(after, times);
+        let _ = env.fs.fail(after, times);
 
         if f(env, after).await {
             // Make sure that something did fail up until now.
@@ -1361,7 +1364,7 @@ where
 async fn updating_can_be_retried() {
     failing(20, usize::MAX, |env, after| async move {
         let output = env.run(&["update"]).await;
-        env.fs.fail(0, 0);
+        let _ = env.fs.fail(0, 0);
 
         // There is a version which works no matter what.
         assert!(env.exists(env.path("bin/tool")), "{after}: {output:#?}");
@@ -1385,7 +1388,7 @@ async fn failed_updates_are_undone() {
     failing(20, 1, |env, after| async move {
         let before = env.fs.list(env.path("bin"));
         let output = env.run(&["update"]).await;
-        env.fs.fail(0, 0);
+        let _ = env.fs.fail(0, 0);
 
         let installed = env.ok(&["list"]).await.stdout;
         let verified = env.ok(&["verify"]).await.stdout;
@@ -1412,7 +1415,7 @@ async fn failed_updates_are_undone() {
 async fn failed_replacements_are_undone() {
     failing(20, 1, |env, after| async move {
         let output = env.run(&["install", "owner/tool@v1.0", "--force"]).await;
-        env.fs.fail(0, 0);
+        let _ = env.fs.fail(0, 0);
 
         assert_eq!(env.bin(), pairs(&[("tool", "tool/1.0/tool")]), "{after}");
         let verified = env.run(&["verify"]).await.stdout;
@@ -1438,9 +1441,9 @@ async fn failed_switches_are_undone() {
     let mut failed = 0;
 
     for after in 0..40 {
-        env.fs.fail(after, 1);
+        let _ = env.fs.fail(after, 1);
         let output = env.run(&["use", "tool@1.0"]).await;
-        env.fs.fail(0, 0);
+        let _ = env.fs.fail(0, 0);
         env.ok(&["verify"]).await;
 
         if output.ok {
@@ -1459,7 +1462,7 @@ async fn failed_switches_are_undone() {
 async fn removing_can_be_retried() {
     failing(2, usize::MAX, |env, _| async move {
         let output = env.run(&["remove", "tool"]).await;
-        env.fs.fail(0, 0);
+        let _ = env.fs.fail(0, 0);
 
         env.ok(&["install", "owner/tool@v1.0", "--force"]).await;
         assert_eq!(env.ok(&["verify"]).await.stdout, "tool 1.0: ok\n");
@@ -1712,9 +1715,9 @@ async fn failing_to_remove_old_versions_does_not_fail_updates() {
         env.ok(&["install", "owner/tool"]).await;
         env.release("tool", "2.0");
 
-        env.fs.fail(after, 1);
+        let _ = env.fs.fail(after, 1);
         let output = env.run(&["update"]).await;
-        env.fs.fail(0, 0);
+        let _ = env.fs.fail(0, 0);
 
         // Otherwise it was the update itself that failed.
         if output.stderr.contains("Installed tool 2.0") {
@@ -1903,8 +1906,8 @@ async fn windows_is_asked_about_once() {
     assert!(script.contains("\ngraphical=no\n"), "{script}");
     let launcher = env.text("bin/vodka-launcher");
     assert!(launcher.contains("\ngraphical=yes\n"), "{launcher}");
-    let metadata = env.fs.metadata(&env.path("bin/vodka")).unwrap();
-    assert!(metadata.executable);
+    let metadata = env.fs.symlink_metadata(&env.path("bin/vodka")).unwrap();
+    assert!(metadata.executable());
 
     // Neither is asked about again, whatever is done with it.
     for args in [&args[..], &["install", "owner/vodka", "--force"]] {
@@ -2167,4 +2170,16 @@ fn aligned(rows: Vec<Vec<String>>) -> String {
         out.push('\n');
         out
     })
+}
+
+/// Making a file in memory executable or not.
+trait Executable {
+    fn set_executable(&self, path: impl AsRef<Path>, executable: bool) -> io::Result<()>;
+}
+
+impl Executable for MemoryFs {
+    fn set_executable(&self, path: impl AsRef<Path>, executable: bool) -> io::Result<()> {
+        let mode = if executable { 0o755 } else { 0o644 };
+        self.set_mode(path.as_ref(), mode)
+    }
 }

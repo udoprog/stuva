@@ -7,7 +7,7 @@ use std::path::Path;
 use kolli::rpm::FileFlags;
 use kolli::{deb, msi, msix, rpm};
 use roxmltree::Document;
-use terrarium::{Filesystem, ReadFile};
+use terrarium::{File, Filesystem};
 
 use super::error::{Error, Kind};
 use super::{Archive, Entry, EntryKind, MAX_PACKAGE_MEMORY, Selection};
@@ -15,7 +15,7 @@ use crate::identify::{is_any_arch, package_arch};
 use crate::platform::{Arch, Host, Platform};
 
 type Result<T> = core::result::Result<T, Error>;
-type Input = BufReader<Box<dyn ReadFile>>;
+type Input = BufReader<File>;
 
 /// Set for a file of an msi which is next to it rather than in a cabinet.
 const MSI_NONCOMPRESSED: u16 = 0x2000;

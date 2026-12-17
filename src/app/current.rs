@@ -112,11 +112,11 @@ fn there(fs: &dyn Filesystem, current: &Path) -> Result<There> {
         path: current.to_owned(),
     };
 
-    let Some(metadata) = optional(fs.metadata(current)).with_context(context)? else {
+    let Some(metadata) = optional(fs.symlink_metadata(current)).with_context(context)? else {
         return Ok(There::Nothing);
     };
 
-    Ok(match metadata.kind {
+    Ok(match metadata.kind() {
         Kind::Dir => There::Dir,
         Kind::Symlink => {
             let target = fs.read_link(current).with_context(context)?;
@@ -151,7 +151,10 @@ impl App {
         let fs = self.fs.clone();
 
         run_blocking(move || {
-            let is_there = |path: &Path| fs.metadata(path).is_ok_and(|m| m.kind == Kind::Dir);
+            let is_there = |path: &Path| {
+                fs.symlink_metadata(path)
+                    .is_ok_and(|m| m.kind() == Kind::Dir)
+            };
 
             Ok(if !is_there(&dir) && is_there(&before) {
                 before
@@ -623,9 +626,10 @@ impl App {
 
         let found = run_blocking(move || {
             let entries = |dir: &Path| {
-                let entries = optional(fs.read_dir(dir)).with_context(|| Message::Reading {
-                    path: dir.to_owned(),
-                })?;
+                let entries =
+                    optional(crate::fs::read_dir(&*fs, dir)).with_context(|| Message::Reading {
+                        path: dir.to_owned(),
+                    })?;
                 Ok::<_, Error>(entries.unwrap_or_default())
             };
 

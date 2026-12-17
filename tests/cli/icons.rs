@@ -325,7 +325,7 @@ async fn chosen_ones_belong_to_the_package() {
     assert!(env.assets().is_empty());
     env.has_none_chosen();
     let dir = env.path("share/stuva/assets/vodka");
-    assert!(env.fs.metadata(&dir).is_err());
+    assert!(env.fs.symlink_metadata(&dir).is_err());
 
     // Nothing of it is remembered.
     env.ok(&[&install[..], &["--desktop"]].concat()).await;
@@ -807,9 +807,9 @@ async fn failing(args: &[&str]) {
 
         let before = state();
 
-        env.fs.fail(after, 1);
+        let _ = env.fs.fail(after, 1);
         let output = env.run(args).await;
-        env.fs.fail(0, 0);
+        let _ = env.fs.fail(0, 0);
         env.verifies().await;
 
         if !output.ok {
@@ -860,11 +860,11 @@ async fn failing_puts_back_what_was_there() {
     let mut failures = 0;
 
     for after in 0.. {
-        env.fs.fail(after, 1);
+        let _ = env.fs.fail(after, 1);
         let output = env
             .run(&["entry", "edit", "apps", "app", "--title", "x"])
             .await;
-        env.fs.fail(0, 0);
+        let _ = env.fs.fail(0, 0);
 
         if output.ok {
             break;

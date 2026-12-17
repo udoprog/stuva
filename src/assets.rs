@@ -157,7 +157,9 @@ impl Dirs {
 /// Read what is in an asset. `None` if that is gone, or is not what was chosen.
 pub fn read(fs: &dyn Filesystem, dirs: &Dirs, asset: &Asset) -> Option<Vec<u8>> {
     let path = dirs.asset(asset);
-    let is_file = fs.metadata(&path).is_ok_and(|m| m.kind == FileKind::File);
+    let is_file = fs
+        .symlink_metadata(&path)
+        .is_ok_and(|m| m.kind() == FileKind::File);
     let data = is_file.then(|| fs.read(&path).ok()).flatten()?;
     asset.file.is(&data).then_some(data)
 }
@@ -188,8 +190,8 @@ pub fn clean(
     let dir = dirs.assets_of(package);
     let mut removed = Vec::new();
 
-    let Some(entries) =
-        optional(fs.read_dir(&dir)).with_context(|| Message::Reading { path: dir.clone() })?
+    let Some(entries) = optional(crate::fs::read_dir(fs, &dir))
+        .with_context(|| Message::Reading { path: dir.clone() })?
     else {
         return Ok(removed);
     };

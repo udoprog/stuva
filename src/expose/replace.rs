@@ -12,7 +12,7 @@ use crate::fs::optional;
 /// Write a file, replacing whatever is there in one go.
 pub fn write(fs: &dyn Filesystem, path: &Path, data: &[u8]) -> Result<()> {
     replace(fs, path, None, |temporary| {
-        fs.write_new(temporary, data, false)
+        crate::fs::write_new(fs, temporary, data, false)
     })
 }
 

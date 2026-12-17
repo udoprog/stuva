@@ -2,11 +2,12 @@
 
 use clap::Parser;
 use stuva::Opts;
+use terrarium::unix::MetadataExt;
 use terrarium::{Filesystem, Kind};
 
 use crate::fixtures::{Item, tar_gz, target};
 use crate::server::Asset;
-use crate::{Env, release_vodka, vodka_zip};
+use crate::{Env, Executable, release_vodka, vodka_zip};
 
 #[tokio::test]
 async fn native_binary_promotes_to_wrapper_and_reverts() {
@@ -18,7 +19,10 @@ async fn native_binary_promotes_to_wrapper_and_reverts() {
 
     // Starts as a symlink.
     assert_eq!(
-        env.fs.metadata(&env.path("bin/tool")).unwrap().kind,
+        env.fs
+            .symlink_metadata(&env.path("bin/tool"))
+            .unwrap()
+            .kind(),
         Kind::Symlink
     );
     let desktop_before = env.text("share/applications/tool.desktop");
@@ -43,10 +47,18 @@ async fn native_binary_promotes_to_wrapper_and_reverts() {
     assert!(out.stderr.contains("Changed tool"), "{out:#?}");
 
     assert_eq!(
-        env.fs.metadata(&env.path("bin/tool")).unwrap().kind,
+        env.fs
+            .symlink_metadata(&env.path("bin/tool"))
+            .unwrap()
+            .kind(),
         Kind::File
     );
-    assert!(env.fs.metadata(&env.path("bin/tool")).unwrap().executable);
+    assert!(
+        env.fs
+            .symlink_metadata(&env.path("bin/tool"))
+            .unwrap()
+            .executable()
+    );
 
     let script = env.text("bin/tool");
     assert!(script.contains("EMPTY='' \\\n"), "{script}");
@@ -126,7 +138,10 @@ async fn native_binary_promotes_to_wrapper_and_reverts() {
     env.ok(&["entry", "edit", "tool", "tool", "--unset-env", "FOO"])
         .await;
     assert_eq!(
-        env.fs.metadata(&env.path("bin/tool")).unwrap().kind,
+        env.fs
+            .symlink_metadata(&env.path("bin/tool"))
+            .unwrap()
+            .kind(),
         Kind::Symlink
     );
     let info = env.ok(&["entry", "info", "tool", "tool"]).await.stdout;
@@ -166,7 +181,10 @@ async fn replace_reset_and_dry_run() {
         "{dry:#?}"
     );
     assert_eq!(
-        env.fs.metadata(&env.path("bin/tool")).unwrap().kind,
+        env.fs
+            .symlink_metadata(&env.path("bin/tool"))
+            .unwrap()
+            .kind(),
         Kind::Symlink
     );
 
@@ -192,7 +210,10 @@ async fn replace_reset_and_dry_run() {
     // --reset alone clears env and reverts to symlink.
     env.ok(&["entry", "edit", "tool", "tool", "--reset"]).await;
     assert_eq!(
-        env.fs.metadata(&env.path("bin/tool")).unwrap().kind,
+        env.fs
+            .symlink_metadata(&env.path("bin/tool"))
+            .unwrap()
+            .kind(),
         Kind::Symlink
     );
 }
@@ -371,7 +392,10 @@ async fn rejects_invalid_vars_and_env_on_link() {
     ])
     .await;
     assert_eq!(
-        env.fs.metadata(&env.path("bin/tool")).unwrap().kind,
+        env.fs
+            .symlink_metadata(&env.path("bin/tool"))
+            .unwrap()
+            .kind(),
         Kind::Symlink
     );
 

@@ -350,8 +350,10 @@ impl Image {
 
 /// Whether there is a file at a path, or a link to one.
 pub fn is_file(fs: &dyn Filesystem, path: &Path) -> bool {
-    let metadata = fs.canonicalize(path).and_then(|path| fs.metadata(&path));
-    metadata.is_ok_and(|metadata| metadata.kind == Kind::File)
+    let metadata = fs
+        .canonicalize(path)
+        .and_then(|path| fs.symlink_metadata(&path));
+    metadata.is_ok_and(|metadata| metadata.kind() == Kind::File)
 }
 
 /// Tell the path of a file apart from which icon in it is meant. Both can have a

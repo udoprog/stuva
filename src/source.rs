@@ -57,7 +57,9 @@ impl Source {
 
         // Whatever is wrong with it, it is not an archive that can be read.
         if let Ok(path) = fs.canonicalize(&path)
-            && fs.metadata(&path).is_ok_and(|m| m.kind == Kind::File)
+            && fs
+                .symlink_metadata(&path)
+                .is_ok_and(|m| m.kind() == Kind::File)
         {
             return Ok(Self::File(path));
         }

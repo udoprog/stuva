@@ -1,7 +1,7 @@
 //! The local cache of downloaded archives.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -12,7 +12,7 @@ use reqwest::header::{
     CONTENT_DISPOSITION, ETAG, HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED,
 };
 use reqwest::{Client, StatusCode, Url};
-use terrarium::{DirEntry, Filesystem, Kind, StagedFs, WriteFile};
+use terrarium::{File, Filesystem, Kind, StagedFs};
 use tokio::sync::{Mutex, mpsc};
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -374,7 +374,7 @@ impl Cache {
                 path: path.to_owned(),
             })?;
 
-            read_chunks(&mut *file, &path, |chunk| {
+            read_chunks(&mut file, &path, |chunk| {
                 hasher.update(chunk);
                 counter.advance(chunk.len() as u64);
                 Ok(())
@@ -402,7 +402,7 @@ impl Cache {
 
         let (mut file, total) = run_blocking(move || {
             let context = || Message::Reading { path: from.clone() };
-            let total = fs.metadata(&from).with_context(context)?.size;
+            let total = fs.symlink_metadata(&from).with_context(context)?.len();
             Ok((fs.open(&from).with_context(context)?, total))
         })
         .await?;
@@ -412,7 +412,7 @@ impl Cache {
         let mut partial = self.partial(&[]);
 
         let partial = run_blocking(move || {
-            read_chunks(&mut *file, &from, |chunk| {
+            read_chunks(&mut file, &from, |chunk| {
                 partial.write(chunk)?;
                 counter.advance(chunk.len() as u64);
                 Ok(())
@@ -450,8 +450,8 @@ impl Cache {
 
         run_blocking(move || {
             let there = fs
-                .metadata(&path)
-                .is_ok_and(|m| m.kind == Kind::File && i64::try_from(m.size) == Ok(row.size));
+                .symlink_metadata(&path)
+                .is_ok_and(|m| m.kind() == Kind::File && i64::try_from(m.len()) == Ok(row.size));
 
             Ok(there.then_some(Cached { path, row }))
         })
@@ -607,13 +607,13 @@ fn read_chunks(
 fn sweep(fs: &dyn Filesystem, dir: &Path, keep: &HashSet<String>) -> Result<Swept> {
     let mut swept = Swept::default();
 
-    let entries = optional(fs.read_dir(dir))
+    let entries = optional(crate::fs::read_dir(fs, dir))
         .with_context(|| Message::Reading {
             path: dir.to_owned(),
         })?
         .unwrap_or_default();
 
-    for DirEntry { path, kind } in entries {
+    for crate::fs::Entry { path, kind } in entries {
         let name = path.file_name().and_then(|name| name.to_str());
 
         // Anything else is nothing that stuva puts there.
@@ -621,14 +621,16 @@ fn sweep(fs: &dyn Filesystem, dir: &Path, keep: &HashSet<String>) -> Result<Swep
             continue;
         }
 
-        let metadata = fs.metadata(&path).with_context(|| Message::Reading {
-            path: path.to_owned(),
-        })?;
+        let metadata = fs
+            .symlink_metadata(&path)
+            .with_context(|| Message::Reading {
+                path: path.to_owned(),
+            })?;
 
         fs.remove_file(&path)
             .with_context(|| Message::Removing { path: path.clone() })?;
 
-        swept.size = swept.size.saturating_add(metadata.size);
+        swept.size = swept.size.saturating_add(metadata.len());
         swept.files.push(path);
     }
 
@@ -640,14 +642,14 @@ fn sweep(fs: &dyn Filesystem, dir: &Path, keep: &HashSet<String>) -> Result<Swep
 struct Partial {
     fs: Arc<dyn Filesystem>,
     path: PathBuf,
-    file: Option<Box<dyn WriteFile>>,
+    file: Option<File>,
     hasher: Hasher,
     size: u64,
 }
 
 impl Partial {
     /// The file, which is created if this is the first time it is needed.
-    fn file(&mut self) -> Result<&mut dyn WriteFile> {
+    fn file(&mut self) -> Result<&mut File> {
         let file = match self.file.take() {
             Some(file) => file,
             None => {
@@ -661,11 +663,11 @@ impl Partial {
 
                 // Can be there if a process with the same id was killed.
                 optional(self.fs.remove_file(&self.path)).with_context(context)?;
-                self.fs.create(&self.path, false).with_context(context)?
+                crate::fs::create(&*self.fs, &self.path, false).with_context(context)?
             }
         };
 
-        Ok(&mut **self.file.insert(file))
+        Ok(self.file.insert(file))
     }
 
     fn write(&mut self, chunk: &[u8]) -> Result<()> {

@@ -111,9 +111,9 @@ async fn are_left_alone_unless_removed() {
     let mut failures = 0;
 
     for after in 0.. {
-        env.fs.fail(after, 1);
+        let _ = env.fs.fail(after, 1);
         let output = env.run(&["remove", "vodka"]).await;
-        env.fs.fail(0, 0);
+        let _ = env.fs.fail(0, 0);
 
         if output.ok {
             break;
@@ -144,7 +144,7 @@ async fn links_are_not_followed() {
         env.symlink(&elsewhere, &link);
 
         let output = env.ok(&["remove", "vodka"]).await;
-        assert!(env.fs.metadata(&link).is_err());
+        assert!(env.fs.symlink_metadata(&link).is_err());
         assert_eq!(env.read(elsewhere.join(path)), b"saved");
 
         if link == env.prefix("vodka") {
@@ -156,8 +156,8 @@ async fn links_are_not_followed() {
         }
     }
 
-    let metadata = env.fs.metadata(&env.prefix("")).unwrap();
-    assert_eq!(metadata.kind, Kind::Dir);
+    let metadata = env.fs.symlink_metadata(&env.prefix("")).unwrap();
+    assert_eq!(metadata.kind(), Kind::Dir);
 }
 
 #[tokio::test]

@@ -15,6 +15,7 @@ use std::sync::Arc;
 use because::Context;
 use clap::ValueEnum;
 use relative_path::{RelativePath, RelativePathBuf};
+use terrarium::unix::MetadataExt;
 use terrarium::{Capabilities, Filesystem};
 
 use crate::assets::Asset;
@@ -411,9 +412,9 @@ impl File {
             });
         }
 
-        let metadata = fs.metadata(&real).with_context(context)?;
+        let metadata = fs.symlink_metadata(&real).with_context(context)?;
 
-        if metadata.kind != terrarium::Kind::File {
+        if metadata.kind() != terrarium::Kind::File {
             return Ok(None);
         }
 
@@ -426,7 +427,7 @@ impl File {
 
         Ok(Some(Self {
             format: Format::detect(&name, &head),
-            executable: metadata.executable,
+            executable: metadata.executable(),
             graphical: is_graphical(&head),
             runs: desktop_commands(&name, &head),
         }))

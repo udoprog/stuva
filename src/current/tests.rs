@@ -174,7 +174,12 @@ fn has_the_same() {
         assert_eq!(env.gather(), [] as [String; 0]);
         assert_eq!(env.files(INSTALL), texts(&files));
 
-        let id = |dir: &str| env.fs.metadata(&Path::new(dir).join("a")).unwrap().id;
+        let id = |dir: &str| {
+            env.fs
+                .symlink_metadata(&Path::new(dir).join("a"))
+                .unwrap()
+                .id()
+        };
         let is_linked = how == How::Hardlink && !basic;
         assert_eq!(id(INSTALL) == id(CURRENT_DIR), is_linked);
     }
@@ -262,8 +267,16 @@ fn gathers_what_was_saved() {
         assert_eq!(env.gather(), [] as [String; 0]);
         assert_eq!(env.files(INSTALL), expected);
         assert_eq!(env.files(CURRENT_DIR), expected);
-        assert!(env.fs.metadata(&Path::new(INSTALL).join("empty")).is_ok());
-        assert!(env.fs.metadata(&Path::new(INSTALL).join("dir")).is_err());
+        assert!(
+            env.fs
+                .symlink_metadata(&Path::new(INSTALL).join("empty"))
+                .is_ok()
+        );
+        assert!(
+            env.fs
+                .symlink_metadata(&Path::new(INSTALL).join("dir"))
+                .is_err()
+        );
         assert!(env.fs.list("/temporary").is_empty());
 
         // There is nothing left to do, and looking at either is the same.
@@ -335,14 +348,14 @@ fn keeps_track_of_what_changed_before() {
 
             // None of it has to be read in order to find out. The last thing
             // that was touched is, since something could be at the same time.
-            env.fs.opened();
+            let _ = env.fs.opened();
             let changes = env.changes_in_install(false);
             let opened = env.fs.opened();
             assert!(opened.len() < 2, "{round}: {opened:?}");
             assert_eq!(env.changes_in_install(true), changes);
 
             env.build(how);
-            env.fs.opened();
+            let _ = env.fs.opened();
             assert_eq!(env.changes(false), changes);
             let opened = env.fs.opened();
             assert!(opened.len() < 3, "{round}: {opened:?}");
@@ -527,7 +540,7 @@ fn interrupted_switches() {
                             path: path.to_owned(),
                         };
                         fs.create_dir_all(path).with_context(creating)?;
-                        fs.write_new(&path.join("a"), b"new", false)
+                        crate::fs::write_new(fs, &path.join("a"), b"new", false)
                             .with_context(creating)?;
 
                         Ok(Built {
@@ -536,7 +549,7 @@ fn interrupted_switches() {
                         })
                     };
 
-                    fs.fail(after, times);
+                    let _ = fs.fail(after, times);
                     let result = Switch::place(&fs, dir.clone(), current, ("id", "2.0"), build);
                     let failed = fs.fail(0, 0);
 
@@ -571,9 +584,9 @@ fn interrupted_switches() {
 
                     // Undoing it can be stopped as well.
                     for after in 0..5 {
-                        fs.fail(after, times);
+                        let _ = fs.fail(after, times);
                         _ = found.undo(&fs);
-                        fs.fail(0, 0);
+                        let _ = fs.fail(0, 0);
                     }
 
                     Switch::find(&fs, dir.clone(), current)
@@ -583,7 +596,7 @@ fn interrupted_switches() {
                         .unwrap();
 
                     assert_eq!(text(), before, "{context}");
-                    let kind = fs.metadata(current).ok().map(|m| m.kind);
+                    let kind = fs.symlink_metadata(current).ok().map(|m| m.kind());
                     let expected = match old {
                         Some("dir") => Some(Kind::Dir),
                         Some(..) => Some(Kind::Symlink),
@@ -626,7 +639,7 @@ fn finishing_a_switch() {
         assert_eq!(fs.list(old), [old.join("a")]);
 
         switch.finish(&fs).unwrap();
-        assert!(fs.metadata(&dir).is_err());
+        assert!(fs.symlink_metadata(&dir).is_err());
         assert!(fs.list(CURRENT_DIR).is_empty());
         assert!(Switch::find(&fs, dir, current).unwrap().is_none());
     }

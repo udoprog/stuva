@@ -622,9 +622,9 @@ async fn failing(args: &[&str]) {
 
         let before = (state(), env.entries().await);
 
-        env.fs.fail(after, 1);
+        let _ = env.fs.fail(after, 1);
         let output = env.run(args).await;
-        env.fs.fail(0, 0);
+        let _ = env.fs.fail(0, 0);
 
         env.verifies().await;
 

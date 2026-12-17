@@ -14,7 +14,7 @@ use core::fmt;
 use std::io::{self, BufReader, ErrorKind, Read};
 use std::path::Path;
 
-use terrarium::{Filesystem, ReadFile};
+use terrarium::{File, Filesystem};
 
 use crate::platform::{Host, Os};
 
@@ -275,7 +275,7 @@ impl Selection {
 
 /// Tell what is based on a zip archive from any other one by the manifest in
 /// it. One which is damaged is left to be dealt with once it is read.
-fn zip_type(file: Box<dyn ReadFile>) -> Result<Archive> {
+fn zip_type(file: File) -> Result<Archive> {
     let Ok(archive) = ::zip::ZipArchive::new(BufReader::new(file)) else {
         return Ok(Archive::Zip);
     };

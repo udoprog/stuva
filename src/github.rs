@@ -1,7 +1,7 @@
 //! Reading releases from GitHub, and picking what to download from them.
 
 use core::cmp::Ordering;
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 
 use because::Context;
@@ -81,7 +81,7 @@ pub fn save_token(fs: &dyn Filesystem, path: &Path, token: &str) -> Result<()> {
     _ = fs.remove_file(&tmp);
 
     let write = (|| -> std::io::Result<()> {
-        let mut file = fs.create_private(&tmp)?;
+        let mut file = crate::fs::create_private(fs, &tmp)?;
         file.write_all(token.as_bytes())?;
         file.write_all(b"\n")?;
         file.flush()

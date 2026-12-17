@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use because::Context;
 use relative_path::{RelativePath, RelativePathBuf};
+use terrarium::unix::MetadataExt;
 use terrarium::{Filesystem, Kind};
 
 use crate::archive::{EntryKind, Selection};
@@ -250,7 +251,10 @@ impl Tree {
                 let name = path.file_name().unwrap_or_default();
                 let mut head = Vec::new();
 
-                let Some(metadata) = fs.metadata(&full).ok().filter(|m| m.kind == Kind::File)
+                let Some(metadata) = fs
+                    .symlink_metadata(&full)
+                    .ok()
+                    .filter(|m| m.kind() == Kind::File)
                 else {
                     continue;
                 };
@@ -265,8 +269,8 @@ impl Tree {
                 }
 
                 node.kind = NodeKind::File(Format::detect(name, &head));
-                node.size = metadata.size;
-                node.executable = metadata.executable;
+                node.size = metadata.len();
+                node.executable = metadata.executable();
                 node.graphical = is_graphical(&head);
                 node.runs = desktop_runs(name, &head);
             }

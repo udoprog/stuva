@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use because::Context;
 use relative_path::{RelativePath, RelativePathBuf};
+use terrarium::unix::MetadataExt;
 use terrarium::{Filesystem, Kind};
 
 pub use self::replace::write;
@@ -77,15 +78,15 @@ pub enum Content {
 
 impl Content {
     pub fn read(fs: &dyn Filesystem, path: &Path) -> io::Result<Option<Self>> {
-        let Some(metadata) = optional(fs.metadata(path))? else {
+        let Some(metadata) = optional(fs.symlink_metadata(path))? else {
             return Ok(None);
         };
 
-        Ok(match metadata.kind {
+        Ok(match metadata.kind() {
             Kind::Symlink => Some(Self::Symlink(fs.read_link(path)?)),
             Kind::File => Some(Self::File {
                 data: fs.read(path)?,
-                executable: metadata.executable,
+                executable: metadata.executable(),
             }),
             _ => None,
         })
@@ -557,11 +558,11 @@ pub fn occupant(fs: &dyn Filesystem, dirs: &Dirs, name: &str, path: &Path) -> Re
         path: path.to_owned(),
     };
 
-    let Some(metadata) = optional(fs.metadata(path)).with_context(context)? else {
+    let Some(metadata) = optional(fs.symlink_metadata(path)).with_context(context)? else {
         return Ok(Occupant::Nothing);
     };
 
-    let ours = match metadata.kind {
+    let ours = match metadata.kind() {
         Kind::Dir => return Ok(Occupant::Directory),
         Kind::Symlink => {
             let target = fs.read_link(path).with_context(context)?;
@@ -597,7 +598,9 @@ pub fn place(fs: &dyn Filesystem, ready: &Ready) -> Result<()> {
 
     replace(fs, &ready.path, theme, |temporary| match &ready.content {
         Content::Symlink(target) => fs.symlink(target, temporary),
-        Content::File { data, executable } => fs.write_new(temporary, data, *executable),
+        Content::File { data, executable } => {
+            crate::fs::write_new(fs, temporary, data, *executable)
+        }
     })?;
 
     Ok(())
@@ -667,7 +670,8 @@ pub fn intact(fs: &dyn Filesystem, dirs: &Dirs, install: &Path, placed: &Placed)
 
     match placed.checksum {
         Some(expected) => {
-            fs.metadata(path).is_ok_and(|m| m.kind == Kind::File)
+            fs.symlink_metadata(path)
+                .is_ok_and(|m| m.kind() == Kind::File)
                 && fs.read(path).is_ok_and(|data| checksum(&data) == expected)
         }
         None => fs.read_link(path).is_ok_and(|target| {

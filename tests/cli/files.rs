@@ -7,7 +7,7 @@ use terrarium::Filesystem;
 
 use crate::fixtures::{Item, program, tar_gz, target};
 use crate::server::Asset;
-use crate::{Env, Way, pairs};
+use crate::{Env, Executable, Way, pairs};
 
 /// Every way to have what is in use that there is a difference between.
 macro_rules! ways {
@@ -109,7 +109,7 @@ impl Env {
 
     fn content(&self, path: &str) -> Option<String> {
         let path = self.package(&format!("app/{path}"));
-        self.fs.metadata(&path).ok()?;
+        self.fs.symlink_metadata(&path).ok()?;
         Some(String::from_utf8(self.read(path)).unwrap())
     }
 
@@ -610,7 +610,7 @@ async fn failing(way: Way, args: &[&str], times: usize) {
             env.ok(&["files", "keep", "app", "app.ini", "mods"]).await;
         }
 
-        env.fs.fail(after, times);
+        let _ = env.fs.fail(after, times);
         let output = env.run(args).await;
         let any = env.fs.fail(0, 0);
 
@@ -703,9 +703,9 @@ async fn failing_to_replace_loses_nothing(way: Way) {
             env.save("1.0/app.ini", "mine");
             env.save("1.0/mods/a", "a");
 
-            env.fs.fail(after, times);
+            let _ = env.fs.fail(after, times);
             let output = env.run(&["install", "owner/app@1.0", "--force"]).await;
-            env.fs.fail(0, 0);
+            let _ = env.fs.fail(0, 0);
             env.ok(&["inspect", "owner/app@1.0"]).await;
 
             for (path, text) in [("app.ini", "mine"), ("mods/a", "a")] {
@@ -908,9 +908,9 @@ async fn failing_to_carry_over_an_entrypoint(way: Way) {
                 &["update"]
             };
 
-            env.fs.fail(after, 1);
+            let _ = env.fs.fail(after, 1);
             let output = env.run(args).await;
-            env.fs.fail(0, 0);
+            let _ = env.fs.fail(0, 0);
 
             let in_use = env.bin().contains(&pairs(&[("app", "app/1.0/app")])[0]);
             let version = if in_use { "1.0" } else { "2.0" };

@@ -8,7 +8,9 @@ use terrarium::{Filesystem, Kind};
 
 use crate::editing::ENTRY;
 use crate::fixtures::{Item, program, tar_gz, tar_xz, tar_zst, zip};
-use crate::{ASKS_DESKTOP, ASKS_WINDOWS, Env, Output, icon, release_vodka, windows_program};
+use crate::{
+    ASKS_DESKTOP, ASKS_WINDOWS, Env, Executable, Output, icon, release_vodka, windows_program,
+};
 
 const NOTHING: &str = "nothing was changed, since this is a dry run";
 const ONLY_CACHED: &str = "nothing was changed apart from the cache, since this is a dry run";
@@ -46,16 +48,16 @@ impl Env {
 
     fn walk(&self, dir: &Path, out: &mut Vec<String>) {
         for entry in self.fs.read_dir(dir).unwrap() {
-            let path = &entry.path;
+            let path = &entry.unwrap().path();
 
-            match entry.kind {
+            match self.fs.symlink_metadata(path).unwrap().kind() {
                 Kind::Dir => {
                     out.push(format!("{path:?}"));
                     self.walk(path, out);
                 }
                 Kind::Symlink => out.push(format!("{path:?} {:?}", self.fs.read_link(path))),
                 _ => {
-                    let metadata = self.fs.metadata(path).unwrap();
+                    let metadata = self.fs.symlink_metadata(path).unwrap();
                     let data = self.read(path);
                     out.push(format!("{path:?} {metadata:?} {data:?}"));
                 }
@@ -559,9 +561,9 @@ async fn failing_to_remove_puts_it_back() {
     for after in 0..20 {
         let env = versions().await;
         let before = env.bin();
-        env.fs.fail(after, 1);
+        let _ = env.fs.fail(after, 1);
         let output = env.run(&["remove", "tool@2.0"]).await;
-        env.fs.fail(0, 0);
+        let _ = env.fs.fail(0, 0);
 
         // It is gone if only what was unpacked is left behind.
         let listed = env.ok(&["list"]).await.stdout;

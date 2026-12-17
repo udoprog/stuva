@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use terrarium::{Filesystem, Kind, MemoryFs};
+use terrarium::{FileId, Filesystem, Kind, MemoryFs};
 
 use crate::{Env, Way, pairs};
 
@@ -15,15 +15,15 @@ impl Env {
 
     /// What there is in place of `current`.
     fn kind(&self, package: &str) -> Option<Kind> {
-        let metadata = self.fs.metadata(&self.current(package)).ok()?;
-        Some(metadata.kind)
+        let metadata = self.fs.symlink_metadata(&self.current(package)).ok()?;
+        Some(metadata.kind())
     }
 
     /// Whether a file in `current` is the one in an install.
     fn is_linked(&self, package: &str, version: &str, path: &str) -> bool {
         let id = |dir: &str| {
             let path = self.unpacked(package).join(dir).join(path);
-            self.fs.metadata(&path).unwrap().id
+            self.fs.symlink_metadata(&path).unwrap().id()
         };
 
         id("current") == id(version)
@@ -132,7 +132,7 @@ async fn how_it_is_made_is_remembered() {
     // Nothing is unpacked for it, which would replace this.
     let id = || {
         let path = env.unpacked("tool/1.0/tool");
-        env.fs.metadata(&path).unwrap().id
+        env.fs.symlink_metadata(&path).unwrap().id()
     };
     let before = id();
 
@@ -215,16 +215,21 @@ async fn changing_how_it_is_made_loses_nothing() {
 }
 
 /// Where `current` is by now that was there at first.
-fn find(fs: &MemoryFs, packages: &Path, id: (u64, u64)) -> Option<PathBuf> {
+fn find(fs: &MemoryFs, packages: &Path, id: FileId) -> Option<PathBuf> {
     let mut queue = vec![packages.to_owned()];
 
     while let Some(dir) = queue.pop() {
-        if fs.metadata(&dir).ok()?.id == id {
+        if fs.symlink_metadata(&dir).ok()?.id() == id {
             return Some(dir);
         }
 
-        let dirs = fs.read_dir(&dir).ok()?.into_iter();
-        queue.extend(dirs.filter(|e| e.kind == Kind::Dir).map(|e| e.path));
+        for entry in fs.read_dir(&dir).ok()? {
+            let entry = entry.ok()?;
+
+            if entry.file_type().ok()?.is_dir() {
+                queue.push(entry.path());
+            }
+        }
     }
 
     None
@@ -271,7 +276,7 @@ async fn saving_while(args: &[&str]) {
 
                 let packages = env.unpacked("");
                 let dir = env.current("tool");
-                let id = env.fs.metadata(&dir).unwrap().id;
+                let id = env.fs.symlink_metadata(&dir).unwrap().id();
                 let (sent, saved) = std::sync::mpsc::channel();
 
                 env.fs.later(after, move |fs| {
@@ -320,7 +325,11 @@ async fn saving_while(args: &[&str]) {
                     .fs
                     .list(env.unpacked("tool"))
                     .into_iter()
-                    .filter(|path| env.fs.metadata(path).is_ok_and(|m| m.kind == Kind::File))
+                    .filter(|path| {
+                        env.fs
+                            .symlink_metadata(path)
+                            .is_ok_and(|m| m.kind() == Kind::File)
+                    })
                     .filter(|path| env.read(path) == b"late")
                     .collect::<Vec<_>>();
 
@@ -567,7 +576,7 @@ async fn only_reads_what_was_touched() {
         for version in ["1.0", "2.0", "1.0", "2.0"] {
             // More than one file can be the last one that was touched.
             env.ok(&["use", &format!("tool@{version}")]).await;
-            env.fs.opened();
+            let _ = env.fs.opened();
             let output = env.ok(&["info", "tool"]).await;
             assert!(!output.stdout.contains("undecided"), "{output:#?}");
 
@@ -593,9 +602,9 @@ async fn interrupted_switches_are_undone() {
 
     // Anything that fails from some point on is as if it was killed.
     for after in 0..60 {
-        env.fs.fail(after, usize::MAX);
+        let _ = env.fs.fail(after, usize::MAX);
         let output = env.run(&["use", "tool@1.0"]).await;
-        env.fs.fail(0, 0);
+        let _ = env.fs.fail(0, 0);
 
         // It works no matter what.
         assert!(env.exists(env.path("bin/tool")), "{after}: {output:#?}");
@@ -644,7 +653,7 @@ async fn saving_after(args: &[&str]) {
             env.put(env.current("tool").join("saves/a"), "before");
             env.release("tool", "2.0");
 
-            env.fs.fail(after, usize::MAX);
+            let _ = env.fs.fail(after, usize::MAX);
             let output = env.run(args).await;
             let failed = env.fs.fail(0, 0);
 
@@ -660,7 +669,8 @@ async fn saving_after(args: &[&str]) {
             env.ok(&["files", "ignore", "tool", "other"]).await;
 
             let files = env.fs.list(env.unpacked("tool"));
-            let is_file = |path: &&PathBuf| env.fs.metadata(path).unwrap().kind == Kind::File;
+            let is_file =
+                |path: &&PathBuf| env.fs.symlink_metadata(path).unwrap().kind() == Kind::File;
             let files = files.iter().filter(is_file);
             let texts = files.map(|path| env.read(path)).collect::<Vec<_>>();
 
@@ -718,9 +728,9 @@ async fn what_was_put_back_is_told_when_replacing_fails() {
         env.put(env.current("tool").join("notes.txt"), "from current");
         env.put(env.unpacked("tool/2.0/notes.txt"), "from the install");
 
-        env.fs.fail(after, 1);
+        let _ = env.fs.fail(after, 1);
         let output = env.run(&["use", "tool@1.0"]).await;
-        env.fs.fail(0, 0);
+        let _ = env.fs.fail(0, 0);
 
         let failed_to_replace = output
             .stderr

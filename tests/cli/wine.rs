@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use terrarium::Filesystem;
 
-use crate::Env;
+use crate::{Env, Executable};
 
 impl Env {
     /// Put something that can be run at a path.

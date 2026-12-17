@@ -1,7 +1,7 @@
 use std::io::{BufReader, Read};
 use std::path::Path;
 
-use terrarium::{Filesystem, ReadFile};
+use terrarium::{File, Filesystem};
 use zip::ZipArchive;
 use zip::read::ZipFile;
 
@@ -26,7 +26,7 @@ pub(super) fn read(
         valid: bool,
         kind: EntryKind,
         mode: Option<u32>,
-        file: ZipFile<'a, BufReader<Box<dyn ReadFile>>>,
+        file: ZipFile<'a, BufReader<File>>,
     }
 
     impl Entry for ZipEntry<'_> {

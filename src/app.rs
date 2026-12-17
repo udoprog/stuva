@@ -543,7 +543,7 @@ impl App {
 
     /// Make sure that no other stuva is changing anything, for as long as the
     /// lock which is returned is kept around.
-    pub async fn lock(&self, scope: &Scope) -> Result<Lock> {
+    pub async fn lock(&self, scope: &Scope) -> Result<Locked> {
         let fs = self.fs.clone();
         let path = self.dirs.lock.clone();
         let staging = self.dirs.packages.join(STAGING);
@@ -552,16 +552,16 @@ impl App {
         let waiting = scope.clone();
 
         let lock = run_blocking(move || {
-            let lock: Lock = match locked {
-                Some(lock) => lock,
+            let lock = match locked {
+                Some(lock) => Some(lock),
                 // There was nothing to lock.
-                None if is_dry => Box::new(()),
-                None => take_lock(&*fs, &path, || waiting.note(WAITING))?,
+                None if is_dry => None,
+                None => Some(take_lock(&*fs, &path, || waiting.note(WAITING))?),
             };
 
             // Anything there is from a stuva which did not get to finish.
             recover(&*fs, &staging)?;
-            Ok(lock)
+            Ok(Locked { _lock: lock })
         })
         .await?;
 
@@ -3655,7 +3655,12 @@ impl App {
 
         let there = {
             let (fs, dir) = (self.fs.clone(), dir.clone());
-            run_blocking(move || Ok(fs.metadata(&dir).is_ok_and(|m| m.kind == Kind::Dir))).await?
+            run_blocking(move || {
+                Ok(fs
+                    .symlink_metadata(&dir)
+                    .is_ok_and(|m| m.kind() == Kind::Dir))
+            })
+            .await?
         };
 
         if !there {
@@ -5475,6 +5480,12 @@ impl App {
     }
 }
 
+/// Keeps any other stuva from changing anything for as long as it is kept
+/// around. There is nothing to keep from changing when nothing is changed.
+pub struct Locked {
+    _lock: Option<Lock>,
+}
+
 /// What to run on, depending on if it is to be changed.
 struct Rehearsal {
     fs: Arc<dyn Filesystem>,
@@ -5497,7 +5508,7 @@ impl Rehearsal {
 
             // Locking it creates the file. Nothing else can have been running if
             // that is missing.
-            match optional(fs.metadata(&path)).with_context(context)? {
+            match optional(fs.symlink_metadata(&path)).with_context(context)? {
                 Some(..) => take_lock(&*fs, &path, || waiting.note(WAITING)).map(Some),
                 None => Ok(None),
             }
@@ -5516,7 +5527,7 @@ async fn has_database(fs: &Arc<dyn Filesystem>, dirs: &Dirs) -> Result<bool> {
     let (fs, path) = (fs.clone(), dirs.database.clone());
 
     run_blocking(move || {
-        let found = optional(fs.metadata(&path));
+        let found = optional(fs.symlink_metadata(&path));
         let found = found.with_context(|| Message::Reading {
             path: path.to_owned(),
         })?;
@@ -5550,7 +5561,7 @@ const SHOWN: usize = 10;
 
 /// What happened to something which is not as it was made.
 fn fate(fs: &dyn Filesystem, path: &Path) -> &'static str {
-    match optional(fs.metadata(path)) {
+    match optional(fs.symlink_metadata(path)) {
         Ok(None) => "missing",
         _ => "replaced",
     }
@@ -5560,7 +5571,7 @@ fn fate(fs: &dyn Filesystem, path: &Path) -> &'static str {
 /// there is nothing instead of them. What is kept is in there.
 fn recover(fs: &dyn Filesystem, staging: &Path) -> Result<()> {
     let entries = |dir: &Path| {
-        let entries = optional(fs.read_dir(dir)).with_context(|| Message::Reading {
+        let entries = optional(crate::fs::read_dir(fs, dir)).with_context(|| Message::Reading {
             path: dir.to_owned(),
         })?;
         Ok::<_, Error>(entries.unwrap_or_default())
@@ -5589,7 +5600,7 @@ fn recover(fs: &dyn Filesystem, staging: &Path) -> Result<()> {
                     })?;
                 let path = packages.join(path);
 
-                if optional(fs.metadata(&path))
+                if optional(fs.symlink_metadata(&path))
                     .with_context(|| Message::Reading {
                         path: path.to_owned(),
                     })?
@@ -5868,17 +5879,17 @@ fn dir_size(fs: &dyn Filesystem, paths: &[&Path]) -> Result<u64> {
             path: next.to_owned(),
         };
 
-        for entry in optional(fs.read_dir(&next))
+        for entry in optional(crate::fs::read_dir(fs, &next))
             .with_context(context)?
             .unwrap_or_default()
         {
             match entry.kind {
                 Kind::Dir => queue.push(entry.path),
                 Kind::File => {
-                    let metadata = fs.metadata(&entry.path).with_context(context)?;
+                    let metadata = fs.symlink_metadata(&entry.path).with_context(context)?;
 
-                    if seen.insert(metadata.id) {
-                        size = size.saturating_add(metadata.size);
+                    if seen.insert(metadata.id()) {
+                        size = size.saturating_add(metadata.len());
                     }
                 }
                 _ => {}
@@ -5927,12 +5938,12 @@ fn remove_prefix(fs: &dyn Filesystem, dir: &Path) -> Result<Option<String>> {
         path: dir.to_owned(),
     };
 
-    let Some(metadata) = optional(fs.metadata(dir)).with_context(context)? else {
+    let Some(metadata) = optional(fs.symlink_metadata(dir)).with_context(context)? else {
         return Ok(None);
     };
 
     // Somebody has moved it elsewhere.
-    if metadata.kind == Kind::Symlink {
+    if metadata.kind() == Kind::Symlink {
         let target = fs.read_link(dir).with_context(context)?;
         fs.remove_file(dir).with_context(context)?;
 

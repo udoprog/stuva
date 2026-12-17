@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use because::Context;
 use relative_path::{RelativePath, RelativePathBuf};
+use terrarium::unix::MetadataExt;
 use terrarium::{Elsewhere, Filesystem, Kind, StagedFs};
 use xxhash_rust::xxh3::Xxh3;
 
@@ -108,7 +109,8 @@ pub fn unpack(
             // Never follows links, or replaces anything.
             let (size, checksum) = match staged {
                 None => {
-                    let mut file = fs.create(&to, node.executable).with_context(creating)?;
+                    let mut file =
+                        crate::fs::create(fs, &to, node.executable).with_context(creating)?;
                     copy(entry.reader(), &mut file, progress).with_context(unpacking)?
                 }
                 Some(staged) => {
@@ -130,9 +132,11 @@ pub fn unpack(
                         }
                     };
 
-                    staged
-                        .create_from(&to, node.executable, size, read)
-                        .with_context(creating)?;
+                    staged.create_from(&to, size, read).with_context(creating)?;
+
+                    if node.executable {
+                        staged.set_mode(&to, 0o755).with_context(creating)?;
+                    }
 
                     (size, checksum)
                 }
@@ -366,11 +370,13 @@ pub fn unpacked_at(fs: &dyn Filesystem, dir: &Path, rows: &[FileRow]) -> Result<
     for row in rows.iter().filter(|row| row.checksum.is_some()) {
         let path = RelativePath::new(&row.path).to_path(dir);
 
-        let metadata = fs.metadata(&path).with_context(|| Message::Reading {
-            path: path.to_owned(),
-        })?;
+        let metadata = fs
+            .symlink_metadata(&path)
+            .with_context(|| Message::Reading {
+                path: path.to_owned(),
+            })?;
 
-        last = last.max(metadata.changed);
+        last = last.max(metadata.changed());
     }
 
     Ok(last)
@@ -384,7 +390,7 @@ pub fn is_unpacked(fs: &dyn Filesystem, path: &Path, row: &FileRow) -> Result<bo
 }
 
 fn is_row(fs: &dyn Filesystem, path: &Path, row: &FileRow) -> std::io::Result<bool> {
-    let metadata = match fs.metadata(path) {
+    let metadata = match fs.symlink_metadata(path) {
         Ok(metadata) => metadata,
         // The latter is when a directory was replaced with something else.
         Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
@@ -394,13 +400,13 @@ fn is_row(fs: &dyn Filesystem, path: &Path, row: &FileRow) -> std::io::Result<bo
     };
 
     if let Some(target) = &row.target {
-        return Ok(metadata.kind == Kind::Symlink && fs.read_link(path)? == Path::new(target));
+        return Ok(metadata.kind() == Kind::Symlink && fs.read_link(path)? == Path::new(target));
     }
 
     // Calculating the checksum is the expensive part, so leave it for last.
-    Ok(metadata.kind == Kind::File
-        && i64::try_from(metadata.size) == Ok(row.size)
-        && metadata.executable == row.executable
+    Ok(metadata.kind() == Kind::File
+        && i64::try_from(metadata.len()) == Ok(row.size)
+        && metadata.executable() == row.executable
         && Some(read(fs, path)?.1) == row.checksum)
 }
 
@@ -411,12 +417,12 @@ pub fn read(fs: &dyn Filesystem, path: &Path) -> std::io::Result<(u64, Checksum)
 
 /// Whether there is the same thing at both paths.
 pub fn is_same(fs: &dyn Filesystem, a: &Path, b: &Path) -> std::io::Result<bool> {
-    let (x, y) = (fs.metadata(a)?, fs.metadata(b)?);
+    let (x, y) = (fs.symlink_metadata(a)?, fs.symlink_metadata(b)?);
 
-    Ok(match (x.kind, y.kind) {
+    Ok(match (x.kind(), y.kind()) {
         (Kind::Symlink, Kind::Symlink) => fs.read_link(a)? == fs.read_link(b)?,
         (Kind::File, Kind::File) => {
-            x.id == y.id || (x.size == y.size && read(fs, a)? == read(fs, b)?)
+            x.id() == y.id() || (x.len() == y.len() && read(fs, a)? == read(fs, b)?)
         }
         _ => false,
     })

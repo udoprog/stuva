@@ -9,13 +9,14 @@
 //! is what everything is prepared from. Once nothing is in conflict it is done
 //! again with what there is by then, and not with what there was.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use because::Context as _;
 use fanfare::Scope;
-use terrarium::{Filesystem, Operation, StagedFs};
+use terrarium::{Filesystem, Operation, Reason, StagedFs};
 use tracing::instrument::WithSubscriber;
 use tracing::subscriber::NoSubscriber;
 
@@ -211,12 +212,8 @@ pub(super) async fn unheard<T>(f: impl Future<Output = Result<T>>) -> Result<T> 
 
 /// What something that is created is at, if that is what is done.
 fn creates(operation: &Operation) -> Option<&Path> {
-    match operation {
-        Operation::Create { path, .. }
-        | Operation::Write(path)
-        | Operation::Symlink { path, .. }
-        | Operation::HardLink { path, .. }
-        | Operation::Copy { to: path, .. } => Some(path),
+    match operation.name() {
+        "create" | "create_with_mode" | "symlink" | "hard_link" | "copy" => Some(operation.path()),
         _ => None,
     }
 }
@@ -226,9 +223,10 @@ fn apply(fs: &dyn Filesystem, staged: &StagedFs) -> Result<()> {
     let names = staged
         .operations()
         .into_iter()
-        .filter_map(|operation| match operation {
-            Operation::Rename { from, to } => Some((from, to)),
-            _ => None,
+        .filter(|operation| operation.name() == "rename")
+        .filter_map(|operation| {
+            let from = operation.source()?.to_owned();
+            Some((from, operation.path().to_owned()))
         })
         .collect::<HashMap<PathBuf, PathBuf>>();
 
@@ -236,24 +234,41 @@ fn apply(fs: &dyn Filesystem, staged: &StagedFs) -> Result<()> {
         return Ok(());
     };
 
-    let temporary = match &e.operation {
-        Operation::Rename { from, .. } => Some(from.as_path()),
-        operation => creates(operation),
+    // What was created by another name than the one it ends up with, and never
+    // got that name, is removed. Never something that was moved there.
+    let moved = e
+        .applied
+        .iter()
+        .filter(|done| done.name() == "rename")
+        .filter_map(|done| done.source())
+        .collect::<HashSet<_>>();
+
+    for done in &e.applied {
+        if let Some(temporary) = creates(done)
+            && names.contains_key(temporary)
+            && !moved.contains(temporary)
+        {
+            _ = fs.remove_file(temporary);
+        }
+    }
+
+    // What failed to be created was created anew, so anything left of it is
+    // what was written before it failed.
+    if let Some(path) = creates(&e.operation)
+        && let Reason::Failed(error) = &e.reason
+        && error.kind() != ErrorKind::AlreadyExists
+    {
+        _ = fs.remove_file(path);
+    }
+
+    let failed = match e.operation.name() {
+        "rename" => e.operation.source(),
+        _ => Some(e.operation.path()),
     };
 
-    let Some((temporary, path)) = temporary.and_then(|path| names.get_key_value(path)) else {
+    let Some(path) = failed.and_then(|path| names.get(path)) else {
         return Err(e).context(Message::Applying);
     };
-
-    // Only what it was created by is removed, and never something that was moved.
-    if e.applied
-        .iter()
-        .rev()
-        .take_while(|done| !matches!(done, Operation::Rename { .. }))
-        .any(|done| creates(done) == Some(temporary))
-    {
-        _ = fs.remove_file(temporary);
-    }
 
     Err(e.reason).with_context(|| Message::Creating {
         path: path.to_owned(),

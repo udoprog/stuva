@@ -270,9 +270,9 @@ async fn failing() {
     ] {
         for after in 0..80 {
             let env = installed().await;
-            env.fs.fail(after, 1);
+            let _ = env.fs.fail(after, 1);
             let output = env.run(args).await;
-            env.fs.fail(0, 0);
+            let _ = env.fs.fail(0, 0);
 
             if !output.ok {
                 failures += 1;

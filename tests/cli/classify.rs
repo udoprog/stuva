@@ -607,11 +607,11 @@ async fn failing_is_undone() {
         };
         let before = state();
 
-        env.fs.fail(after, 1);
+        let _ = env.fs.fail(after, 1);
         let output = env
             .run(&["classify", "ed", "art/new.svg", "--as", "icon"])
             .await;
-        env.fs.fail(0, 0);
+        let _ = env.fs.fail(0, 0);
         env.verifies().await;
 
         if !output.ok {

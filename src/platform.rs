@@ -74,7 +74,7 @@ impl Host {
         // What the system uses, rather than what stuva itself is built for:
         // a static stuva runs on systems of either kind.
         let musl = cfg!(target_os = "linux")
-            && fs.read_dir(Path::new("/lib")).is_ok_and(|dir| {
+            && crate::fs::read_dir(fs, Path::new("/lib")).is_ok_and(|dir| {
                 dir.iter()
                     .filter_map(|entry| entry.path.file_name())
                     .any(|name| name.as_encoded_bytes().starts_with(b"ld-musl-"))

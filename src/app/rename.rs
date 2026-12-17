@@ -405,11 +405,11 @@ impl App {
             let mut out = Vec::new();
 
             for (src, dst, always_check_dst) in candidates {
-                let has_src = optional(fs.metadata(&src))
+                let has_src = optional(fs.symlink_metadata(&src))
                     .with_context(|| Message::Reading { path: src.clone() })?
                     .is_some();
 
-                let has_dst = optional(fs.metadata(&dst))
+                let has_dst = optional(fs.symlink_metadata(&dst))
                     .with_context(|| Message::Reading { path: dst.clone() })?
                     .is_some();
 

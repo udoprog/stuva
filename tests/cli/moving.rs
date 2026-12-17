@@ -4,12 +4,13 @@
 use std::path::{Path, PathBuf};
 
 use sqll::{Connection, OpenOptions};
+use terrarium::unix::MetadataExt;
 use terrarium::{Filesystem, Kind};
 use xxhash_rust::xxh3::xxh3_128;
 
 use crate::fixtures::{Item, program, tar_gz};
 use crate::windows::windows_program;
-use crate::{Env, icon, pairs};
+use crate::{Env, Executable, icon, pairs};
 
 /// The rows of a query which has one column of text.
 fn rows(c: &Connection, sql: &str) -> Vec<String> {
@@ -63,14 +64,14 @@ impl Env {
 
         for path in self.fs.list(&from) {
             let to = self.root.join(path.strip_prefix(&from).unwrap());
-            let metadata = fs.metadata(&path).unwrap();
+            let metadata = fs.symlink_metadata(&path).unwrap();
 
-            if metadata.kind == Kind::Symlink {
+            if metadata.kind() == Kind::Symlink {
                 fs.create_dir_all(to.parent().unwrap()).unwrap();
                 fs.symlink(&fs.read_link(&path).unwrap(), &to).unwrap();
             } else {
                 self.fs.put(&to, &fs.read(&path).unwrap()).unwrap();
-                self.fs.set_executable(&to, metadata.executable).unwrap();
+                self.fs.set_executable(&to, metadata.executable()).unwrap();
             }
         }
 
@@ -501,9 +502,9 @@ async fn failing_to_correct_is_undone() {
         env.move_to("/home/else");
         let before = env.exposed();
 
-        env.fs.fail(after, 1);
+        let _ = env.fs.fail(after, 1);
         let output = env.run(&["verify", "apps"]).await;
-        env.fs.fail(0, 0);
+        let _ = env.fs.fail(0, 0);
 
         if !output.ok {
             failures += 1;

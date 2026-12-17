@@ -12,9 +12,9 @@ use std::path::PathBuf;
 use because::Context as _;
 use fanfare::Scope;
 use relative_path::RelativePathBuf;
-use terrarium::{Capabilities, Lock};
+use terrarium::Capabilities;
 
-use super::{App, EditOptions};
+use super::{App, EditOptions, Locked};
 
 use crate::blocking::run_blocking;
 use crate::db::Install;
@@ -329,7 +329,7 @@ impl App {
         env: &Env,
         package: &str,
         recommend: Recommend,
-        lock: &mut Option<Lock>,
+        lock: &mut Option<Locked>,
     ) -> Result<()> {
         let installs = self.db.installs_of(package).await?;
 
