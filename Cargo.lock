@@ -745,7 +745,9 @@ dependencies = [
 
 [[package]]
 name = "fanfare"
-version = "0.3.0"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dba267bfe1dc5e958d04472306fe795db9ccfee487bac1e191fda71edb28ca2f"
 dependencies = [
  "because 0.2.3",
  "ctrlc",
@@ -1290,9 +1292,9 @@ dependencies = [
 
 [[package]]
 name = "hyper-rustls"
-version = "0.27.10"
+version = "0.27.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dfa8e654703247911e29c23fbeaa261834bd9bb74efba2f9acddc37bfb127f53"
+checksum = "9c0534eaceb2efbacd90cfc1e9263d6b58a94340cafa4f0c3f093181ff5826a1"
 dependencies = [
  "http 1.6.0",
  "hyper",
@@ -1482,9 +1484,9 @@ dependencies = [
 
 [[package]]
 name = "indoc"
-version = "2.0.8"
+version = "2.0.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a37b2691796cffeb8a8cd305ac66e65841559f147f4e63231d0eafa4db5384d1"
+checksum = "76e7217d10630ccd0e2f599fb4093264334839c620648a103ac60b863438b05d"
 dependencies = [
  "rustversion",
 ]
@@ -1579,9 +1581,9 @@ dependencies = [
 
 [[package]]
 name = "jobserver"
-version = "0.1.35"
+version = "0.1.36"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
+checksum = "a1cd2b3c7d559deea925c21c9ec750b70fccb124d77d9d66bdaad54796a61be2"
 dependencies = [
  "getrandom 0.4.4",
  "libc",
@@ -2690,9 +2692,9 @@ dependencies = [
 
 [[package]]
 name = "rustc-hash"
-version = "2.1.4"
+version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336"
+checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustc_version"
@@ -3089,9 +3091,9 @@ dependencies = [
 
 [[package]]
 name = "sqll"
-version = "0.16.0+sqlite3.55.0"
+version = "0.16.2+sqlite3.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bb84d491a88295e185d751b05347614cbe23d3b9cf368be2ba8aeab1a447a87"
+checksum = "5e2a3aaa5f52de0cdaaa72863670a6f9b20ae175e98c8d62b8bc6d757e83c8e2"
 dependencies = [
  "sqll-macros",
  "sqll-sys",
@@ -3100,9 +3102,9 @@ dependencies = [
 
 [[package]]
 name = "sqll-macros"
-version = "0.16.0+sqlite3.55.0"
+version = "0.16.2+sqlite3.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "912050419fe8f45f489eb9472294ff3c44d162d1594efb04309b100101a52f0a"
+checksum = "138c6c3a8be397dafaa79cbd34e8a60561c53463317fe70a1effb47cc6205e17"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3111,9 +3113,9 @@ dependencies = [
 
 [[package]]
 name = "sqll-sys"
-version = "0.16.0+sqlite3.55.0"
+version = "0.16.2+sqlite3.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e82933363b1103851bb0193a77dfd28c2df7ca8c6f961fe3a3e1f9ab6640cac"
+checksum = "b32ed602ad5b01f48b5c03cea9726d9994c023afda6efa5cbf80b65896bd541a"
 dependencies = [
  "cc",
  "pkg-config",
@@ -4473,9 +4475,9 @@ dependencies = [
 
 [[package]]
 name = "zlib-rs"
-version = "0.6.9"
+version = "0.6.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aa76918995d776d9dd34d371030be228d021137449771493d56e29f77e4148ac"
+checksum = "7e4ed0bf7436019eef56a2c8f4a7a7b420b63852ef94040b93a82877682feb14"
 
 [[package]]
 name = "zmij"
