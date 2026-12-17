@@ -1383,6 +1383,36 @@ async fn updating_can_be_retried() {
     .await;
 }
 
+/// What an interrupted run left under a temporary name is removed once the
+/// process that left it is gone, but only if it is something stuva generates.
+#[tokio::test]
+async fn interrupted_leftovers_are_cleared() {
+    let env = Env::new().await;
+    env.release("tool", "1.0");
+    env.ok(&["install", "owner/tool"]).await;
+    env.release("tool", "2.0");
+
+    // This process is done with what it left once it applies something else,
+    // and the first process is always running.
+    let ours = std::process::id();
+    let target = env.unpacked("tool/1.0/tool");
+    let generated = env.path(&format!("bin/.stuva-{ours}-7"));
+    let running = env.path("bin/.stuva-1-0");
+    let other = env.path(&format!("bin/.stuva-{ours}-8"));
+    env.fs.symlink(&target, &generated).unwrap();
+    env.fs.symlink(&target, &running).unwrap();
+    env.put(&other, "mine");
+
+    let output = env.ok(&["update"]).await;
+
+    assert!(env.fs.symlink_metadata(&generated).is_err(), "{output:#?}");
+    assert!(env.fs.symlink_metadata(&running).is_ok(), "{output:#?}");
+    assert_eq!(env.read(&other), b"mine");
+    let left = format!("leaving {} alone", other.display());
+    assert!(output.stderr.contains(&left), "{output:#?}");
+    assert_eq!(env.in_use("tool").as_deref(), Some("2.0"));
+}
+
 #[tokio::test]
 async fn failed_updates_are_undone() {
     failing(20, 1, |env, after| async move {

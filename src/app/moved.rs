@@ -202,7 +202,7 @@ impl App {
         let step = (!files.is_empty()).then(|| scope.step(format_args!("correcting {what}")));
 
         let result = async {
-            self.apply(staged).await?;
+            self.apply(scope, staged).await?;
             self.db.correct(name.clone(), install.id, placed).await
         }
         .await;

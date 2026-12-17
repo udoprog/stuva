@@ -9,13 +9,16 @@
 //! is what everything is prepared from. Once nothing is in conflict it is done
 //! again with what there is by then, and not with what there was.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::process;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use because::Context as _;
 use fanfare::Scope;
+use rustix::io::Errno;
+use rustix::process::{Pid, test_kill_process};
 use terrarium::{Filesystem, Operation, Reason, StagedFs};
 use tracing::instrument::WithSubscriber;
 use tracing::subscriber::NoSubscriber;
@@ -24,11 +27,20 @@ use super::{App, Before, Changes, Decided, Force, path_text};
 use crate::assets::{self, Picked};
 use crate::blocking::run_blocking;
 use crate::db::{Install, Placed, Policy};
+use crate::dirs::Dirs;
 use crate::edit::Edits;
 use crate::entry::Exposure;
 use crate::error::{Message, Result};
 use crate::expose::{self, Ready};
 use crate::tell::Told;
+
+/// What the temporary names of what is staged start with when it is applied,
+/// before the number of each.
+const TEMPORARY: &str = ".stuva-";
+
+/// Applying is done one at a time, so that what this process has left under a
+/// temporary name is not in use by the time it is looked for.
+static APPLYING: Mutex<()> = Mutex::new(());
 
 /// How something that is installed is about to be exposed.
 pub(super) struct Changing<'a> {
@@ -58,7 +70,14 @@ pub(super) struct Exposing {
 impl App {
     /// Nothing that is done to this is there until it is applied.
     pub(super) fn stage_changes(&self) -> StagedFs {
-        StagedFs::new(self.fs.clone())
+        let staged = StagedFs::new(self.fs.clone());
+        let prefix = format!("{TEMPORARY}{}-", process::id());
+
+        // Which is a name that can be given to anything.
+        staged
+            .clone()
+            .with_temporary_prefix(prefix)
+            .unwrap_or(staged)
     }
 
     /// The same on top of what has been staged so far, for trying something out.
@@ -192,16 +211,25 @@ impl App {
             told,
         } = exposing;
 
-        self.apply(staged).await?;
+        self.apply(scope, staged).await?;
         told.tell(scope);
         Ok(placed)
     }
 
     /// Do what has been staged. What was done is left if this fails, other than
     /// files that were not yet what they were going to be.
-    pub(super) async fn apply(&self, staged: StagedFs) -> Result<()> {
-        let fs = self.fs.clone();
-        run_blocking(move || apply(&*fs, &staged)).await
+    pub(super) async fn apply(&self, scope: &Scope, staged: StagedFs) -> Result<()> {
+        let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
+
+        let (told, result) = run_blocking(move || {
+            let _applying = APPLYING.lock().unwrap_or_else(PoisonError::into_inner);
+            let told = clear_leftovers(&*fs, &dirs, &staged);
+            Ok((told, apply(&*fs, &staged)))
+        })
+        .await?;
+
+        told.tell(scope);
+        result
     }
 }
 
@@ -216,6 +244,91 @@ fn creates(operation: &Operation) -> Option<&Path> {
         "create" | "create_with_mode" | "symlink" | "hard_link" | "copy" => Some(operation.path()),
         _ => None,
     }
+}
+
+/// Remove what applying left under a temporary name when it was interrupted,
+/// in the directories that something is staged in. That is only what stuva
+/// generates, which is generated again if it is needed, and only once the
+/// process that left it is gone. Anything else might be the only copy of what
+/// it is, and is left where it is.
+fn clear_leftovers(fs: &dyn Filesystem, dirs: &Dirs, staged: &StagedFs) -> Told {
+    let mut told = Told::default();
+
+    let paths = staged.operations().into_iter().flat_map(|operation| {
+        [
+            Some(operation.path().to_owned()),
+            operation.source().map(Path::to_owned),
+        ]
+    });
+
+    let parents = paths
+        .flatten()
+        .filter_map(|path| Some(path.parent()?.to_owned()))
+        .collect::<BTreeSet<_>>();
+
+    for dir in parents {
+        // What can't be looked at is left for applying to fail on.
+        let Ok(entries) = crate::fs::read_dir(fs, &dir) else {
+            continue;
+        };
+
+        for entry in entries {
+            let pid = entry
+                .path
+                .file_name()
+                .and_then(|name| left_by(name.to_str()?));
+
+            if pid.is_none_or(is_running) {
+                continue;
+            }
+
+            let path = entry.path.display();
+
+            match crate::expose::is_generated(fs, dirs, &entry.path, entry.kind, |_| true) {
+                Ok(true) => {
+                    if let Err(e) = fs.remove_file(&entry.path) {
+                        told.warning(format_args!(
+                            "could not remove {path}, which was left by a run of stuva that was interrupted: {e}"
+                        ));
+                    }
+                }
+                Ok(false) => told.warning(format_args!(
+                    "leaving {path} alone, which was left by a run of stuva that was interrupted, since it is not something that stuva generates"
+                )),
+                Err(e) => told.warning(format_args!(
+                    "leaving {path} alone, which was left by a run of stuva that was interrupted, since it could not be read: {e}"
+                )),
+            }
+        }
+    }
+
+    told
+}
+
+/// The process that left something with a temporary name, which is
+/// `.stuva-<pid>-<number>`.
+fn left_by(name: &str) -> Option<u32> {
+    let (pid, number) = name.strip_prefix(TEMPORARY)?.split_once('-')?;
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+
+    (is_number(pid) && is_number(number))
+        .then(|| pid.parse().ok())
+        .flatten()
+}
+
+/// Whether the process `pid` might still be applying something. This one is
+/// not, since applying is done one at a time.
+fn is_running(pid: u32) -> bool {
+    if pid == process::id() {
+        return false;
+    }
+
+    let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+        return false;
+    };
+
+    // One that is not allowed to be signalled is there all the same.
+    !matches!(test_kill_process(pid), Err(Errno::SRCH))
 }
 
 fn apply(fs: &dyn Filesystem, staged: &StagedFs) -> Result<()> {
