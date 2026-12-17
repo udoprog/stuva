@@ -411,8 +411,8 @@ stuva asks about it the first time that you install a program which a
 [recipe](recipes.md#programs-that-need-capabilities) says needs some:
 
 ```text
-> stuva install GyulyVGC/sniffnet --asset .rpm
-    note Downloaded Sniffnet_LinuxRPM_x86_64.rpm (15.1 MiB in 529ms)
+> stuva install GyulyVGC/sniffnet
+    note Downloaded Sniffnet_LinuxDEB_amd64.deb (12.9 MiB in 411ms)
     note Installed sniffnet 1.6.0 (sniffnet)
            created link /home/you/.local/bin/sniffnet
            created desktop entry /home/you/.local/share/applications/sniffnet.desktop

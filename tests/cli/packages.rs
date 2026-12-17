@@ -118,6 +118,8 @@ fn tool_bundle(version: &str) -> Vec<u8> {
     ])
 }
 
+const CONTROL: &[u8] = b"Package: tool\nVersion: 1.0-1\nArchitecture: all\n";
+
 /// A deb with anything in it, which the builder does not allow.
 pub fn deb_of(items: &[Item<'_>]) -> Vec<u8> {
     deb_with("data.tar", tar(items))
@@ -125,12 +127,16 @@ pub fn deb_of(items: &[Item<'_>]) -> Vec<u8> {
 
 /// A deb with the given member for its files.
 fn deb_with(data_name: &str, data: Vec<u8>) -> Vec<u8> {
-    let control = b"Package: tool\nVersion: 1.0-1\nArchitecture: all\n";
+    let control = tar(&[Item::File("control", CONTROL)]);
+    deb_members(control, data_name, data)
+}
+
+fn deb_members(control: Vec<u8>, data_name: &str, data: Vec<u8>) -> Vec<u8> {
     let mut out = b"!<arch>\n".to_vec();
 
     for (name, data) in [
         ("debian-binary", b"2.0\n".to_vec()),
-        ("control.tar", tar(&[Item::File("control", control)])),
+        ("control.tar", control),
         (data_name, data),
     ] {
         let size = data.len();
@@ -356,6 +362,29 @@ async fn from_a_url() {
     let url = env.server.url("files/download");
     env.ok(&["install", &url, "--platform", "x86_64-linux"])
         .await;
+    assert_eq!(env.bin(), pairs(&[("tool", "tool/1.0/usr/bin/tool")]));
+}
+
+/// Some packages leave the owner of what is in their control archive blank.
+#[tokio::test]
+async fn deb_with_a_blank_owner() {
+    let mut header = tar::Header::new_old();
+    header.set_path("./control").unwrap();
+    header.set_size(CONTROL.len() as u64);
+    header.set_mode(0o644);
+    header.set_mtime(0);
+    header.set_cksum();
+    assert_eq!(header.as_old().uid, [0; 8]);
+    assert_eq!(header.as_old().gid, [0; 8]);
+
+    let mut control = header.as_bytes().to_vec();
+    control.extend(CONTROL);
+    control.resize(control.len().next_multiple_of(512) + 1024, 0);
+
+    let data = tar(&[Item::Program("usr/bin/tool", linux_program("1.0"))]);
+    let env = Env::new().await;
+    let package = deb_members(control, "data.tar", data);
+    env.install_package("tool.deb", package).await;
     assert_eq!(env.bin(), pairs(&[("tool", "tool/1.0/usr/bin/tool")]));
 }
 
