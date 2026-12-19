@@ -239,8 +239,13 @@ async fn what_is_hinted_at_works() {
                 .replace("<wine|proton|NAME|PATH>", "proton")
                 .replace("<DIR>", "games/prefix")
                 .replace("<NAME=VALUE>", "BAR=baz")
-                .replace("--as <NAME>", "--as renamed")
-                .replace("<NAME>", "vodka");
+                .replace("--as <NAME>", "--as renamed");
+
+            // What is renamed can't take the name of another one.
+            let filled = match command.contains(" entry rename ") {
+                true => filled.replace("<NAME>", "renamed"),
+                false => filled.replace("<NAME>", "vodka"),
+            };
             assert!(!filled.contains('<'), "{command}");
 
             let env = changed_vodka().await;
@@ -425,7 +430,7 @@ async fn entries() {
     run another file
       stuva entry edit vodka-launcher --path <PATH>
     call it something else
-      stuva entry edit vodka-launcher --as <NAME>
+      stuva entry rename vodka-launcher <NAME>
     choose whether it is linked to, or run by a script or with Wine
       stuva entry edit vodka-launcher --kind <link|script|wine|wine-script>
     take it out of the menu of applications

@@ -157,7 +157,7 @@ vodka-launcher
     run another file
       stuva entry edit vodka-launcher --path <PATH>
     call it something else
-      stuva entry edit vodka-launcher --as <NAME>
+      stuva entry rename vodka-launcher <NAME>
     choose whether it is linked to, or run by a script or with Wine
       stuva entry edit vodka-launcher --kind <link|script|wine|wine-script>
     take it out of the menu of applications
@@ -222,7 +222,7 @@ package is updated or changed.
                Path=/home/you/.local/share/stuva/packages/workbench/current/windows
 ✓   0.0s stuva changing viewer in workbench
 
-> stuva entry edit workbench-export --as wb-export
+> stuva entry rename workbench-export wb-export
     note Changed workbench-export to wb-export in workbench 1.0, which runs scripts/export.sh
            name of workbench-export: workbench-export -> wb-export
            created script /home/you/.local/bin/wb-export
@@ -230,8 +230,11 @@ package is updated or changed.
 ✓   0.0s stuva changing workbench-export in workbench
 ```
 
-Scripts, desktop entries and icons are made again right away, while what was
-unpacked is left as it is. You are told [what is
+`stuva entry rename`, or `stuva entry mv`, only gives something another name.
+`--as` does the same along with whatever else you change with `stuva entry edit`.
+The new name can't be one that something else is run by, in this package or
+another one. Scripts, desktop entries and icons are made again right away, while
+what was unpacked is left as it is. You are told [what is
 different](packages.md#what-is-changed) because of it, with a diff of those that
 are text.
 

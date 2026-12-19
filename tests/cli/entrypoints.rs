@@ -872,3 +872,50 @@ async fn names_taken_by_others() {
     assert_eq!(env.read(env.path("bin/tool")), program("2.0"));
     env.verifies().await;
 }
+
+/// What something is run by can be changed on its own, and stays changed.
+#[tokio::test]
+async fn renaming() {
+    let env = Env::new().await;
+    env.release("tool", "1.0");
+    env.ok(&["install", "owner/tool"]).await;
+    env.stowed().await;
+
+    let output = env.ok(&["entry", "rename", "tool", "t"]).await;
+    assert!(
+        output.told("Changed tool to t in tool 1.0, which links to tool\n"),
+        "{output:#?}"
+    );
+    assert!(env.exists(env.path("bin/t")));
+    assert!(!env.exists(env.path("bin/tool")));
+    env.verifies().await;
+
+    // By the alias, and with --dry-run.
+    let before = env.bin();
+    env.ok(&["entry", "mv", "t", "other", "--dry-run"]).await;
+    assert_eq!(env.bin(), before);
+
+    // Not to something that is taken, here or elsewhere.
+    let taken = "run already is an entrypoint of kit";
+    env.fails(&["entry", "mv", "t", "run"], taken).await;
+    env.fails(
+        &["entry", "rename", "nothing", "x"],
+        "there is no entrypoint called nothing",
+    )
+    .await;
+    assert_eq!(env.bin(), before);
+
+    // It is still what it is called after an update.
+    env.release("tool", "2.0");
+    env.ok(&["update"]).await;
+    let entries = env.entries().await;
+    assert!(
+        entries.lines().any(|line| line.starts_with("t ")),
+        "{entries}"
+    );
+    assert!(
+        !entries.lines().any(|line| line.starts_with("tool ")),
+        "{entries}"
+    );
+    env.verifies().await;
+}

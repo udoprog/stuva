@@ -441,7 +441,8 @@ impl Command {
                 command:
                     EntryCommand::Add { dry, .. }
                     | EntryCommand::Edit { dry, .. }
-                    | EntryCommand::Rm { dry, .. },
+                    | EntryCommand::Rm { dry, .. }
+                    | EntryCommand::Rename { dry, .. },
             }
             | Self::Files {
                 command:
@@ -655,6 +656,24 @@ enum EntryCommand {
     Rm {
         /// What it is run by.
         name: String,
+        #[command(flatten)]
+        dry: DryRunArgs,
+    },
+    /// Give something that a package is run by another name.
+    ///
+    /// This is the same as `stuva entry edit <name> --as <new-name>`. The name
+    /// is remembered for every version of the package, and what is in the menu
+    /// of applications is renamed along with it.
+    #[command(visible_alias = "mv")]
+    Rename {
+        /// What it is run by.
+        name: String,
+        /// What to run it by from now on.
+        #[arg(value_name = "NEW_NAME")]
+        new_name: String,
+        /// Replace files which are in the way.
+        #[arg(short, long)]
+        force: bool,
         #[command(flatten)]
         dry: DryRunArgs,
     },
@@ -1445,8 +1464,8 @@ async fn run_command(
                     fail!(Message::NothingToEdit { name });
                 }
 
-                app.edit_entrypoint(scope, env, &package, &name, options)
-                    .await?;
+                // Several commands do this, which is too much for the stack.
+                Box::pin(app.edit_entrypoint(scope, env, &package, &name, options)).await?;
                 Ok(true)
             }
             EntryCommand::Info { name } => {
@@ -1485,6 +1504,25 @@ async fn run_command(
                     );
                 }
 
+                Ok(true)
+            }
+            EntryCommand::Rename {
+                name,
+                new_name,
+                force,
+                dry: _,
+            } => {
+                let _lock = app.lock(scope).await?;
+                let package = app.entry_package(&name).await?;
+
+                let options = EditOptions {
+                    name: Some(new_name),
+                    force,
+                    ..EditOptions::default()
+                };
+
+                // Several commands do this, which is too much for the stack.
+                Box::pin(app.edit_entrypoint(scope, env, &package, &name, options)).await?;
                 Ok(true)
             }
             EntryCommand::Rm { name, .. } => {

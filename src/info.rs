@@ -778,7 +778,10 @@ pub async fn describe_entry(app: &App, scope: &Scope, env: &Env, name: &str) -> 
 
         // Nothing else can be changed until there is something to run.
         if missing.is_none() {
-            hints.add("call it something else", edit("--as <NAME>"));
+            hints.add(
+                "call it something else",
+                format!("stuva entry rename {entry} <NAME>"),
+            );
             hints.add(
                 "choose whether it is linked to, or run by a script or with Wine",
                 edit("--kind <link|script|wine|wine-script>"),
