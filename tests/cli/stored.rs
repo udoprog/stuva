@@ -5,6 +5,7 @@ use xxhash_rust::xxh3::xxh3_128;
 
 use crate::Env;
 use crate::fixtures::{Item, tar_gz};
+use crate::test_memory::MemoryExt;
 
 const SCRIPT: &[u8] = b"#!/bin/sh\necho tool\n";
 const DESKTOP: &[u8] = b"[Desktop Entry]\nType=Application\nName=Tool\nExec=tool\nIcon=tool\n";
@@ -219,4 +220,28 @@ async fn local_rar_and_update_origin() {
     let output = env.ok(&["ls"]).await;
     assert!(output.stdout.contains("2.0"), "{output:?}");
     env.verifies().await;
+}
+
+/// Archives from before RAR5 have `\` between directories, wherever they were
+/// made.
+#[tokio::test]
+async fn local_rar_with_directories() {
+    let env = Env::new().await;
+    env.put(env.path("tool.rar"), include_bytes!("nested.rar"));
+    env.ok(&["install", "/root/tool.rar", "--as", "tool@1.0"])
+        .await;
+    env.verifies().await;
+
+    let tool = env.package("tool/1.0/bin/tool");
+    assert_eq!(env.read(tool), b"#!/bin/sh\necho nested\n");
+    assert!(env.exists(env.path("bin/tool")));
+    let readme = env.package("tool/1.0/share/doc/tool/README");
+    assert_eq!(env.read(readme), b"readme\n");
+    let installed = env.fs.list(env.unpacked("tool"));
+    assert!(
+        installed
+            .iter()
+            .all(|path| !path.to_string_lossy().contains('\\')),
+        "{installed:?}"
+    );
 }

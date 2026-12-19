@@ -14,6 +14,7 @@ pub(super) fn read(
     visit: &mut dyn FnMut(&mut dyn Entry) -> Result<()>,
 ) -> Result<()> {
     let mut archive = unrar_rs::RarArchive::open(fs.open(path).map_err(error)?).map_err(error)?;
+    let format = archive.format();
     for index in 0..archive.len() {
         let info = archive.by_index(index).map_err(error)?.info().clone();
         if !info.is_directory
@@ -41,7 +42,7 @@ pub(super) fn read(
             .is_none_or(|bytes| std::str::from_utf8(bytes).is_ok());
         let mut reader = archive.by_index(index).map_err(error)?;
         let mut entry = RarEntry {
-            name: info.raw_name,
+            name: member_name(format, info.raw_name),
             valid,
             kind,
             size: info.unpacked_size.unwrap_or(0),
@@ -55,6 +56,17 @@ pub(super) fn read(
     }
     Ok(())
 }
+/// The name of a member with `/` between the directories it is in. Before RAR5
+/// they are separated by `\` wherever the archive was made, while in RAR5 that
+/// is a part of the name like any other.
+fn member_name(format: unrar_rs::ArchiveFormat, name: String) -> String {
+    if format.is_rar4_family() {
+        name.replace('\\', "/")
+    } else {
+        name
+    }
+}
+
 struct RarEntry<'a> {
     name: String,
     valid: bool,
