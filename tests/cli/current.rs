@@ -1,8 +1,9 @@
 //! The directory which has what is in the install in use.
 
+use crate::test_memory::MemoryExt;
 use std::path::{Path, PathBuf};
 
-use terrarium::{FileId, Filesystem, Kind, MemoryFs};
+use terrarium::{FileId, Kind, Memory};
 
 use crate::{Env, Way, pairs};
 
@@ -15,7 +16,7 @@ impl Env {
 
     /// What there is in place of `current`.
     fn kind(&self, package: &str) -> Option<Kind> {
-        let metadata = self.fs.symlink_metadata(&self.current(package)).ok()?;
+        let metadata = self.fs.symlink_metadata(self.current(package)).ok()?;
         Some(metadata.kind())
     }
 
@@ -215,7 +216,7 @@ async fn changing_how_it_is_made_loses_nothing() {
 }
 
 /// Where `current` is by now that was there at first.
-fn find(fs: &MemoryFs, packages: &Path, id: FileId) -> Option<PathBuf> {
+fn find(fs: &Memory, packages: &Path, id: FileId) -> Option<PathBuf> {
     let mut queue = vec![packages.to_owned()];
 
     while let Some(dir) = queue.pop() {
@@ -352,9 +353,10 @@ async fn saving_while(args: &[&str]) {
             }
 
             // It can't be told about what is saved to what is being removed,
-            // which only takes a few changes at the end.
+            // which only takes a few changes at the end. Terrarium 0.9
+            // also counts directory-creation attempts for existing parents.
             let until = lost.first().zip(lost.last()).map(|(a, b)| b - a);
-            assert!(until.is_none_or(|n| n < 8), "{args:?}: {lost:?}");
+            assert!(until.is_none_or(|n| n < 16), "{args:?}: {lost:?}");
         }
     }
 }
@@ -500,7 +502,7 @@ async fn only_looking_at_one_with_the_same_name() {
     env.like_earlier("tool", "current").await;
     let dir = env.unpacked("tool");
     env.fs
-        .rename(&dir.join("@current"), &dir.join("current"))
+        .rename(dir.join("@current"), dir.join("current"))
         .unwrap();
 
     // Nothing is moved by these.

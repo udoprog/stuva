@@ -27,7 +27,7 @@ use because::Context as _;
 use fanfare::Scope;
 use relative_path::{RelativePath, RelativePathBuf};
 use reqwest::Url;
-use terrarium::{Filesystem, Kind, Lock, StagedFs};
+use terrarium::{Filesystem, Kind, Lock, Staged};
 use tokio::sync::{Mutex, OnceCell};
 
 use self::capabilities::AllTouched;
@@ -427,10 +427,10 @@ pub struct App {
     pub telling: Telling,
     pub db: Db,
     pub host: Host,
-    pub fs: Arc<dyn Filesystem>,
+    pub fs: Arc<Filesystem>,
     /// Set if nothing is to be changed, in which case this is what `fs` is and
     /// `db` is a copy.
-    dry: Option<StagedFs>,
+    dry: Option<Staged>,
     cache: Cache,
     github: Github,
     heuristics: Arc<OnceCell<Arc<Heuristics>>>,
@@ -482,7 +482,7 @@ impl App {
                     .with_context(|| Message::Creating {
                         path: packages.to_owned(),
                     })?;
-                Ok(Host::current(&*fs))
+                Ok(Host::current(&fs))
             })
             .await?
         };
@@ -510,7 +510,7 @@ impl App {
             None => db,
         };
 
-        let saved_token = github::load_token(&*system.fs, &dirs.github_token());
+        let saved_token = github::load_token(&system.fs, &dirs.github_token());
 
         Ok(Self {
             cache,
@@ -556,11 +556,11 @@ impl App {
                 Some(lock) => Some(lock),
                 // There was nothing to lock.
                 None if is_dry => None,
-                None => Some(take_lock(&*fs, &path, || waiting.note(WAITING))?),
+                None => Some(take_lock(&fs, &path, || waiting.note(WAITING))?),
             };
 
             // Anything there is from a stuva which did not get to finish.
-            recover(&*fs, &staging)?;
+            recover(&fs, &staging)?;
             Ok(Locked { _lock: lock })
         })
         .await?;
@@ -569,7 +569,7 @@ impl App {
 
         let fs = self.fs.clone();
         let staging = self.dirs.packages.join(STAGING);
-        run_blocking(move || remove_dir(&*fs, &staging)).await?;
+        run_blocking(move || remove_dir(&fs, &staging)).await?;
 
         broken.extend(self.rename_unpacked().await?);
 
@@ -796,7 +796,7 @@ impl App {
             let progress = Progress::bytes(scope, "comparing", Some(tree.size()));
 
             let (is_same, scanned) = counted(&progress, move |progress| {
-                let is_same = unpack::has_files(&*fs, selection, &path, &tree, &files, progress)?;
+                let is_same = unpack::has_files(&fs, selection, &path, &tree, &files, progress)?;
                 Ok((is_same, tree))
             })
             .await?;
@@ -941,7 +941,7 @@ impl App {
             let dry = self.dry.clone();
             counted(&progress, move |progress| {
                 let files = unpack::unpack(
-                    &*fs,
+                    &fs,
                     dry.as_ref(),
                     selection,
                     &path,
@@ -949,7 +949,7 @@ impl App {
                     &staging,
                     progress,
                 )?;
-                let unpacked_at = unpack::unpacked_at(&*fs, &staging, &files)?;
+                let unpacked_at = unpack::unpacked_at(&fs, &staging, &files)?;
                 Ok((staging, files, unpacked_at))
             })
             .await?
@@ -1029,7 +1029,7 @@ impl App {
         let replaced = {
             let fs = self.fs.clone();
             let (staging, dir, aside) = (staging.clone(), dir.clone(), aside.clone());
-            run_blocking(move || swap(&*fs, &staging, &dir, &aside)).await?
+            run_blocking(move || swap(&fs, &staging, &dir, &aside)).await?
         };
 
         // Nothing is recorded until everything is in place, so if this is
@@ -1107,7 +1107,7 @@ impl App {
                         self.restore(scope, &name, &exposed_before, &ready).await?;
 
                         let fs = self.fs.clone();
-                        run_blocking(move || remove_unpacked(&*fs, &dir)).await
+                        run_blocking(move || remove_unpacked(&fs, &dir)).await
                     }
                 };
 
@@ -1132,7 +1132,7 @@ impl App {
 
         if replaced {
             let fs = self.fs.clone();
-            run_blocking(move || remove_dir(&*fs, &aside)).await?;
+            run_blocking(move || remove_dir(&fs, &aside)).await?;
         }
 
         for note in &plan.notes {
@@ -1697,7 +1697,7 @@ impl App {
 
         let path = self.dirs.github_token();
         let (fs, path_clone, token_owned) = (self.fs.clone(), path.clone(), token.to_owned());
-        run_blocking(move || github::save_token(&*fs, &path_clone, &token_owned)).await?;
+        run_blocking(move || github::save_token(&fs, &path_clone, &token_owned)).await?;
 
         self.done_with(
             scope,
@@ -1752,7 +1752,7 @@ impl App {
     pub async fn logout(&self, scope: &Scope, env: &Env) -> Result<()> {
         let path = self.dirs.github_token();
         let (fs, path_clone) = (self.fs.clone(), path.clone());
-        let removed = run_blocking(move || github::remove_token(&*fs, &path_clone)).await?;
+        let removed = run_blocking(move || github::remove_token(&fs, &path_clone)).await?;
 
         if removed {
             self.done(scope, "Removed saved GitHub token");
@@ -2333,10 +2333,10 @@ impl App {
         let (fs, path) = (self.fs.clone(), cached.path.clone());
 
         let (archive, bundle) = run_blocking(move || {
-            let archive = Archive::detect(&*fs, &path)?;
+            let archive = Archive::detect(&fs, &path)?;
 
             let bundle = match archive {
-                Archive::MsixBundle => Selection::from(archive).metadata(&*fs, &path)?,
+                Archive::MsixBundle => Selection::from(archive).metadata(&fs, &path)?,
                 _ => None,
             };
 
@@ -2390,9 +2390,9 @@ impl App {
         let (fs, path) = (self.fs.clone(), cached.path.clone());
 
         let (selection, tree, package) = counted(&progress, move |progress| {
-            let selection = archive.select(&*fs, &path, &host)?;
-            let tree = Tree::scan(&*fs, selection, &path, progress)?;
-            let package = selection.metadata(&*fs, &path)?;
+            let selection = archive.select(&fs, &path, &host)?;
+            let tree = Tree::scan(&fs, selection, &path, progress)?;
+            let package = selection.metadata(&fs, &path)?;
             Ok((selection, tree, package))
         })
         .await?;
@@ -2704,13 +2704,13 @@ impl App {
                 rows: &files,
             };
 
-            let mut carried = kept::carry(&*fs, &paths, from, to, conflict)?;
+            let mut carried = kept::carry(&fs, &paths, from, to, conflict)?;
 
             if conflict == Conflict::Replace
-                && let Err(e) = kept::fill(&*fs, &leaving.rules, from, to, &mut carried)
+                && let Err(e) = kept::fill(&fs, &leaving.rules, from, to, &mut carried)
             {
                 // There is nothing to tell it in, since this fails.
-                if let Err(undo) = undo(&*fs, carried) {
+                if let Err(undo) = undo(&fs, carried) {
                     tracing::warn!("{UNDOING}: {undo:#}");
                 }
 
@@ -2873,7 +2873,7 @@ impl App {
                 .map(|difference| difference.path.as_str())
                 .collect();
 
-            coming.carried(&*fs, &from, &kept, &paths)?;
+            coming.carried(&fs, &from, &kept, &paths)?;
 
             if let Some((dir, files)) = &to {
                 let from = Dir {
@@ -2882,7 +2882,7 @@ impl App {
                 };
 
                 let to = Dir { dir, rows: files };
-                coming.filled(&*fs, &leaving.rules, from, to, &paths)?;
+                coming.filled(&fs, &leaving.rules, from, to, &paths)?;
             }
 
             Ok(coming)
@@ -2895,7 +2895,7 @@ impl App {
         if let Some((_, carried)) = carried {
             let fs = self.fs.clone();
 
-            if let Err(e) = run_blocking(move || undo(&*fs, carried)).await {
+            if let Err(e) = run_blocking(move || undo(&fs, carried)).await {
                 tell::warn(scope, format_args!("{UNDOING}: {e:#}"), &e);
             }
         }
@@ -2938,7 +2938,7 @@ impl App {
         let carried = carried.moved_to(self.dirs.install(name, version));
         let fs = self.fs.clone();
 
-        match run_blocking(move || Ok(carried.finish(&*fs))).await {
+        match run_blocking(move || Ok(carried.finish(&fs))).await {
             Ok(errors) => {
                 for e in errors {
                     tell::warn(scope, format_args!("{name}: {e:#}"), &e);
@@ -3105,7 +3105,7 @@ impl App {
             let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
 
             let is_same = run_blocking(move || {
-                files.retain(|file| !expose::is_same_link(&*fs, &dirs, file));
+                files.retain(|file| !expose::is_same_link(&fs, &dirs, file));
                 Ok(files.is_empty())
             })
             .await?;
@@ -3193,7 +3193,7 @@ impl App {
 
             let fs = self.fs.clone();
 
-            for e in run_blocking(move || Ok(carried.finish(&*fs))).await? {
+            for e in run_blocking(move || Ok(carried.finish(&fs))).await? {
                 told.warn(format_args!("{name}: {e:#}"), &e);
             }
         }
@@ -3278,7 +3278,7 @@ impl App {
                 images: &images,
             };
 
-            expose::prepare(&*fs, &dirs, &name, &from, &links, &names)
+            expose::prepare(&fs, &dirs, &name, &from, &links, &names)
         })
         .await
         .map(|(ready, told)| (Arc::from(ready), told))
@@ -3324,7 +3324,7 @@ impl App {
             run_blocking(move || {
                 paths
                     .iter()
-                    .map(|path| expose::occupant(&*fs, &dirs, &name, path))
+                    .map(|path| expose::occupant(&fs, &dirs, &name, path))
                     .collect::<Result<Vec<_>>>()
             })
             .await?
@@ -3387,7 +3387,7 @@ impl App {
 
             let ready = exposed
                 .into_iter()
-                .filter_map(|placed| expose::current(&*fs, placed).transpose())
+                .filter_map(|placed| expose::current(&fs, placed).transpose())
                 .collect::<Result<_>>()?;
 
             Ok(Before { paths, ready })
@@ -3455,7 +3455,7 @@ impl App {
         let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
         let name = name.to_owned();
         let (before, ready) = (before.ready.clone(), ready.clone());
-        run_blocking(move || Ok(edit::files(&*fs, &dirs, &name, &before, &ready))).await
+        run_blocking(move || Ok(edit::files(&fs, &dirs, &name, &before, &ready))).await
     }
 
     /// Put back what was exposed before, after failing to expose `ready`
@@ -3478,15 +3478,15 @@ impl App {
         run_blocking(move || {
             // What made it fail can still be a problem, so nothing more than
             // what has to be is written.
-            for ready in before.iter().filter(|ready| !ready.is_placed(&*fs)) {
-                expose::place(&*fs, ready)?;
+            for ready in before.iter().filter(|ready| !ready.is_placed(&fs)) {
+                expose::place(&fs, ready)?;
             }
 
             let mut told = Told::default();
 
             for path in replaced {
                 if !before.iter().any(|ready| ready.path == path) {
-                    expose::remove(&*fs, &dirs, &name, &path, &mut told)?;
+                    expose::remove(&fs, &dirs, &name, &path, &mut told)?;
                 }
             }
 
@@ -3639,7 +3639,7 @@ impl App {
             let assets = self.db.assets().await?;
             let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
             let package = package.map(str::to_owned);
-            let clean = move || stored::clean(&*fs, &dirs, package.as_deref(), &assets);
+            let clean = move || stored::clean(&fs, &dirs, package.as_deref(), &assets);
             run_blocking(clean).await
         };
 
@@ -3656,7 +3656,7 @@ impl App {
     /// Whether what is in an asset is as it should be.
     async fn has_asset(&self, asset: &Asset) -> Result<bool> {
         let (fs, dirs, asset) = (self.fs.clone(), self.dirs.clone(), asset.clone());
-        run_blocking(move || Ok(stored::intact(&*fs, &dirs, &asset))).await
+        run_blocking(move || Ok(stored::intact(&fs, &dirs, &asset))).await
     }
 
     /// Make sure that what was unpacked for an install still is there.
@@ -3772,7 +3772,7 @@ impl App {
             };
 
             entrypoints.expose(&target, &|path| {
-                coming.look(path, |path| File::on_disk(&*fs, &dir, path))
+                coming.look(path, |path| File::on_disk(&fs, &dir, path))
             })
         })
         .await
@@ -4048,7 +4048,7 @@ impl App {
     pub async fn file(&self, install: &Install, path: &RelativePath) -> Result<Option<File>> {
         let dir = self.live(install).await?;
         let (fs, path) = (self.fs.clone(), path.to_owned());
-        run_blocking(move || File::on_disk(&*fs, &dir, &path)).await
+        run_blocking(move || File::on_disk(&fs, &dir, &path)).await
     }
 
     /// Name something to run in a package.
@@ -4560,7 +4560,7 @@ impl App {
                     for file in files.iter().filter(|file| file.executable) {
                         let path = RelativePath::new(&file.path);
 
-                        if let Some(file) = File::on_disk(&*fs, &dir, path)?
+                        if let Some(file) = File::on_disk(&fs, &dir, path)?
                             && file.kind(&host, platform).is_ok()
                         {
                             found.push(path.to_string());
@@ -4858,7 +4858,7 @@ impl App {
 
         let size = {
             let (fs, path) = (self.fs.clone(), dir.clone());
-            run_blocking(move || dir_size(&*fs, &[&path, &live])).await?
+            run_blocking(move || dir_size(&fs, &[&path, &live])).await?
         };
 
         let exposing = self
@@ -4879,7 +4879,7 @@ impl App {
             if let Some(taken) = taken {
                 let fs = self.fs.clone();
 
-                if let Err(e) = run_blocking(move || taken.undo(&*fs)).await {
+                if let Err(e) = run_blocking(move || taken.undo(&fs)).await {
                     let warning = format_args!("could not put back what was in use: {e:#}");
                     tell::warn(scope, warning, &e);
                 }
@@ -4901,10 +4901,10 @@ impl App {
 
         run_blocking(move || {
             if let Some(taken) = taken {
-                taken.finish(&*fs)?;
+                taken.finish(&fs)?;
             }
 
-            remove_unpacked(&*fs, &dir)
+            remove_unpacked(&fs, &dir)
         })
         .await?;
 
@@ -4913,7 +4913,7 @@ impl App {
         let prefix = if self.db.installs_of(name).await?.is_empty() {
             let (fs, path) = (self.fs.clone(), self.dirs.prefix(name).dir);
 
-            run_blocking(move || remove_prefix(&*fs, &path))
+            run_blocking(move || remove_prefix(&fs, &path))
                 .await
                 .with_context(|| Message::PrefixLeft {
                     name: name.clone(),
@@ -4971,7 +4971,7 @@ impl App {
                     && elsewhere.as_ref().is_some_and(|elsewhere| {
                         let path = RelativePath::new(&difference.path);
                         let other = path.to_path(elsewhere);
-                        unpack::is_same(&*fs, &path.to_path(&dir), &other).unwrap_or(false)
+                        unpack::is_same(&fs, &path.to_path(&dir), &other).unwrap_or(false)
                     })
             };
 
@@ -5248,23 +5248,23 @@ impl App {
                         let mut changed = Vec::new();
 
                         if let Some(current) = current {
-                            changed.push((fate(&*fs, &current), path_text(&current)?));
+                            changed.push((fate(&fs, &current), path_text(&current)?));
                         }
 
                         changed.extend(
                             exposed
                                 .into_iter()
-                                .filter(|placed| !expose::intact(&*fs, &dirs, &dir, placed))
-                                .map(|placed| (fate(&*fs, Path::new(&placed.path)), placed.path)),
+                                .filter(|placed| !expose::intact(&fs, &dirs, &dir, placed))
+                                .map(|placed| (fate(&fs, Path::new(&placed.path)), placed.path)),
                         );
 
                         // Several of them can have the same file.
                         let assets = assets
                             .iter()
-                            .filter(|asset| !stored::intact(&*fs, &dirs, asset))
+                            .filter(|asset| !stored::intact(&fs, &dirs, asset))
                             .map(|asset| {
                                 let path = dirs.asset(asset);
-                                Ok((fate(&*fs, &path), path_text(&path)?))
+                                Ok((fate(&fs, &path), path_text(&path)?))
                             })
                             .collect::<Result<BTreeSet<_>>>()?;
 
@@ -5498,16 +5498,16 @@ pub struct Locked {
 
 /// What to run on, depending on if it is to be changed.
 struct Rehearsal {
-    fs: Arc<dyn Filesystem>,
-    dry: Option<StagedFs>,
+    fs: Arc<Filesystem>,
+    dry: Option<Staged>,
     locked: Option<Lock>,
 }
 
 impl Rehearsal {
     /// Run on top of `fs` without changing it. What is there is locked right
     /// away, since it is copied before anything is done.
-    async fn new(scope: &Scope, fs: &Arc<dyn Filesystem>, dirs: &Dirs) -> Result<Self> {
-        let staged = StagedFs::new(fs.clone());
+    async fn new(scope: &Scope, fs: &Arc<Filesystem>, dirs: &Dirs) -> Result<Self> {
+        let staged = Staged::new((**fs).clone());
         let (fs, path) = (fs.clone(), dirs.lock.clone());
         let waiting = scope.clone();
 
@@ -5519,21 +5519,21 @@ impl Rehearsal {
             // Locking it creates the file. Nothing else can have been running if
             // that is missing.
             match optional(fs.symlink_metadata(&path)).with_context(context)? {
-                Some(..) => take_lock(&*fs, &path, || waiting.note(WAITING)).map(Some),
+                Some(..) => take_lock(&fs, &path, || waiting.note(WAITING)).map(Some),
                 None => Ok(None),
             }
         })
         .await?;
 
         Ok(Self {
-            fs: Arc::new(staged.clone()),
+            fs: Arc::new(staged.clone().into()),
             dry: Some(staged),
             locked,
         })
     }
 }
 
-async fn has_database(fs: &Arc<dyn Filesystem>, dirs: &Dirs) -> Result<bool> {
+async fn has_database(fs: &Arc<Filesystem>, dirs: &Dirs) -> Result<bool> {
     let (fs, path) = (fs.clone(), dirs.database.clone());
 
     run_blocking(move || {
@@ -5547,7 +5547,7 @@ async fn has_database(fs: &Arc<dyn Filesystem>, dirs: &Dirs) -> Result<bool> {
 }
 
 /// Take the lock at `path`, after telling that it is `waiting` if it has to.
-fn take_lock(fs: &dyn Filesystem, path: &Path, waiting: impl FnOnce()) -> Result<Lock> {
+fn take_lock(fs: &Filesystem, path: &Path, waiting: impl FnOnce()) -> Result<Lock> {
     let context = || Message::Locking {
         path: path.to_owned(),
     };
@@ -5570,7 +5570,7 @@ const WAITING: &str = "waiting for another stuva to finish";
 const SHOWN: usize = 10;
 
 /// What happened to something which is not as it was made.
-fn fate(fs: &dyn Filesystem, path: &Path) -> &'static str {
+fn fate(fs: &Filesystem, path: &Path) -> &'static str {
     match optional(fs.symlink_metadata(path)) {
         Ok(None) => "missing",
         _ => "replaced",
@@ -5579,7 +5579,7 @@ fn fate(fs: &dyn Filesystem, path: &Path) -> &'static str {
 
 /// Put back installs which were being replaced when stuva was interrupted, if
 /// there is nothing instead of them. What is kept is in there.
-fn recover(fs: &dyn Filesystem, staging: &Path) -> Result<()> {
+fn recover(fs: &Filesystem, staging: &Path) -> Result<()> {
     let entries = |dir: &Path| {
         let entries = optional(crate::fs::read_dir(fs, dir)).with_context(|| Message::Reading {
             path: dir.to_owned(),
@@ -5639,7 +5639,7 @@ fn recover(fs: &dyn Filesystem, staging: &Path) -> Result<()> {
 
 /// Undo having carried something over, which does not lose anything if it
 /// fails.
-fn undo(fs: &dyn Filesystem, carried: Carried) -> Result<()> {
+fn undo(fs: &Filesystem, carried: Carried) -> Result<()> {
     carried.undo(fs)
 }
 
@@ -5828,7 +5828,7 @@ fn not_in_menu(scope: &Scope, left_out: &[String]) {
 
 /// Move `new` to `to`, moving anything there to `aside`. Returns whether there
 /// was something.
-fn swap(fs: &dyn Filesystem, new: &Path, to: &Path, aside: &Path) -> Result<bool> {
+fn swap(fs: &Filesystem, new: &Path, to: &Path, aside: &Path) -> Result<bool> {
     let context = || Message::Creating {
         path: to.to_owned(),
     };
@@ -5866,7 +5866,7 @@ fn swap(fs: &dyn Filesystem, new: &Path, to: &Path, aside: &Path) -> Result<bool
 }
 
 /// Remove a directory, which might not be there.
-fn remove_dir(fs: &dyn Filesystem, path: &Path) -> Result<()> {
+fn remove_dir(fs: &Filesystem, path: &Path) -> Result<()> {
     optional(fs.remove_dir_all(path)).with_context(|| Message::Removing {
         path: path.to_owned(),
     })?;
@@ -5875,7 +5875,7 @@ fn remove_dir(fs: &dyn Filesystem, path: &Path) -> Result<()> {
 
 /// The size of every file in some directories, which might not be there. One
 /// that has several names is only counted once.
-fn dir_size(fs: &dyn Filesystem, paths: &[&Path]) -> Result<u64> {
+fn dir_size(fs: &Filesystem, paths: &[&Path]) -> Result<u64> {
     let mut size = 0u64;
     let mut seen = HashSet::new();
     let mut queue = paths
@@ -5927,7 +5927,7 @@ fn superseded(mut installs: Vec<Install>, keep: NonZeroUsize) -> Vec<Install> {
 }
 
 /// Remove the directory of an install.
-fn remove_unpacked(fs: &dyn Filesystem, dir: &Path) -> Result<()> {
+fn remove_unpacked(fs: &Filesystem, dir: &Path) -> Result<()> {
     remove_dir(fs, dir)?;
 
     // Only succeeds if there are no other installs.
@@ -5943,7 +5943,7 @@ fn remove_unpacked(fs: &dyn Filesystem, dir: &Path) -> Result<()> {
 ///
 /// These have links to the rest of the system in them, none of which are
 /// followed.
-fn remove_prefix(fs: &dyn Filesystem, dir: &Path) -> Result<Option<String>> {
+fn remove_prefix(fs: &Filesystem, dir: &Path) -> Result<Option<String>> {
     let context = || Message::Removing {
         path: dir.to_owned(),
     };

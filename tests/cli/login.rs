@@ -1,5 +1,3 @@
-use terrarium::Filesystem;
-
 use crate::Env;
 use crate::fixtures::{Item, program, tar_gz, target};
 use crate::server::Asset;
@@ -74,7 +72,7 @@ async fn login_rejects_invalid_token_and_respects_env_precedence() {
     assert!(out.stderr.contains("401 Unauthorized"), "{}", out.stderr);
     assert!(
         env.fs
-            .symlink_metadata(&env.path("config/stuva/github_token"))
+            .symlink_metadata(env.path("config/stuva/github_token"))
             .is_err()
     );
 

@@ -1,9 +1,8 @@
 //! What is added or changed in a package after it has been installed, such as
 //! by programs that save next to themselves.
 
+use crate::test_memory::MemoryExt;
 use std::path::Path;
-
-use terrarium::Filesystem;
 
 use crate::fixtures::{Item, program, tar_gz, target};
 use crate::server::Asset;
@@ -545,9 +544,9 @@ async fn links_are_kept_as_they_are(way: Way) {
 
     env.ok(&["update"]).await;
     assert_eq!(env.content("2.0/mods/a").as_deref(), Some("a"));
-    let target = env.fs.read_link(&env.package("app/2.0/gone")).unwrap();
+    let target = env.fs.read_link(env.package("app/2.0/gone")).unwrap();
     assert_eq!(target, Path::new("nothing"));
-    assert!(env.fs.read_link(&env.package("app/1.0/mods")).is_err());
+    assert!(env.fs.read_link(env.package("app/1.0/mods")).is_err());
     assert_eq!(env.read(env.path("elsewhere/a")), b"a");
 }
 
@@ -725,7 +724,7 @@ async fn interrupted_replacements_are_put_back(way: Way) {
     let aside = env.package(".staging/replaced-0/app");
     env.fs.create_dir_all(&aside).unwrap();
     let dir = env.package("app/1.0");
-    env.fs.rename(&dir, &aside.join("1.0")).unwrap();
+    env.fs.rename(&dir, aside.join("1.0")).unwrap();
 
     env.ok(&["files", "keep", "app", "notes"]).await;
     assert_eq!(env.content("1.0/notes").as_deref(), Some("x"));

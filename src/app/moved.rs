@@ -194,7 +194,7 @@ impl App {
             run_blocking(move || {
                 ready
                     .iter()
-                    .try_for_each(|ready| expose::place(&staged, ready))
+                    .try_for_each(|ready| expose::place(&staged.clone().into(), ready))
             })
             .await?;
         }

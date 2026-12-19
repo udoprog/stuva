@@ -80,7 +80,7 @@ pub struct Tree {
 impl Tree {
     /// Read the structure of an archive.
     pub fn scan(
-        fs: &dyn Filesystem,
+        fs: &Filesystem,
         selection: Selection,
         path: &Path,
         progress: &dyn Fn(u64),
@@ -228,7 +228,7 @@ impl Tree {
 
     /// The structure of what has been unpacked to `dir`, as it is there now.
     /// What is gone or is something else by now is left out.
-    pub fn installed(fs: &dyn Filesystem, dir: &Path, files: &[FileRow], told: &mut Told) -> Self {
+    pub fn installed(fs: &Filesystem, dir: &Path, files: &[FileRow], told: &mut Told) -> Self {
         let mut tree = Self::default();
 
         for (index, row) in files.iter().enumerate() {

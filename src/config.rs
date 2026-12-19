@@ -42,7 +42,7 @@ impl Default for Config {
 
 impl Config {
     /// Load the configuration, which is the default if there is no file.
-    pub fn load(fs: &dyn Filesystem, path: &Path) -> Result<Self> {
+    pub fn load(fs: &Filesystem, path: &Path) -> Result<Self> {
         let context = || Message::Reading {
             path: path.to_owned(),
         };

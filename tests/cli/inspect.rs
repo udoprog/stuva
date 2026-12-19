@@ -2,6 +2,7 @@
 
 use crate::fixtures::{Item, program, tar_gz, target};
 use crate::packages::{deb_of, linux_program};
+use crate::test_memory::MemoryExt;
 use crate::{Env, game_zip, icon, vodka_zip};
 
 const SVG: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>";

@@ -3654,9 +3654,9 @@ dependencies = [
 
 [[package]]
 name = "terrarium"
-version = "0.7.2"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7e2ede507c9e7d86b26524ada7b6bf9073419a6c3ba50b7c73da6183866d7d11"
+checksum = "4c38cc409c03df5871a712dd29eea49abd58e144661702e52b4904d7360b78b8"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",

@@ -180,7 +180,7 @@ impl Image {
 
     /// Read an icon from a file, going by what is in it rather than what it is
     /// called.
-    pub fn read(fs: &dyn Filesystem, path: &Path) -> Result<Self> {
+    pub fn read(fs: &Filesystem, path: &Path) -> Result<Self> {
         let mut data = Vec::new();
 
         fs.open(path)
@@ -199,7 +199,7 @@ impl Image {
     /// followed by `#` and what one of the icons in it goes by. One that is larger
     /// than there is any use for is made smaller. This also returns what it could
     /// be called.
-    pub fn choose(fs: &dyn Filesystem, places: &[PathBuf]) -> Result<(Self, String)> {
+    pub fn choose(fs: &Filesystem, places: &[PathBuf]) -> Result<(Self, String)> {
         let first = places.first().context(Message::NowhereToLook)?;
         let found = places.iter().find_map(|place| locate(fs, place));
         // Whatever is wrong with it is found out by reading it.
@@ -349,7 +349,7 @@ impl Image {
 }
 
 /// Whether there is a file at a path, or a link to one.
-pub fn is_file(fs: &dyn Filesystem, path: &Path) -> bool {
+pub fn is_file(fs: &Filesystem, path: &Path) -> bool {
     let metadata = fs
         .canonicalize(path)
         .and_then(|path| fs.symlink_metadata(&path));
@@ -358,7 +358,7 @@ pub fn is_file(fs: &dyn Filesystem, path: &Path) -> bool {
 
 /// Tell the path of a file apart from which icon in it is meant. Both can have a
 /// `#` in them, so this goes by what is there. `None` if there is no such file.
-fn locate<'a>(fs: &dyn Filesystem, place: &'a Path) -> Option<(&'a Path, Option<&'a str>)> {
+fn locate<'a>(fs: &Filesystem, place: &'a Path) -> Option<(&'a Path, Option<&'a str>)> {
     if is_file(fs, place) {
         return Some((place, None));
     }

@@ -12,7 +12,7 @@ use reqwest::header::{
     CONTENT_DISPOSITION, ETAG, HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED,
 };
 use reqwest::{Client, StatusCode, Url};
-use terrarium::{File, Filesystem, Kind, StagedFs};
+use terrarium::{File, Filesystem, Kind, Staged};
 use tokio::sync::{Mutex, mpsc};
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -88,11 +88,11 @@ fn compare(url: &Url, digests: &Digests, expected: &[Expected]) -> Result<()> {
 
 #[derive(Clone)]
 pub struct Cache {
-    fs: Arc<dyn Filesystem>,
+    fs: Arc<Filesystem>,
     client: Client,
     db: Db,
     /// What to remove things from instead, if none of it is to be.
-    dry: Option<(Arc<dyn Filesystem>, Db)>,
+    dry: Option<(Arc<Filesystem>, Db)>,
     dir: PathBuf,
     partial: Arc<AtomicU64>,
     /// Held while something is downloaded, by its URL.
@@ -100,7 +100,7 @@ pub struct Cache {
 }
 
 impl Cache {
-    pub fn new(fs: Arc<dyn Filesystem>, client: Client, db: Db, dir: PathBuf) -> Self {
+    pub fn new(fs: Arc<Filesystem>, client: Client, db: Db, dir: PathBuf) -> Self {
         Self {
             fs,
             client,
@@ -114,12 +114,12 @@ impl Cache {
 
     /// Only remove things from `fs` and `db` from here on, which are copies of
     /// what there is. What is downloaded still is added to both.
-    pub fn dry_run(&mut self, fs: Arc<dyn Filesystem>, db: Db) {
+    pub fn dry_run(&mut self, fs: Arc<Filesystem>, db: Db) {
         self.dry = Some((fs, db));
     }
 
     /// Where to remove things from.
-    fn target(&self) -> (&Arc<dyn Filesystem>, &Db) {
+    fn target(&self) -> (&Arc<Filesystem>, &Db) {
         match &self.dry {
             Some((fs, db)) => (fs, db),
             None => (&self.fs, &self.db),
@@ -415,7 +415,7 @@ impl Cache {
                     }
                 }
                 let mut tar = tar::Builder::new(Sink(&mut partial));
-                snapshot(&*fs, &from, &from, &mut tar).with_context(context)?;
+                snapshot(&fs, &from, &from, &mut tar).with_context(context)?;
                 tar.finish().with_context(context)?;
             } else {
                 let mut file = fs.open(&from).with_context(context)?;
@@ -541,10 +541,10 @@ impl Cache {
 
     async fn remove(&self, keep: HashSet<String>, remove: Vec<ArchiveRow>) -> Result<Swept> {
         let (fs, db) = self.target();
-        let (staged, dir) = (StagedFs::new(fs.clone()), self.dir.clone());
+        let (staged, dir) = (Staged::new((**fs).clone()), self.dir.clone());
 
         let swept = run_blocking(move || {
-            let swept = sweep(&staged, &dir, &keep)?;
+            let swept = sweep(&staged.clone().into(), &dir, &keep)?;
             staged.apply().context(Message::CleaningCache)?;
             Ok(swept)
         })
@@ -607,7 +607,7 @@ fn read_chunks(
 }
 
 /// Remove every file in the cache except for those in `keep`.
-fn sweep(fs: &dyn Filesystem, dir: &Path, keep: &HashSet<String>) -> Result<Swept> {
+fn sweep(fs: &Filesystem, dir: &Path, keep: &HashSet<String>) -> Result<Swept> {
     let mut swept = Swept::default();
 
     let entries = optional(crate::fs::read_dir(fs, dir))
@@ -643,7 +643,7 @@ fn sweep(fs: &dyn Filesystem, dir: &Path, keep: &HashSet<String>) -> Result<Swep
 
 /// A file being written, which is removed unless it is persisted.
 struct Partial {
-    fs: Arc<dyn Filesystem>,
+    fs: Arc<Filesystem>,
     path: PathBuf,
     file: Option<File>,
     hasher: Hasher,
@@ -666,7 +666,7 @@ impl Partial {
 
                 // Can be there if a process with the same id was killed.
                 optional(self.fs.remove_file(&self.path)).with_context(context)?;
-                crate::fs::create(&*self.fs, &self.path, false).with_context(context)?
+                crate::fs::create(&self.fs, &self.path, false).with_context(context)?
             }
         };
 
@@ -762,6 +762,43 @@ fn disposition_name(value: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_owned())
 }
 
+/// Snapshot without following links outside the source directory.
+fn snapshot<W: Write>(
+    fs: &Filesystem,
+    root: &Path,
+    dir: &Path,
+    tar: &mut tar::Builder<W>,
+) -> std::io::Result<()> {
+    use terrarium::unix::MetadataExt;
+    let mut entries = crate::fs::read_dir(fs, dir)?;
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    for entry in entries {
+        let path = &entry.path;
+        let relative = path.strip_prefix(root).map_err(std::io::Error::other)?;
+        let metadata = fs.symlink_metadata(path)?;
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(metadata.mode());
+        header.set_size(0);
+        match entry.kind {
+            Kind::Dir => {
+                header.set_entry_type(tar::EntryType::Directory);
+                tar.append_data(&mut header, relative, std::io::empty())?;
+                snapshot(fs, root, path, tar)?;
+            }
+            Kind::File => {
+                header.set_size(metadata.len());
+                tar.append_data(&mut header, relative, fs.open(path)?)?;
+            }
+            Kind::Symlink => {
+                header.set_entry_type(tar::EntryType::Symlink);
+                tar.append_link(&mut header, relative, fs.read_link(path)?)?;
+            }
+            _ => return Err(std::io::Error::other("unsupported file in directory")),
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use reqwest::Url;
@@ -809,41 +846,4 @@ mod tests {
         assert!(a.ends_with("-x.zip"), "{a}");
         assert!(!cache_name("a", "../x").contains('/'));
     }
-}
-
-/// Snapshot without following links outside the source directory.
-fn snapshot<W: Write>(
-    fs: &dyn Filesystem,
-    root: &Path,
-    dir: &Path,
-    tar: &mut tar::Builder<W>,
-) -> std::io::Result<()> {
-    use terrarium::unix::MetadataExt;
-    let mut entries = crate::fs::read_dir(fs, dir)?;
-    entries.sort_by(|a, b| a.path.cmp(&b.path));
-    for entry in entries {
-        let path = &entry.path;
-        let relative = path.strip_prefix(root).map_err(std::io::Error::other)?;
-        let metadata = fs.symlink_metadata(path)?;
-        let mut header = tar::Header::new_gnu();
-        header.set_mode(metadata.mode());
-        header.set_size(0);
-        match entry.kind {
-            Kind::Dir => {
-                header.set_entry_type(tar::EntryType::Directory);
-                tar.append_data(&mut header, relative, std::io::empty())?;
-                snapshot(fs, root, path, tar)?;
-            }
-            Kind::File => {
-                header.set_size(metadata.len());
-                tar.append_data(&mut header, relative, fs.open(path)?)?;
-            }
-            Kind::Symlink => {
-                header.set_entry_type(tar::EntryType::Symlink);
-                tar.append_link(&mut header, relative, fs.read_link(path)?)?;
-            }
-            _ => return Err(std::io::Error::other("unsupported file in directory")),
-        }
-    }
-    Ok(())
 }

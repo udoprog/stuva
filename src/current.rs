@@ -27,6 +27,8 @@
 //! Programs might have used the new one in the meantime, so what they saved in it
 //! follows along before it is removed, see [`rescue`] and [`rescue_since`].
 
+use crate::fs::MetadataTimes;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::io;
@@ -145,7 +147,7 @@ impl Identity {
     fn of(metadata: &Metadata) -> Self {
         Self {
             number: metadata.ino(),
-            modified: metadata.modified(),
+            modified: metadata.modified_nanos(),
         }
     }
 }
@@ -327,7 +329,7 @@ impl Base {
         // There is nothing else to tell by without a checksum.
         let same = (!self.thorough || checksum.is_none())
             && (metadata.len(), metadata.executable()) == (*size, *executable)
-            && (self.at.is_some_and(|at| metadata.changed() < at)
+            && (self.at.is_some_and(|at| metadata.changed_nanos() < at)
                 || *identity == Some(Identity::of(metadata)));
 
         same.then(|| content.clone())
@@ -377,18 +379,13 @@ pub struct Tree {
 impl Tree {
     /// Find out what is in a directory, reading no more than what is needed to
     /// compare it to `base`.
-    pub fn read(
-        fs: &dyn Filesystem,
-        dir: &Path,
-        base: &Base,
-        progress: &dyn Fn(u64),
-    ) -> Result<Self> {
+    pub fn read(fs: &Filesystem, dir: &Path, base: &Base, progress: &dyn Fn(u64)) -> Result<Self> {
         Self::read_with(fs, dir, base, &|_, _| None, progress)
     }
 
     /// `known` is what else is known about files.
     fn read_with(
-        fs: &dyn Filesystem,
+        fs: &Filesystem,
         dir: &Path,
         base: &Base,
         known: &dyn Fn(&Path, &Metadata) -> Option<Content>,
@@ -447,7 +444,7 @@ impl Tree {
             && before.id() == metadata.id()
             && before.len() == metadata.len()
             && before.executable() == metadata.executable()
-            && before.modified() == metadata.modified();
+            && before.modified_nanos() == metadata.modified_nanos();
 
         same.then(|| content.clone())
     }
@@ -489,7 +486,7 @@ impl Tree {
     /// looked at again. `linked` is what `current` has links to.
     fn snapshot(
         &self,
-        fs: &dyn Filesystem,
+        fs: &Filesystem,
         dir: &Path,
         base: &Base,
         linked: &HashSet<PathBuf>,
@@ -527,7 +524,7 @@ impl Tree {
                     },
                     Some(metadata),
                 ) => {
-                    at = at.max(metadata.changed());
+                    at = at.max(metadata.changed_nanos());
 
                     if linked.contains(path) {
                         seen.linked.insert(text.to_owned(), metadata.ino());
@@ -579,7 +576,7 @@ impl Found {
 /// Files that have not been touched since the `snapshot` are not read unless it
 /// has to be `thorough`, so this is fast but goes by the clock.
 pub fn compare(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     dir: &Path,
     rows: &[FileRow],
     snapshot: &Snapshot,
@@ -593,7 +590,7 @@ pub fn compare(
 /// What there is at a path. Something like a socket has nothing in it, so it is
 /// as if it was not there.
 fn look(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     full: &Path,
     path: &Path,
     base: &Base,
@@ -635,7 +632,7 @@ fn look(
     }))
 }
 
-fn read(fs: &dyn Filesystem, path: &Path, metadata: &Metadata) -> io::Result<Option<Content>> {
+fn read(fs: &Filesystem, path: &Path, metadata: &Metadata) -> io::Result<Option<Content>> {
     let found = optional(unpack::read(fs, path))?;
 
     Ok(found.map(|(size, checksum)| Content::File {
@@ -645,13 +642,13 @@ fn read(fs: &dyn Filesystem, path: &Path, metadata: &Metadata) -> io::Result<Opt
     }))
 }
 
-fn read_metadata(fs: &dyn Filesystem, path: &Path) -> Result<Option<Metadata>> {
+fn read_metadata(fs: &Filesystem, path: &Path) -> Result<Option<Metadata>> {
     stat(fs, path).with_context(|| Message::Reading {
         path: path.to_owned(),
     })
 }
 
-fn stat(fs: &dyn Filesystem, path: &Path) -> io::Result<Option<Metadata>> {
+fn stat(fs: &Filesystem, path: &Path) -> io::Result<Option<Metadata>> {
     match fs.symlink_metadata(path) {
         Err(e) if e.kind() == io::ErrorKind::NotADirectory => Ok(None),
         result => optional(result),
@@ -680,7 +677,7 @@ pub struct Merge {
 impl Merge {
     /// Compare them to what they both had to begin with.
     pub fn look(
-        fs: &dyn Filesystem,
+        fs: &Filesystem,
         install: &Path,
         current: &Path,
         base: &Base,
@@ -721,7 +718,8 @@ impl Merge {
             let compared = !matches!(content, Content::File { checksum: None, .. })
                 || !base.is_comparable(path, metadata);
 
-            (compared && other.modified() == metadata.modified()).then(|| content.clone())
+            (compared && other.modified_nanos() == metadata.modified_nanos())
+                .then(|| content.clone())
         };
 
         let install = Tree::read_with(fs, to, base, &known, &|_| {})?;
@@ -801,7 +799,7 @@ impl Merge {
 /// Whether two files have the same in them, which are only read if nothing else
 /// can tell.
 fn is_same(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     (a_path, a): (&Path, &Found),
     (b_path, b): (&Path, &Found),
 ) -> io::Result<bool> {
@@ -817,7 +815,7 @@ fn is_same(
     }
 }
 
-fn compare_files(fs: &dyn Filesystem, a: &Path, b: &Path) -> Result<bool> {
+fn compare_files(fs: &Filesystem, a: &Path, b: &Path) -> Result<bool> {
     unpack::is_same(fs, a, b).with_context(|| Message::Comparing {
         path: a.to_owned(),
         other: b.to_owned(),
@@ -834,7 +832,7 @@ fn is_left(base: &Base, path: &Path, found: Option<&Found>) -> bool {
     found.is_some_and(|Found { metadata, .. }| {
         metadata.kind() == Kind::File
             && base.linked.get(path) == Some(&metadata.ino())
-            && metadata.changed() > metadata.modified()
+            && metadata.changed_nanos() > metadata.modified_nanos()
     })
 }
 
@@ -846,7 +844,7 @@ fn is_left(base: &Base, path: &Path, found: Option<&Found>) -> bool {
 /// be interrupted at any point. `temporary` is a path that nothing is at, in the
 /// same file system.
 pub fn gather(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     install: &Path,
     current: &Path,
     base: &Base,
@@ -877,7 +875,7 @@ pub fn gather(
                     .is_none_or(|m| m.kind() != Kind::Dir);
 
             // Only succeeds if there is nothing left in it.
-            if !gone || fs.remove_dir(&install.join(parent)).is_err() {
+            if !gone || fs.remove_dir(install.join(parent)).is_err() {
                 break;
             }
         }
@@ -910,7 +908,7 @@ pub fn gather(
 }
 
 fn take(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     install: &Path,
     current: &Path,
     path: &Path,
@@ -964,16 +962,11 @@ fn take(
 
 /// Give something in an install another name, so that something else can have
 /// the one it has.
-fn move_aside(
-    fs: &dyn Filesystem,
-    install: &Path,
-    path: &Path,
-    notes: &mut Vec<String>,
-) -> Result<()> {
+fn move_aside(fs: &Filesystem, install: &Path, path: &Path, notes: &mut Vec<String>) -> Result<()> {
     let name = vacant(fs, install, path)?;
     let from = install.join(path);
 
-    fs.rename(&from, &install.join(&name))
+    fs.rename(&from, install.join(&name))
         .with_context(|| Message::MovingAside {
             path: from.to_owned(),
         })?;
@@ -989,7 +982,7 @@ fn move_aside(
 }
 
 /// Find another name for something which nothing has yet.
-fn vacant(fs: &dyn Filesystem, dir: &Path, path: &Path) -> Result<PathBuf> {
+fn vacant(fs: &Filesystem, dir: &Path, path: &Path) -> Result<PathBuf> {
     for n in 1..100 {
         let mut name = OsString::from(path);
         name.push(OTHER);
@@ -1012,7 +1005,7 @@ fn vacant(fs: &dyn Filesystem, dir: &Path, path: &Path) -> Result<PathBuf> {
 /// used after all. Only what is the same there as in the install that it was
 /// made from is replaced. Returns where it is in the first of them.
 pub fn rescue(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     install: &Path,
     current: &Path,
     base: &Base,
@@ -1067,7 +1060,7 @@ pub fn rescue(
 /// when `current` was a link to it. Only what has not changed there since then is
 /// replaced. `kept` tells what might have been put there right before that.
 pub fn rescue_since(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     install: &Path,
     since: i64,
     into: &[PathBuf],
@@ -1079,7 +1072,7 @@ pub fn rescue_since(
 
     let saved = tree.files.iter().filter(|(path, found)| {
         path.to_str().is_some_and(|path| {
-            let changed = found.metadata.changed();
+            let changed = found.metadata.changed_nanos();
 
             // That of a link means nothing, and it is not worse to have one too
             // many of what is kept.
@@ -1101,7 +1094,7 @@ pub fn rescue_since(
                 // What has been carried over can still be a hard link to this, in
                 // which case it has changed when that was replaced.
                 let found = read_metadata(fs, there)?;
-                Ok(found.is_some_and(|m| m.kind() == Kind::File && m.modified() <= since))
+                Ok(found.is_some_and(|m| m.kind() == Kind::File && m.modified_nanos() <= since))
             };
 
             let name =
@@ -1121,7 +1114,7 @@ pub fn rescue_since(
 
 /// `is_before` tells whether what is at a path can be replaced.
 fn rescue_one(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     current: &Path,
     path: &Path,
     into: &Path,
@@ -1184,7 +1177,7 @@ pub struct Built {
 
 /// Make what is to be `current` for an install at `to`, where there is nothing.
 pub fn build(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     how: How,
     install: &Path,
     to: &Path,
@@ -1247,7 +1240,7 @@ pub fn build(
             path: to.to_owned(),
         })?;
 
-        last = last.max(metadata.changed());
+        last = last.max(metadata.changed_nanos());
     }
 
     Ok(Built {
@@ -1259,12 +1252,7 @@ pub fn build(
 /// Find out what there is to know about an install that is no longer in use.
 /// Its files have lost the names that they had in `current`, which looks like
 /// somebody has touched them, so this is compared to how it was `before` that.
-pub fn left(
-    fs: &dyn Filesystem,
-    install: &Path,
-    rows: &[FileRow],
-    before: &Tree,
-) -> Result<Snapshot> {
+pub fn left(fs: &Filesystem, install: &Path, rows: &[FileRow], before: &Tree) -> Result<Snapshot> {
     let base = Base::new(rows, &Snapshot::default());
     let known = |path: &Path, metadata: &Metadata| before.unwritten(path, metadata);
     let tree = Tree::read_with(fs, install, &base, &known, &|_| {})?;
@@ -1273,7 +1261,7 @@ pub fn left(
 
 /// Whether `current` is what it should be for an install, as far as can be told
 /// without looking at what is in it.
-pub fn is_in_place(fs: &dyn Filesystem, how: How, install: &Path, current: &Path) -> bool {
+pub fn is_in_place(fs: &Filesystem, how: How, install: &Path, current: &Path) -> bool {
     let kind = fs.symlink_metadata(current).map(|metadata| metadata.kind());
 
     match how {
@@ -1328,7 +1316,7 @@ impl Switch {
     /// Replace `current` with what `build` makes. If this fails everything is
     /// as it was, other than what is in `dir`.
     pub fn place(
-        fs: &dyn Filesystem,
+        fs: &Filesystem,
         dir: PathBuf,
         current: &Path,
         (from, to): (&str, &str),
@@ -1425,7 +1413,7 @@ impl Switch {
     /// to be removed. This looks like it has been replaced, so it is undone and
     /// finished in the same way.
     pub fn take_away(
-        fs: &dyn Filesystem,
+        fs: &Filesystem,
         dir: PathBuf,
         current: &Path,
         (from, to): (&str, &str),
@@ -1455,7 +1443,7 @@ impl Switch {
     }
 
     /// Find one that was interrupted.
-    pub fn find(fs: &dyn Filesystem, dir: PathBuf, current: &Path) -> Result<Option<Self>> {
+    pub fn find(fs: &Filesystem, dir: PathBuf, current: &Path) -> Result<Option<Self>> {
         let names = |path: &Path| {
             let entries = optional(crate::fs::read_dir(fs, path))
                 .with_context(|| Message::Reading {
@@ -1505,7 +1493,7 @@ impl Switch {
     }
 
     /// The time right before it was put in place, like [`Metadata::changed`].
-    pub fn since(&self, fs: &dyn Filesystem) -> Result<Option<i64>> {
+    pub fn since(&self, fs: &Filesystem) -> Result<Option<i64>> {
         let Some(made) = self.made else {
             return Ok(None);
         };
@@ -1513,30 +1501,30 @@ impl Switch {
         let path = self.dir.join("new").join(&self.to);
         let path = path.join(format!("{MADE}{made}"));
         let found = read_metadata(fs, &path)?;
-        Ok(found.map(|metadata| metadata.changed()))
+        Ok(found.map(|metadata| metadata.changed_nanos()))
     }
 
     /// The number of what is where the new one is before it is in place.
-    fn number(&self, fs: &dyn Filesystem) -> Result<Option<u64>> {
+    fn number(&self, fs: &Filesystem) -> Result<Option<u64>> {
         let new = self.built();
         let found = read_metadata(fs, &new)?;
         Ok(found.map(|metadata| metadata.ino()))
     }
 
     /// Whether what was there before is where the new one was.
-    fn is_exchanged(&self, fs: &dyn Filesystem) -> Result<bool> {
+    fn is_exchanged(&self, fs: &Filesystem) -> Result<bool> {
         let number = self.number(fs)?;
         Ok(number.is_some() && number != self.made)
     }
 
     /// Whether the new one is in place.
-    pub fn is_placed(&self, fs: &dyn Filesystem) -> Result<bool> {
+    pub fn is_placed(&self, fs: &Filesystem) -> Result<bool> {
         Ok(self.number(fs)?.is_none() || self.is_exchanged(fs)?)
     }
 
     /// Whether it was in place until it was undone, so that something might have
     /// been saved in it.
-    pub fn was_placed(&self, fs: &dyn Filesystem) -> Result<bool> {
+    pub fn was_placed(&self, fs: &Filesystem) -> Result<bool> {
         let unused = self.dir.join(UNUSED);
         let found = read_metadata(fs, &unused)?;
         Ok(found.is_none())
@@ -1544,7 +1532,7 @@ impl Switch {
 
     /// Put back what was there before. Both are moved to where they were in
     /// reverse, so this can be interrupted as well.
-    pub fn undo(&self, fs: &dyn Filesystem) -> Result<()> {
+    pub fn undo(&self, fs: &Filesystem) -> Result<()> {
         let rename = |from: &Path, to: &Path| {
             fs.rename(from, to).with_context(|| Message::MovingBack {
                 path: from.to_owned(),
@@ -1585,11 +1573,11 @@ impl Switch {
 
     /// Remove what was going to be in place, after it has been undone. What is
     /// left if this fails is removed along with the rest of the staging area.
-    pub fn discard(&self, fs: &dyn Filesystem) {
+    pub fn discard(&self, fs: &Filesystem) {
         // Nothing finds it without this, so that what is left of it is not taken
         // for all there was.
         let result = fs
-            .rename(&self.dir.join("new"), &self.dir.join("removed"))
+            .rename(self.dir.join("new"), self.dir.join("removed"))
             .and_then(|()| fs.remove_dir_all(&self.dir));
 
         if let Err(e) = result {
@@ -1600,7 +1588,7 @@ impl Switch {
     /// Remove what was there before, now that there is no going back. It has
     /// another name while it is being removed, so that nothing takes what is
     /// left of it for all there was.
-    pub fn finish(&self, fs: &dyn Filesystem) -> Result<()> {
+    pub fn finish(&self, fs: &Filesystem) -> Result<()> {
         if let Some((_, old)) = &self.old {
             let removed = self.dir.join("removed");
             fs.rename(old, &removed)

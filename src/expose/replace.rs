@@ -10,7 +10,7 @@ use crate::error::{Message, Result};
 use crate::fs::optional;
 
 /// Write a file, replacing whatever is there in one go.
-pub fn write(fs: &dyn Filesystem, path: &Path, data: &[u8]) -> Result<()> {
+pub fn write(fs: &Filesystem, path: &Path, data: &[u8]) -> Result<()> {
     replace(fs, path, None, |temporary| {
         crate::fs::write_new(fs, temporary, data, false)
     })
@@ -19,7 +19,7 @@ pub fn write(fs: &dyn Filesystem, path: &Path, data: &[u8]) -> Result<()> {
 /// Create something by another name in `dir`, which is the directory that it is
 /// in by default, and then give it its own.
 pub fn replace(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     path: &Path,
     dir: Option<&Path>,
     create: impl FnOnce(&Path) -> io::Result<()>,

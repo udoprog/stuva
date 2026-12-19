@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::{env, fs, io};
 
 use because::Context as _;
-use terrarium::{Filesystem, RealFs};
+use terrarium::{Filesystem, Real};
 
 use crate::db::Db;
 use crate::error::{Error, Message, Result};
@@ -20,7 +20,7 @@ use crate::hex;
 /// This is what to replace to run stuva without it touching anything, apart
 /// from updating itself which always deals with the actual system.
 pub struct System {
-    pub fs: Arc<dyn Filesystem>,
+    pub fs: Arc<Filesystem>,
     pub env: Env,
     /// The database to use instead of the one in the data directory. SQLite
     /// does not go through `fs`, so this has to be set along with it.
@@ -167,7 +167,7 @@ impl System {
     /// The actual system.
     pub fn current() -> Self {
         Self {
-            fs: Arc::new(RealFs),
+            fs: Arc::new(Real.into()),
             env: Env::current(),
             db: None,
             proxy: true,

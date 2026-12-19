@@ -19,7 +19,7 @@ use because::Context as _;
 use fanfare::Scope;
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
-use terrarium::{Filesystem, Operation, Reason, StagedFs};
+use terrarium::{Filesystem, Operation, Reason, Staged};
 use tracing::instrument::WithSubscriber;
 use tracing::subscriber::NoSubscriber;
 
@@ -62,15 +62,15 @@ pub(super) struct Prepared {
 
 /// What is exposed instead of something else once it is applied.
 pub(super) struct Exposing {
-    staged: StagedFs,
+    staged: Staged,
     placed: Vec<Placed>,
     told: Told,
 }
 
 impl App {
     /// Nothing that is done to this is there until it is applied.
-    pub(super) fn stage_changes(&self) -> StagedFs {
-        let staged = StagedFs::new(self.fs.clone());
+    pub(super) fn stage_changes(&self) -> Staged {
+        let staged = Staged::new((*self.fs).clone());
         let prefix = format!("{TEMPORARY}{}-", process::id());
 
         // Which is a name that can be given to anything.
@@ -81,15 +81,15 @@ impl App {
     }
 
     /// The same on top of what has been staged so far, for trying something out.
-    pub(super) fn trial(&self, staged: &StagedFs) -> Self {
+    pub(super) fn trial(&self, staged: &Staged) -> Self {
         // Every layer takes time for each file that is looked at.
         let base = match staged.operations().is_empty() {
             true => self.fs.clone(),
-            false => Arc::new(staged.clone()),
+            false => Arc::new(staged.clone().into()),
         };
 
         Self {
-            fs: Arc::new(StagedFs::new(base)),
+            fs: Arc::new(Staged::new((*base).clone()).into()),
             ..self.clone()
         }
     }
@@ -120,7 +120,8 @@ impl App {
         }) = picked
         {
             let (staged, dirs) = (staged.clone(), self.dirs.clone());
-            run_blocking(move || assets::store(&staged, &dirs, &asset, &image)).await?;
+            run_blocking(move || assets::store(&staged.clone().into(), &dirs, &asset, &image))
+                .await?;
         }
 
         let trial = self.trial(&staged);
@@ -162,7 +163,7 @@ impl App {
     /// `before` by another one of the same package.
     pub(super) async fn stage_exposed(
         &self,
-        staged: StagedFs,
+        staged: Staged,
         name: &str,
         ready: &Arc<[Ready]>,
         before: &Before,
@@ -185,12 +186,12 @@ impl App {
             let mut told = Told::default();
 
             for ready in &*ready {
-                expose::place(&staged, ready)?;
+                expose::place(&staged.clone().into(), ready)?;
             }
 
             for path in previous {
                 if !ready.iter().any(|ready| ready.path == path) {
-                    expose::remove(&staged, &dirs, &name, &path, &mut told)?;
+                    expose::remove(&staged.clone().into(), &dirs, &name, &path, &mut told)?;
                 }
             }
 
@@ -218,13 +219,13 @@ impl App {
 
     /// Do what has been staged. What was done is left if this fails, other than
     /// files that were not yet what they were going to be.
-    pub(super) async fn apply(&self, scope: &Scope, staged: StagedFs) -> Result<()> {
+    pub(super) async fn apply(&self, scope: &Scope, staged: Staged) -> Result<()> {
         let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
 
         let (told, result) = run_blocking(move || {
             let _applying = APPLYING.lock().unwrap_or_else(PoisonError::into_inner);
-            let told = clear_leftovers(&*fs, &dirs, &staged);
-            Ok((told, apply(&*fs, &staged)))
+            let told = clear_leftovers(&fs, &dirs, &staged);
+            Ok((told, apply(&fs, &staged)))
         })
         .await?;
 
@@ -251,7 +252,7 @@ fn creates(operation: &Operation) -> Option<&Path> {
 /// generates, which is generated again if it is needed, and only once the
 /// process that left it is gone. Anything else might be the only copy of what
 /// it is, and is left where it is.
-fn clear_leftovers(fs: &dyn Filesystem, dirs: &Dirs, staged: &StagedFs) -> Told {
+fn clear_leftovers(fs: &Filesystem, dirs: &Dirs, staged: &Staged) -> Told {
     let mut told = Told::default();
 
     let paths = staged.operations().into_iter().flat_map(|operation| {
@@ -331,7 +332,7 @@ fn is_running(pid: u32) -> bool {
     !matches!(test_kill_process(pid), Err(Errno::SRCH))
 }
 
-fn apply(fs: &dyn Filesystem, staged: &StagedFs) -> Result<()> {
+fn apply(fs: &Filesystem, staged: &Staged) -> Result<()> {
     // Files are created by another name than the one that they end up with.
     let names = staged
         .operations()

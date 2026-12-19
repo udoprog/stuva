@@ -1,5 +1,7 @@
 //! Unpacking archives, and telling if anything has changed since.
 
+use crate::fs::MetadataTimes;
+
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
@@ -8,7 +10,7 @@ use std::sync::Arc;
 use because::Context;
 use relative_path::{RelativePath, RelativePathBuf};
 use terrarium::unix::MetadataExt;
-use terrarium::{Elsewhere, Filesystem, Kind, StagedFs};
+use terrarium::{Elsewhere, Filesystem, Kind, Staged};
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::archive::Selection;
@@ -25,8 +27,8 @@ const HELD: (u64, u64) = (1 << 20, 1 << 26);
 /// The tree must come from the same archive, and have nothing rejected from it.
 /// If `fs` only is `staged` then what is in large files is left in the archive.
 pub fn unpack(
-    fs: &dyn Filesystem,
-    staged: Option<&StagedFs>,
+    fs: &Filesystem,
+    staged: Option<&Staged>,
     selection: Selection,
     path: &Path,
     tree: &Tree,
@@ -89,7 +91,7 @@ pub fn unpack(
                     target: target.clone(),
                 })?;
 
-            fs.hard_link(&target.to_path(dest), &to)
+            fs.hard_link(target.to_path(dest), &to)
                 .with_context(|| Message::Creating {
                     path: to.to_owned(),
                 })?;
@@ -127,9 +129,12 @@ pub fn unpack(
                             left = left.saturating_sub(size);
                             Arc::new(move || Ok(data.clone()))
                         }
-                        None => {
-                            read_later(staged.base().clone(), selection, archive.to_owned(), at)
-                        }
+                        None => read_later(
+                            Arc::new(staged.base().clone()),
+                            selection,
+                            archive.to_owned(),
+                            at,
+                        ),
                     };
 
                     staged.create_from(&to, size, read).with_context(creating)?;
@@ -195,7 +200,7 @@ pub fn unpack(
     })?;
 
     for (path, _) in links {
-        if let Ok(real) = fs.canonicalize(&path.to_path(dest))
+        if let Ok(real) = fs.canonicalize(path.to_path(dest))
             && !real.starts_with(&root)
         {
             fail!(Message::LinksOutside {
@@ -235,7 +240,7 @@ impl Write for Held {
 
 /// Read an entry of an archive once it is needed, by its position.
 fn read_later(
-    fs: Arc<dyn Filesystem>,
+    fs: Arc<Filesystem>,
     selection: Selection,
     archive: PathBuf,
     position: usize,
@@ -245,7 +250,7 @@ fn read_later(
         let mut found = None;
 
         selection
-            .read(&*fs, &archive, &mut |entry| {
+            .read(&fs, &archive, &mut |entry| {
                 if index == position {
                     let mut data = Vec::new();
                     entry
@@ -267,7 +272,7 @@ fn read_later(
 /// Test if the files in an archive are those of an install, going by what was
 /// stored about them when it was unpacked.
 pub fn has_files(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     selection: Selection,
     path: &Path,
     tree: &Tree,
@@ -364,7 +369,7 @@ impl Change {
 
 /// When the last of some files that were just unpacked was, by the same clock
 /// as what is done to them later.
-pub fn unpacked_at(fs: &dyn Filesystem, dir: &Path, rows: &[FileRow]) -> Result<i64> {
+pub fn unpacked_at(fs: &Filesystem, dir: &Path, rows: &[FileRow]) -> Result<i64> {
     let mut last = 0;
 
     for row in rows.iter().filter(|row| row.checksum.is_some()) {
@@ -376,20 +381,20 @@ pub fn unpacked_at(fs: &dyn Filesystem, dir: &Path, rows: &[FileRow]) -> Result<
                 path: path.to_owned(),
             })?;
 
-        last = last.max(metadata.changed());
+        last = last.max(metadata.changed_nanos());
     }
 
     Ok(last)
 }
 
 /// Whether what is at a path is the same as something that was unpacked.
-pub fn is_unpacked(fs: &dyn Filesystem, path: &Path, row: &FileRow) -> Result<bool> {
+pub fn is_unpacked(fs: &Filesystem, path: &Path, row: &FileRow) -> Result<bool> {
     is_row(fs, path, row).with_context(|| Message::Reading {
         path: path.to_owned(),
     })
 }
 
-fn is_row(fs: &dyn Filesystem, path: &Path, row: &FileRow) -> std::io::Result<bool> {
+fn is_row(fs: &Filesystem, path: &Path, row: &FileRow) -> std::io::Result<bool> {
     let metadata = match fs.symlink_metadata(path) {
         Ok(metadata) => metadata,
         // The latter is when a directory was replaced with something else.
@@ -411,12 +416,12 @@ fn is_row(fs: &dyn Filesystem, path: &Path, row: &FileRow) -> std::io::Result<bo
 }
 
 /// Get the size and the checksum of a file.
-pub fn read(fs: &dyn Filesystem, path: &Path) -> std::io::Result<(u64, Checksum)> {
+pub fn read(fs: &Filesystem, path: &Path) -> std::io::Result<(u64, Checksum)> {
     copy(&mut fs.open(path)?, &mut std::io::sink(), &|_| {})
 }
 
 /// Whether there is the same thing at both paths.
-pub fn is_same(fs: &dyn Filesystem, a: &Path, b: &Path) -> std::io::Result<bool> {
+pub fn is_same(fs: &Filesystem, a: &Path, b: &Path) -> std::io::Result<bool> {
     let (x, y) = (fs.symlink_metadata(a)?, fs.symlink_metadata(b)?);
 
     Ok(match (x.kind(), y.kind()) {

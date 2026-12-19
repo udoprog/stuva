@@ -198,7 +198,7 @@ pub struct Wine {
 }
 
 impl Wine {
-    fn new(fs: &dyn Filesystem, path: PathBuf, origin: Origin) -> Self {
+    fn new(fs: &Filesystem, path: PathBuf, origin: Origin) -> Self {
         let resolved = fs.canonicalize(&path);
         let missing = resolved.is_err();
         let base = made_up(&path);
@@ -217,7 +217,7 @@ impl Wine {
 
     /// Whether this is what a path leads to, which can be another one than it is
     /// listed with.
-    pub fn is_at(&self, fs: &dyn Filesystem, path: &Path) -> bool {
+    pub fn is_at(&self, fs: &Filesystem, path: &Path) -> bool {
         match fs.canonicalize(path) {
             Ok(resolved) => resolved == self.resolved,
             Err(..) => path == self.path,
@@ -261,7 +261,7 @@ pub struct Wines {
 impl Wines {
     /// Look for them. `added` has the names and paths of those that the user
     /// has added.
-    pub fn find(fs: &dyn Filesystem, env: &Env, dirs: &Dirs, added: Vec<(String, String)>) -> Self {
+    pub fn find(fs: &Filesystem, env: &Env, dirs: &Dirs, added: Vec<(String, String)>) -> Self {
         let wine = in_path(fs, env, OsStr::new("wine"));
         let variable = env.var(VARIABLE).map(OsStr::to_owned);
 
@@ -350,7 +350,7 @@ impl Wines {
 
     /// What a program is run with if this is what was chosen for it, and
     /// [`VARIABLE`] is not set.
-    pub fn used(&self, fs: &dyn Filesystem, chosen: Option<Runner>) -> Used {
+    pub fn used(&self, fs: &Filesystem, chosen: Option<Runner>) -> Used {
         let found = self.list.iter().take(self.found);
         let first = |kind| found.clone().find(|wine| wine.kind == kind);
 
@@ -384,7 +384,7 @@ impl Wines {
     }
 
     /// Work out what the user means by the text for what to run something with.
-    pub fn choose(&self, fs: &dyn Filesystem, env: &Env, text: &str) -> Result<Runner> {
+    pub fn choose(&self, fs: &Filesystem, env: &Env, text: &str) -> Result<Runner> {
         let lower = text.to_ascii_lowercase();
 
         if let Some(runner) = Runner::from_text(&lower).filter(|_| is_reserved(&lower)) {
@@ -439,12 +439,7 @@ impl Wines {
     /// Decide what to call something at `path` which is being added. Also
     /// returns whether there is something to add, which there is not if it is
     /// listed already and is not given another name.
-    pub fn name(
-        &self,
-        fs: &dyn Filesystem,
-        path: &Path,
-        name: Option<&str>,
-    ) -> Result<(Wine, bool)> {
+    pub fn name(&self, fs: &Filesystem, path: &Path, name: Option<&str>) -> Result<(Wine, bool)> {
         let mut wine = Wine::new(fs, path.to_owned(), Origin::Added);
         let name = name.map(parse_name).transpose()?;
 
@@ -485,7 +480,7 @@ impl Wines {
 
 /// Make sure that something can be run, and that it can be added as what to run
 /// programs for Windows with. Returns its full path.
-pub fn check(fs: &dyn Filesystem, env: &Env, path: &Path) -> Result<PathBuf> {
+pub fn check(fs: &Filesystem, env: &Env, path: &Path) -> Result<PathBuf> {
     let path = absolute(env, path);
     let context = || Message::LookingFor { path: path.clone() };
 
@@ -509,7 +504,7 @@ pub fn check(fs: &dyn Filesystem, env: &Env, path: &Path) -> Result<PathBuf> {
 /// along with packages, so that is refused. `is_new` is whether what it is for
 /// has no other one to go back from.
 pub fn check_prefix(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     env: &Env,
     dirs: &Dirs,
     path: &Path,
@@ -547,11 +542,11 @@ pub fn check_prefix(
 
 /// Follow every link in an absolute path, including those which lead to something
 /// that is not there.
-fn resolve(fs: &dyn Filesystem, path: &Path) -> PathBuf {
+fn resolve(fs: &Filesystem, path: &Path) -> PathBuf {
     /// There can be no end to them if they lead to each other.
     const LINKS: usize = 40;
 
-    fn push(fs: &dyn Filesystem, out: &mut PathBuf, path: &Path, links: &mut usize) {
+    fn push(fs: &Filesystem, out: &mut PathBuf, path: &Path, links: &mut usize) {
         for component in path.components() {
             if component == Component::ParentDir {
                 out.pop();
@@ -561,9 +556,9 @@ fn resolve(fs: &dyn Filesystem, path: &Path) -> PathBuf {
             let parent = out.clone();
             out.push(component);
 
-            if let Ok(real) = fs.canonicalize(out) {
+            if let Ok(real) = fs.canonicalize(&*out) {
                 *out = real;
-            } else if let Ok(target) = fs.read_link(out)
+            } else if let Ok(target) = fs.read_link(&*out)
                 && let Some(left) = links.checked_sub(1)
             {
                 *links = left;
@@ -580,8 +575,8 @@ fn resolve(fs: &dyn Filesystem, path: &Path) -> PathBuf {
 
 /// The kind of prefix that there already is in a directory which is to be used
 /// with `kind`, if it only is of use to the other one.
-pub fn other_prefix(fs: &dyn Filesystem, dir: &Path, kind: Kind) -> Option<Kind> {
-    let has = |name: &str| fs.canonicalize(&dir.join(name)).is_ok();
+pub fn other_prefix(fs: &Filesystem, dir: &Path, kind: Kind) -> Option<Kind> {
+    let has = |name: &str| fs.canonicalize(dir.join(name)).is_ok();
 
     match kind {
         Kind::Wine if has("pfx") => Some(Kind::Proton),
@@ -649,17 +644,17 @@ fn absolute(env: &Env, path: &Path) -> PathBuf {
 }
 
 /// Whether there is a file at a path, following links.
-fn is_file(fs: &dyn Filesystem, path: &Path) -> bool {
+fn is_file(fs: &Filesystem, path: &Path) -> bool {
     target(fs, path).is_some()
 }
 
-fn target(fs: &dyn Filesystem, path: &Path) -> Option<terrarium::Metadata> {
+fn target(fs: &Filesystem, path: &Path) -> Option<terrarium::Metadata> {
     let metadata = fs.symlink_metadata(&fs.canonicalize(path).ok()?).ok()?;
     (metadata.kind() == terrarium::Kind::File).then_some(metadata)
 }
 
 /// Where a program is, going by `PATH`.
-pub fn in_path(fs: &dyn Filesystem, env: &Env, name: &OsStr) -> Option<PathBuf> {
+pub fn in_path(fs: &Filesystem, env: &Env, name: &OsStr) -> Option<PathBuf> {
     std::env::split_paths(env.var("PATH")?)
         .map(|dir| absolute(env, &dir.join(name)))
         .find(|path| target(fs, path).is_some_and(|metadata| metadata.executable()))
@@ -669,9 +664,9 @@ pub fn in_path(fs: &dyn Filesystem, env: &Env, name: &OsStr) -> Option<PathBuf> 
 /// The same one can be there several times.
 ///
 /// What can't be read is left out, which is what happens when a program starts.
-fn protons(fs: &dyn Filesystem, dirs: &Dirs) -> Vec<PathBuf> {
+fn protons(fs: &Filesystem, dirs: &Dirs) -> Vec<PathBuf> {
     let steam = dirs.steam.iter().find(|dir| {
-        let apps = fs.canonicalize(&dir.join("steamapps"));
+        let apps = fs.canonicalize(dir.join("steamapps"));
         apps.and_then(|dir| fs.symlink_metadata(&dir))
             .is_ok_and(|metadata| metadata.kind() == terrarium::Kind::Dir)
     });
@@ -681,7 +676,7 @@ fn protons(fs: &dyn Filesystem, dirs: &Dirs) -> Vec<PathBuf> {
     if let Some(steam) = steam {
         libraries.push(steam.clone().into_os_string());
 
-        let list = fs.read(&steam.join("steamapps/libraryfolders.vdf"));
+        let list = fs.read(steam.join("steamapps/libraryfolders.vdf"));
         let list = list.unwrap_or_default();
         libraries.extend(list.split(|b| *b == b'\n').filter_map(library));
     }

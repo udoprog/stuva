@@ -36,7 +36,7 @@ where
 }
 
 pub(super) fn read(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     path: &Path,
     reader: &mut dyn FnMut(&mut dyn Entry) -> Result<()>,
 ) -> Result<()> {

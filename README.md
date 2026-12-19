@@ -137,7 +137,7 @@ There are no promises of it being stable.
 [`fanfare::testing::Recorder`]: https://docs.rs/fanfare/latest/fanfare/testing/struct.Recorder.html
 [`run`]: https://docs.rs/stuva/latest/stuva/fn.run.html
 [`System`]: https://docs.rs/stuva/latest/stuva/struct.System.html
-[`terrarium::Filesystem`]: https://docs.rs/terrarium/latest/terrarium/trait.Filesystem.html
+[`terrarium::Filesystem`]: https://docs.rs/terrarium/latest/terrarium/struct.Filesystem.html
 [capabilities]: https://udoprog.github.io/stuva/#/manual/entrypoints
 [fanfare]: https://docs.rs/fanfare
 [installing]: https://udoprog.github.io/stuva/#/manual/installing

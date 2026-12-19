@@ -22,14 +22,14 @@ impl App {
     pub async fn wines(&self, env: &Env) -> Result<Wines> {
         let added = self.db.wines().await?;
         let (fs, dirs, env) = (self.fs.clone(), self.dirs.clone(), env.clone());
-        run_blocking(move || Ok(Wines::find(&*fs, &env, &dirs, added))).await
+        run_blocking(move || Ok(Wines::find(&fs, &env, &dirs, added))).await
     }
 
     /// Work out what the user means by what to run something with.
     pub async fn choose_wine(&self, env: &Env, text: String) -> Result<Runner> {
         let wines = self.wines(env).await?;
         let (fs, env) = (self.fs.clone(), env.clone());
-        run_blocking(move || wines.choose(&*fs, &env, &text)).await
+        run_blocking(move || wines.choose(&fs, &env, &text)).await
     }
 
     /// Make sure that a directory can be used as the Wine prefix of something.
@@ -37,8 +37,7 @@ impl App {
     pub async fn choose_prefix(&self, env: &Env, path: PathBuf, is_new: bool) -> Result<String> {
         let (fs, dirs, env) = (self.fs.clone(), self.dirs.clone(), env.clone());
 
-        run_blocking(move || path_text(&wine::check_prefix(&*fs, &env, &dirs, &path, is_new)?))
-            .await
+        run_blocking(move || path_text(&wine::check_prefix(&fs, &env, &dirs, &path, is_new)?)).await
     }
 
     /// What something is run with at the moment, for each of what can have been
@@ -48,7 +47,7 @@ impl App {
         let fs = self.fs.clone();
 
         run_blocking(move || {
-            let used = chosen.into_iter().map(|chosen| wines.used(&*fs, chosen));
+            let used = chosen.into_iter().map(|chosen| wines.used(&fs, chosen));
             Ok(used.collect())
         })
         .await
@@ -151,7 +150,7 @@ impl App {
             let old = old
                 .filter(|old| *old != new)
                 .map(|old| (fs.canonicalize(&old).is_ok(), old));
-            let other = kind.and_then(|kind| wine::other_prefix(&*fs, &new, kind));
+            let other = kind.and_then(|kind| wine::other_prefix(&fs, &new, kind));
             Ok((new, old, other))
         })
         .await?;
@@ -201,8 +200,8 @@ impl App {
                 let (fs, env, path) = (self.fs.clone(), env.clone(), path.to_owned());
 
                 let (wine, new) = run_blocking(move || {
-                    let path = wine::check(&*fs, &env, &path)?;
-                    wines.name(&*fs, &path, name.as_deref())
+                    let path = wine::check(&fs, &env, &path)?;
+                    wines.name(&fs, &path, name.as_deref())
                 })
                 .await?;
 
@@ -293,7 +292,7 @@ impl App {
         let (fs, wine) = (self.fs.clone(), wine.clone());
 
         run_blocking(move || {
-            chosen.retain(|(path, ..)| wine.is_at(&*fs, path));
+            chosen.retain(|(path, ..)| wine.is_at(&fs, path));
             let users = chosen.into_iter().map(|(_, package, name)| (package, name));
             Ok(users.collect())
         })

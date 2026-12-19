@@ -211,3 +211,7 @@ pub async fn run(opts: Opts, system: &System, scope: &Scope) -> Result<bool, Err
         () = interrupt.wait_async() => Err(Error::from(error::Message::Interrupted)),
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/memory.rs"]
+mod test_memory;

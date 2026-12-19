@@ -2,6 +2,7 @@
 
 use crate::fixtures::{Item, program, tar_gz, target};
 use crate::server::Asset;
+use crate::test_memory::MemoryExt;
 use crate::{Env, Output, pairs, release_vodka};
 
 /// What the archive has in the menu, where the name of the file is that of the

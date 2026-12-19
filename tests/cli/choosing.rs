@@ -3,8 +3,6 @@
 
 use std::path::Path;
 
-use terrarium::Filesystem;
-
 use crate::wine::gamer;
 use crate::{Env, release_vodka};
 
@@ -135,7 +133,7 @@ async fn is_shown() {
     );
     env.shows("vodka", &best).await;
 
-    env.fs.create_dir_all(&env.path("mine")).unwrap();
+    env.fs.create_dir_all(env.path("mine")).unwrap();
     env.edit("vodka", &["--wine", HOTFIX, "--prefix", "mine"])
         .await;
     let both = format!(

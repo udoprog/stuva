@@ -30,7 +30,7 @@ pub enum Source {
 impl Source {
     /// Parse a source, which is either the URL of an archive or a repository,
     /// the path to an archive, or `<owner>/<repo>[@<tag>]`.
-    pub fn parse(text: &str, fs: &dyn Filesystem, env: &Env) -> Result<Self> {
+    pub fn parse(text: &str, fs: &Filesystem, env: &Env) -> Result<Self> {
         if text.is_empty() {
             fail!(Message::BadSource {
                 text: text.to_owned()
@@ -165,19 +165,19 @@ fn is_repo(text: &str) -> bool {
 mod tests {
     use std::path::PathBuf;
 
-    use terrarium::MemoryFs;
+    use terrarium::Memory;
 
     use super::Source;
     use crate::system::Env;
 
     fn parse(text: &str) -> crate::error::Result<Source> {
-        let fs = MemoryFs::new();
+        let fs = Memory::new();
         fs.put("/dir/sub/a.zip", b"").unwrap();
 
         let mut env = Env::default();
         env.current_dir = Some(PathBuf::from("/dir/sub"));
 
-        Source::parse(text, &fs, &env)
+        Source::parse(text, &fs.clone().into(), &env)
     }
 
     fn github(repo: &str, tag: Option<&str>, asset: Option<&str>) -> Source {

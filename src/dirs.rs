@@ -258,7 +258,7 @@ impl Dirs {
     }
 
     /// Whether programs are found where they are exposed.
-    pub fn bin_in_path(&self, env: &Env, fs: &dyn Filesystem) -> bool {
+    pub fn bin_in_path(&self, env: &Env, fs: &Filesystem) -> bool {
         env.var("PATH").is_some_and(|path| {
             std::env::split_paths(path).any(|dir| {
                 dir == self.bin

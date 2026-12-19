@@ -1,8 +1,9 @@
 //! The Wine prefixes of programs for Windows.
 
+use crate::test_memory::MemoryExt;
 use std::path::{Path, PathBuf};
 
-use terrarium::{Filesystem, Kind};
+use terrarium::Kind;
 
 use crate::{Env, release_vodka};
 
@@ -107,25 +108,39 @@ async fn are_left_alone_unless_removed() {
     assert_eq!(env.saved(), before);
     env.remove(&changed);
 
-    // Wherever it fails, since nothing can be brought back.
+    // Wherever it fails, since nothing can be brought back, up until the
+    // prefix itself is being removed, which is last and only told of.
     let mut failures = 0;
 
     for after in 0.. {
         let _ = env.fs.fail(after, 1);
         let output = env.run(&["remove", "vodka"]).await;
-        let _ = env.fs.fail(0, 0);
+        let failed = env.fs.fail(0, 0);
 
         if output.ok {
+            assert!(!env.exists(env.prefix("vodka")), "{after}: {output:#?}");
+
+            // Some failures are of no consequence, like that of creating a
+            // directory which is already there.
+            assert!(failed, "{after}: nothing failed before the prefix");
+            env.ok(&[INSTALL, &["--force"]].concat()).await;
+            assert_eq!(env.play(), before, "{after}");
+            continue;
+        }
+
+        if output
+            .stderr
+            .contains("was removed, but not its Wine prefix")
+        {
             break;
         }
 
         failures += 1;
-        assert_eq!(env.saved(), before, "{output:#?}");
+        assert_eq!(env.saved(), before, "{after}: {output:#?}");
         env.ok(&[INSTALL, &["--force"]].concat()).await;
     }
 
     assert!(failures > 3, "{failures}");
-    assert!(!env.exists(env.prefix("vodka")));
 }
 
 #[tokio::test]
@@ -156,7 +171,7 @@ async fn links_are_not_followed() {
         }
     }
 
-    let metadata = env.fs.symlink_metadata(&env.prefix("")).unwrap();
+    let metadata = env.fs.symlink_metadata(env.prefix("")).unwrap();
     assert_eq!(metadata.kind(), Kind::Dir);
 }
 

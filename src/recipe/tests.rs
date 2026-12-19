@@ -1,8 +1,9 @@
+use crate::test_memory::MemoryExt;
 use std::collections::BTreeMap;
 use std::path::Path;
 
 use relative_path::RelativePath;
-use terrarium::MemoryFs;
+use terrarium::Memory;
 
 use super::patch::{self, Merged};
 use super::{Covers, Heuristics, Parsed, Recipe, Recipes, State, TEMPLATE, describe, save};
@@ -21,17 +22,24 @@ match = [
 ]
 "#;
 
-fn load(fs: &MemoryFs, built_in: &str) -> Recipes {
+fn load(fs: &Memory, built_in: &str) -> Recipes {
     let built_in = BTreeMap::from([(String::from("helpers"), built_in.to_owned())]);
-    Recipes::load_with(&built_in, fs, Path::new(DIR)).unwrap()
+    Recipes::load_with(&built_in, &fs.clone().into(), Path::new(DIR)).unwrap()
 }
 
-fn edit(fs: &MemoryFs, built_in: &str, name: &str, text: &str) {
+fn edit(fs: &Memory, built_in: &str, name: &str, text: &str) {
     let recipes = load(fs, built_in);
-    save(fs, Path::new(DIR), recipes.find(name), name, text).unwrap();
+    save(
+        &fs.clone().into(),
+        Path::new(DIR),
+        recipes.find(name),
+        name,
+        text,
+    )
+    .unwrap();
 }
 
-fn files(fs: &MemoryFs) -> Vec<String> {
+fn files(fs: &Memory) -> Vec<String> {
     let paths = fs.list(DIR).into_iter();
     let names = paths.map(|path| path.file_name().unwrap().to_str().unwrap().to_owned());
     names.collect()
@@ -44,7 +52,7 @@ fn helpers(recipes: &Recipes) -> &Recipe {
 
 #[test]
 fn built_in_ones_are_valid() {
-    let recipes = Recipes::load(&MemoryFs::new(), Path::new(DIR)).unwrap();
+    let recipes = Recipes::load(&Memory::new().into(), Path::new(DIR)).unwrap();
     assert!(recipes.iter().count() >= 6);
 
     for recipe in recipes.iter() {
@@ -300,7 +308,7 @@ fn patches_have_both_sides() {
 
 #[test]
 fn changes_follow_what_is_built_in() {
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
     let edited = HELPERS.replace("    \"a\",\n", "    \"a\",\n    \"mine\",\n");
     edit(&fs, HELPERS, "helpers", &edited);
     assert_eq!(files(&fs), ["helpers.patch"]);
@@ -330,7 +338,7 @@ fn changes_follow_what_is_built_in() {
 
 #[test]
 fn conflicts_fall_back_to_what_is_built_in() {
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
     let edited = HELPERS.replace("\"b\"", "\"mine\"");
     edit(&fs, HELPERS, "helpers", &edited);
 
@@ -370,7 +378,7 @@ fn conflicts_fall_back_to_what_is_built_in() {
 /// Both sides are fine on their own, and so is merging them.
 #[test]
 fn merging_into_something_invalid_is_a_conflict() {
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
     let base = r#"description = "d"
 [[files]]
 is = "completions"
@@ -402,7 +410,7 @@ shell = "zsh"
 
 #[test]
 fn errors_are_kept_to_themselves() {
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
     edit(&fs, HELPERS, "helpers", "description = ");
     edit(&fs, HELPERS, "mine", "description = \"Mine\"");
     edit(&fs, HELPERS, "good", &HELPERS.replace("\"a\"", "\"good\""));
@@ -448,7 +456,7 @@ fn errors_are_kept_to_themselves() {
 
 #[test]
 fn own_ones_come_first() {
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
     let completions = |to: &str, shell: &str| {
         format!(
             "description = \"d\"\n[[files]]\nis = \"completions\"\nshell = \"{shell}\"\nmatch = [\"{to}\"]\n"

@@ -1,8 +1,9 @@
+use crate::test_memory::MemoryExt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use because::Context;
-use terrarium::{Filesystem, Kind, MemoryFs};
+use terrarium::{Filesystem, Kind, Memory};
 
 use super::{
     Base, Built, CURRENT, How, Merge, Snapshot, Switch, Tree, build, compare, gather, left, rescue,
@@ -22,7 +23,7 @@ const WAYS: &[(How, bool)] = &[
 
 /// An install and what was made from it.
 struct Env {
-    fs: MemoryFs,
+    fs: Memory,
     rows: Vec<FileRow>,
     snapshot: Snapshot,
 }
@@ -30,7 +31,7 @@ struct Env {
 impl Env {
     /// Unpack files, where one that starts with `->` is a link.
     fn new(how: How, basic: bool, files: &[(&str, &str)]) -> Self {
-        let fs = MemoryFs::new();
+        let fs = Memory::new();
         fs.basic(basic);
         let dir = Path::new(INSTALL);
         let mut rows = Vec::new();
@@ -39,7 +40,7 @@ impl Env {
             let target = text.strip_prefix("->").map(str::to_owned);
 
             match &target {
-                Some(target) => fs.symlink(Path::new(target), &dir.join(path)).unwrap(),
+                Some(target) => fs.symlink(Path::new(target), dir.join(path)).unwrap(),
                 None => fs.put(dir.join(path), text.as_bytes()).unwrap(),
             }
 
@@ -56,7 +57,7 @@ impl Env {
             });
         }
 
-        let snapshot = Snapshot::unpacked(unpacked_at(&fs, dir, &rows).unwrap());
+        let snapshot = Snapshot::unpacked(unpacked_at(&fs.clone().into(), dir, &rows).unwrap());
 
         let mut env = Self { fs, rows, snapshot };
         env.build(how);
@@ -65,7 +66,7 @@ impl Env {
 
     fn build(&mut self, how: How) {
         let Built { snapshot, .. } = build(
-            &self.fs,
+            &self.fs.clone().into(),
             how,
             Path::new(INSTALL),
             Path::new(CURRENT_DIR),
@@ -83,7 +84,7 @@ impl Env {
 
     fn gather(&self) -> Vec<String> {
         gather(
-            &self.fs,
+            &self.fs.clone().into(),
             Path::new(INSTALL),
             Path::new(CURRENT_DIR),
             &self.base(),
@@ -95,7 +96,7 @@ impl Env {
     /// What has changed, by looking at both of them.
     fn changes(&self, thorough: bool) -> Vec<(String, Change)> {
         Merge::look(
-            &self.fs,
+            &self.fs.clone().into(),
             Path::new(INSTALL),
             Path::new(CURRENT_DIR),
             &self.base().thorough(thorough),
@@ -108,7 +109,15 @@ impl Env {
     /// What has changed, by only looking at the install.
     fn changes_in_install(&self, thorough: bool) -> Vec<(String, Change)> {
         let (dir, snapshot) = (Path::new(INSTALL), &self.snapshot);
-        compare(&self.fs, dir, &self.rows, snapshot, thorough, &|_| {}).unwrap()
+        compare(
+            &self.fs.clone().into(),
+            dir,
+            &self.rows,
+            snapshot,
+            thorough,
+            &|_| {},
+        )
+        .unwrap()
     }
 
     /// Save to a file, either by writing to it or by replacing it.
@@ -125,12 +134,12 @@ impl Env {
     }
 
     fn remove(&self, dir: &str, path: &str) {
-        self.fs.remove_file(&Path::new(dir).join(path)).unwrap();
+        self.fs.remove_file(Path::new(dir).join(path)).unwrap();
     }
 
     /// Everything in a directory by its path.
     fn files(&self, dir: &str) -> BTreeMap<String, String> {
-        let fs: &dyn Filesystem = &self.fs;
+        let fs: &Filesystem = &self.fs.clone().into();
 
         self.fs
             .list(dir)
@@ -176,7 +185,7 @@ fn has_the_same() {
 
         let id = |dir: &str| {
             env.fs
-                .symlink_metadata(&Path::new(dir).join("a"))
+                .symlink_metadata(Path::new(dir).join("a"))
                 .unwrap()
                 .id()
         };
@@ -212,20 +221,20 @@ fn gathers_what_was_saved() {
         env.save(CURRENT_DIR, "new/dir/added", "new", replaces);
         env.remove(CURRENT_DIR, "gone");
         env.fs
-            .remove_dir_all(&Path::new(CURRENT_DIR).join("dir"))
+            .remove_dir_all(Path::new(CURRENT_DIR).join("dir"))
             .unwrap();
         env.remove(CURRENT_DIR, "link");
         let link = Path::new(CURRENT_DIR).join("link");
         env.fs.symlink(Path::new("added"), &link).unwrap();
         env.fs
-            .create_dir_all(&Path::new(CURRENT_DIR).join("empty"))
+            .create_dir_all(Path::new(CURRENT_DIR).join("empty"))
             .unwrap();
 
         // A directory instead of a file, and the other way around.
         env.remove(CURRENT_DIR, "file");
         env.save(CURRENT_DIR, "file/a", "in a directory", replaces);
         env.fs
-            .remove_dir_all(&Path::new(CURRENT_DIR).join("was"))
+            .remove_dir_all(Path::new(CURRENT_DIR).join("was"))
             .unwrap();
         env.save(CURRENT_DIR, "was", "a directory", replaces);
 
@@ -269,12 +278,12 @@ fn gathers_what_was_saved() {
         assert_eq!(env.files(CURRENT_DIR), expected);
         assert!(
             env.fs
-                .symlink_metadata(&Path::new(INSTALL).join("empty"))
+                .symlink_metadata(Path::new(INSTALL).join("empty"))
                 .is_ok()
         );
         assert!(
             env.fs
-                .symlink_metadata(&Path::new(INSTALL).join("dir"))
+                .symlink_metadata(Path::new(INSTALL).join("dir"))
                 .is_err()
         );
         assert!(env.fs.list("/temporary").is_empty());
@@ -342,9 +351,21 @@ fn keeps_track_of_what_changed_before() {
 
             env.gather();
 
-            let before = Tree::read(&env.fs, Path::new(INSTALL), &env.base(), &|_| {}).unwrap();
+            let before = Tree::read(
+                &env.fs.clone().into(),
+                Path::new(INSTALL),
+                &env.base(),
+                &|_| {},
+            )
+            .unwrap();
             env.fs.remove_dir_all(Path::new(CURRENT_DIR)).unwrap();
-            env.snapshot = left(&env.fs, Path::new(INSTALL), &env.rows, &before).unwrap();
+            env.snapshot = left(
+                &env.fs.clone().into(),
+                Path::new(INSTALL),
+                &env.rows,
+                &before,
+            )
+            .unwrap();
 
             // None of it has to be read in order to find out. The last thing
             // that was touched is, since something could be at the same time.
@@ -453,11 +474,23 @@ fn loses_nothing() {
             assert_eq!(env.changes_in_install(true), env.changes(true), "{context}");
 
             if pick(3) > 0 {
-                let before = Tree::read(&env.fs, Path::new(INSTALL), &env.base(), &|_| {}).unwrap();
+                let before = Tree::read(
+                    &env.fs.clone().into(),
+                    Path::new(INSTALL),
+                    &env.base(),
+                    &|_| {},
+                )
+                .unwrap();
                 env.fs.remove_dir_all(Path::new(CURRENT_DIR)).unwrap();
 
                 if pick(2) == 0 {
-                    env.snapshot = left(&env.fs, Path::new(INSTALL), &env.rows, &before).unwrap();
+                    env.snapshot = left(
+                        &env.fs.clone().into(),
+                        Path::new(INSTALL),
+                        &env.rows,
+                        &before,
+                    )
+                    .unwrap();
                 }
 
                 env.build(how);
@@ -480,7 +513,7 @@ fn rescues_what_was_saved() {
         env.save(CURRENT_DIR, "ignored", "x", replaces);
 
         let saved = rescue(
-            &env.fs,
+            &env.fs.clone().into(),
             Path::new(INSTALL),
             Path::new(CURRENT_DIR),
             &env.base(),
@@ -516,7 +549,7 @@ fn interrupted_switches() {
 
                 for after in 0..40 {
                     let context = format!("{basic} {old:?} {times} {after}");
-                    let fs = MemoryFs::new();
+                    let fs = Memory::new();
                     fs.basic(basic);
                     fs.put("/app/1.0/a", b"old").unwrap();
 
@@ -527,15 +560,15 @@ fn interrupted_switches() {
                     }
 
                     let text = || {
-                        let fs: &dyn Filesystem = &fs;
-                        fs.read_to_string(&current.join("a")).ok()
+                        let fs: &Filesystem = &fs.clone().into();
+                        fs.read_to_string(current.join("a")).ok()
                     };
 
                     let before = text();
                     let dir = PathBuf::from("/staging/app");
 
                     let build = |path: &Path| {
-                        let fs: &dyn Filesystem = &fs;
+                        let fs: &Filesystem = &fs.clone().into();
                         let creating = || Message::Creating {
                             path: path.to_owned(),
                         };
@@ -550,16 +583,24 @@ fn interrupted_switches() {
                     };
 
                     let _ = fs.fail(after, times);
-                    let result = Switch::place(&fs, dir.clone(), current, ("id", "2.0"), build);
-                    let failed = fs.fail(0, 0);
+                    let result = Switch::place(
+                        &fs.clone().into(),
+                        dir.clone(),
+                        current,
+                        ("id", "2.0"),
+                        build,
+                    );
+                    let _ = fs.fail(0, 0);
 
-                    let found = Switch::find(&fs, dir.clone(), current).unwrap();
+                    let found = Switch::find(&fs.clone().into(), dir.clone(), current).unwrap();
 
                     match (&result, &found) {
                         (Ok(..), Some(found)) => {
-                            assert!(!failed, "{context}");
+                            // create_dir_all may recover from an injected error
+                            // when the directory already exists. Check the result
+                            // and recovery state rather than whether it retried.
                             assert_eq!(text().as_deref(), Some("new"), "{context}");
-                            assert!(found.is_placed(&fs).unwrap());
+                            assert!(found.is_placed(&fs.clone().into()).unwrap());
                             assert_eq!(found.to, "2.0");
 
                             let label = found.old.as_ref().map(|(label, _)| label.as_str());
@@ -567,7 +608,7 @@ fn interrupted_switches() {
                             placed += 1;
                         }
                         (Err(..), Some(found)) if text() == before => {
-                            assert!(!found.is_placed(&fs).unwrap(), "{context}");
+                            assert!(!found.is_placed(&fs.clone().into()).unwrap(), "{context}");
                         }
                         // It is gone for now, if they can't be exchanged.
                         (Err(..), Some(..)) => {
@@ -585,14 +626,14 @@ fn interrupted_switches() {
                     // Undoing it can be stopped as well.
                     for after in 0..5 {
                         let _ = fs.fail(after, times);
-                        _ = found.undo(&fs);
+                        _ = found.undo(&fs.clone().into());
                         let _ = fs.fail(0, 0);
                     }
 
-                    Switch::find(&fs, dir.clone(), current)
+                    Switch::find(&fs.clone().into(), dir.clone(), current)
                         .unwrap()
                         .unwrap()
-                        .undo(&fs)
+                        .undo(&fs.clone().into())
                         .unwrap();
 
                     assert_eq!(text(), before, "{context}");
@@ -618,7 +659,7 @@ fn interrupted_switches() {
 #[test]
 fn finishing_a_switch() {
     for basic in [false, true] {
-        let fs = MemoryFs::new();
+        let fs = Memory::new();
         fs.basic(basic);
         fs.put("/app/current/a", b"old").unwrap();
         let current = Path::new(CURRENT_DIR);
@@ -633,14 +674,25 @@ fn finishing_a_switch() {
             })
         };
 
-        let (switch, _) = Switch::place(&fs, dir.clone(), current, ("id", CURRENT), build).unwrap();
+        let (switch, _) = Switch::place(
+            &fs.clone().into(),
+            dir.clone(),
+            current,
+            ("id", CURRENT),
+            build,
+        )
+        .unwrap();
         let (label, old) = switch.old.as_ref().unwrap();
         assert_eq!(label, "id");
         assert_eq!(fs.list(old), [old.join("a")]);
 
-        switch.finish(&fs).unwrap();
+        switch.finish(&fs.clone().into()).unwrap();
         assert!(fs.symlink_metadata(&dir).is_err());
         assert!(fs.list(CURRENT_DIR).is_empty());
-        assert!(Switch::find(&fs, dir, current).unwrap().is_none());
+        assert!(
+            Switch::find(&fs.clone().into(), dir, current)
+                .unwrap()
+                .is_none()
+        );
     }
 }

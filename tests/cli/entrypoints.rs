@@ -1,5 +1,6 @@
 //! What packages are run by, and packages that are only stowed.
 
+use crate::test_memory::MemoryExt;
 use std::path::Path;
 
 use crate::fixtures::{Item, program, tar_gz, target};
@@ -398,7 +399,7 @@ async fn explains_what_can_not_be_run() {
 
     // Even if it got there some other way.
     let link = env.package("kit/1.0/link");
-    terrarium::Filesystem::symlink(&env.fs, &env.path("outside"), &link).unwrap();
+    terrarium::Filesystem::symlink(&env.fs.clone().into(), env.path("outside"), &link).unwrap();
 
     env.fails(&add("link"), "leads to something outside of the install")
         .await;

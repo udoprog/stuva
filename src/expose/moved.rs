@@ -31,7 +31,7 @@ pub struct Correction {
 
 /// What an install exposes.
 pub struct Exposed {
-    pub fs: Arc<dyn Filesystem>,
+    pub fs: Arc<Filesystem>,
     pub dirs: Dirs,
     /// The package.
     pub name: String,
@@ -103,7 +103,7 @@ impl Exposed {
                     .iter()
                     .any(|placed| Path::new(&placed.path) == new.path)
                 && matches!(
-                    occupant(&*self.fs, &self.dirs, &self.name, &new.path),
+                    occupant(&self.fs, &self.dirs, &self.name, &new.path),
                     Ok(Occupant::Nothing)
                 )
                 && let Some(path) = new.path.to_str()
@@ -124,13 +124,13 @@ impl Exposed {
 
     /// What can't be read is told about once it is compared.
     fn read(&self, placed: &Placed) -> Option<Content> {
-        Content::read(&*self.fs, Path::new(&placed.path)).unwrap_or_default()
+        Content::read(&self.fs, Path::new(&placed.path)).unwrap_or_default()
     }
 
     /// Whether something which stuva has made is for other directories. `new` is
     /// what it would be now, which only scripts are compared to.
     fn is_elsewhere(&self, placed: &Placed, content: &Content, new: Option<&Ready>) -> bool {
-        let links = Links::new(&*self.fs, &self.dirs);
+        let links = Links::new(&self.fs, &self.dirs);
         let path = Path::new(&placed.path);
 
         let data = match content {

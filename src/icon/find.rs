@@ -109,10 +109,10 @@ pub fn is_image(path: &RelativePath) -> bool {
 }
 
 /// Read the start of files in `dir`, for [`candidates`].
-pub fn heads(fs: &dyn Filesystem, dir: &Path) -> impl Fn(&RelativePath) -> Option<Vec<u8>> {
+pub fn heads(fs: &Filesystem, dir: &Path) -> impl Fn(&RelativePath) -> Option<Vec<u8>> {
     move |path| {
         let mut head = Vec::new();
-        let file = fs.open(&path.to_path(dir)).ok()?;
+        let file = fs.open(path.to_path(dir)).ok()?;
         file.take(HEAD).read_to_end(&mut head).ok()?;
         Some(head)
     }
@@ -346,7 +346,7 @@ mod tests {
 
     use ico::IconImage;
     use relative_path::{RelativePath, RelativePathBuf};
-    use terrarium::MemoryFs;
+    use terrarium::Memory;
 
     use super::{BUNDLED, Pictures, Type, Wanted, candidates, heads};
     use crate::icon::png;
@@ -365,7 +365,7 @@ mod tests {
     }
 
     fn find_with(files: &[(&str, Vec<u8>)], pictures: &Pictures) -> Vec<String> {
-        let fs = MemoryFs::new();
+        let fs = Memory::new();
 
         for (path, data) in files {
             fs.put(Path::new("/p").join(path), data).unwrap();
@@ -381,8 +381,9 @@ mod tests {
             },
         };
 
-        let find =
-            |paths: Vec<RelativePathBuf>| candidates(&paths, &wanted, &heads(&fs, Path::new("/p")));
+        let find = |paths: Vec<RelativePathBuf>| {
+            candidates(&paths, &wanted, &heads(&fs.clone().into(), Path::new("/p")))
+        };
         let paths = || files.iter().map(|(path, _)| RelativePathBuf::from(*path));
         let found = find(paths().collect());
 
@@ -481,7 +482,7 @@ mod tests {
 
     #[test]
     fn types() {
-        let fs = MemoryFs::new();
+        let fs = Memory::new();
         let ico = [&[0, 0, 1, 0, 1, 0, 48, 48][..], &[0; 14]].concat();
         fs.put("/p/a.ICO", &ico).unwrap();
         fs.put("/p/b/a.svg", &image(16, 16)).unwrap();
@@ -494,7 +495,7 @@ mod tests {
         };
 
         let paths = ["a.ICO", "b/a.svg", "gone/a.png"].map(RelativePathBuf::from);
-        let found = candidates(&paths, &wanted, &heads(&fs, Path::new("/p")));
+        let found = candidates(&paths, &wanted, &heads(&fs.clone().into(), Path::new("/p")));
         let found = found.iter().map(|c| (c.path.as_str(), c.ty));
         let expected = [("a.ICO", Type::Ico), ("b/a.svg", Type::Png)];
         assert_eq!(found.collect::<Vec<_>>(), expected);

@@ -1,9 +1,9 @@
 //! Packages made for a package manager.
 
+use crate::test_memory::MemoryExt;
 use std::path::PathBuf;
 
 use kolli::{deb, msi, msix, rpm};
-use terrarium::Filesystem;
 
 use crate::fixtures::{Item, bundle, program, tar, tar_gz, target, xz_with_window, zip};
 use crate::server::Asset;

@@ -90,7 +90,7 @@ impl App {
 
         run_blocking(move || {
             let mut places = places.into_iter();
-            Ok(places.find(|path| crate::icon::is_file(&*fs, path)))
+            Ok(places.find(|path| crate::icon::is_file(&fs, path)))
         })
         .await
     }
@@ -146,7 +146,7 @@ impl App {
     /// Read an icon, along with what it could be called.
     pub(super) async fn read_icon(&self, places: Vec<PathBuf>) -> Result<(Image, String)> {
         let fs = self.fs.clone();
-        run_blocking(move || Image::choose(&*fs, &places)).await
+        run_blocking(move || Image::choose(&fs, &places)).await
     }
 }
 

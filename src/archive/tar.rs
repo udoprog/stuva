@@ -51,7 +51,7 @@ where
 
 /// Read the entries of an uncompressed tar archive.
 pub(super) fn read_plain(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     path: &Path,
     reader: &mut dyn FnMut(&mut dyn Entry) -> Result<()>,
 ) -> Result<()> {

@@ -17,7 +17,7 @@ const S_IFLNK: u32 = 0o120000;
 const MAX_LINK: u64 = 4096;
 
 pub(super) fn read(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     path: &Path,
     reader: &mut dyn FnMut(&mut dyn Entry) -> Result<()>,
 ) -> Result<()> {

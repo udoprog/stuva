@@ -62,14 +62,14 @@ struct RateLimitCore {
 
 /// Load a saved GitHub token from `path`, returning `None` if the file does not
 /// exist or is empty.
-pub fn load_token(fs: &dyn Filesystem, path: &Path) -> Option<String> {
+pub fn load_token(fs: &Filesystem, path: &Path) -> Option<String> {
     let text = fs.read_to_string(path).ok()?;
     let trimmed = text.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
 /// Save a GitHub token to `path` with owner-only (`0o600`) permissions.
-pub fn save_token(fs: &dyn Filesystem, path: &Path, token: &str) -> Result<()> {
+pub fn save_token(fs: &Filesystem, path: &Path, token: &str) -> Result<()> {
     if let Some(parent) = path.parent() {
         fs.create_dir_all(parent)
             .with_context(|| Message::Creating {
@@ -105,7 +105,7 @@ pub fn save_token(fs: &dyn Filesystem, path: &Path, token: &str) -> Result<()> {
 }
 
 /// Remove the saved GitHub token file, returning whether one existed.
-pub fn remove_token(fs: &dyn Filesystem, path: &Path) -> Result<bool> {
+pub fn remove_token(fs: &Filesystem, path: &Path) -> Result<bool> {
     match fs.remove_file(path) {
         Ok(()) => Ok(true),
         Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),

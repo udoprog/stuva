@@ -154,7 +154,7 @@ impl App {
             let mut error = None;
 
             for icon in icons {
-                match Image::read(&*fs, &icon.to_path(&dir)) {
+                match Image::read(&fs, &icon.to_path(&dir)) {
                     Ok(..) => return Ok(()),
                     Err(e) => error = error.or(Some(e)),
                 }

@@ -1,9 +1,9 @@
 //! Icons in the menu of applications.
 
+use crate::test_memory::MemoryExt;
 use std::io::Cursor;
 use std::path::PathBuf;
 
-use terrarium::Filesystem;
 use xxhash_rust::xxh3::xxh3_128;
 
 use crate::fixtures::{Item, program, tar_gz, target};
@@ -848,26 +848,35 @@ async fn failing_to_update_is_undone() {
 
 #[tokio::test]
 async fn failing_puts_back_what_was_there() {
-    let env = Env::new().await;
-    env.apps("1.0");
-    env.ok(&["install", "owner/apps"]).await;
-
-    // Which is not what is generated now, like after an update of stuva.
-    let icon = env.path("share/stuva/icons/app.svg");
-    let earlier = env.text(PLAIN).replace("Name=App\n", "Name=Earlier\n");
-    env.put(env.path(PLAIN), &earlier);
-    env.remove(&icon);
     let mut failures = 0;
 
     for after in 0.. {
+        let env = Env::new().await;
+        env.apps("1.0");
+        env.ok(&["install", "owner/apps"]).await;
+
+        // Which is not what is generated now, like after an update of stuva.
+        let icon = env.path("share/stuva/icons/app.svg");
+        let earlier = env.text(PLAIN).replace("Name=App\n", "Name=Earlier\n");
+        env.put(env.path(PLAIN), &earlier);
+        env.remove(&icon);
+
         let _ = env.fs.fail(after, 1);
         let output = env
             .run(&["entry", "edit", "apps", "app", "--title", "x"])
             .await;
-        let _ = env.fs.fail(0, 0);
+        let failed = env.fs.fail(0, 0);
 
         if output.ok {
-            break;
+            // Some failures are of no consequence, like that of creating a
+            // directory which is already there, so this is only done once
+            // there was nothing left to fail.
+            if !failed {
+                env.shows_default(PLAIN, "app");
+                break;
+            }
+
+            continue;
         }
 
         failures += 1;
@@ -876,5 +885,4 @@ async fn failing_puts_back_what_was_there() {
     }
 
     assert!(failures > 4, "{failures}");
-    env.shows_default(PLAIN, "app");
 }

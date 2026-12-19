@@ -408,7 +408,7 @@ pub fn decisions(paths: &[String], before: &Rules, after: &Rules) -> Vec<Setting
 /// This is only to tell about it, so what can't be read is as if it was not
 /// there. If that is a problem, it is one for what makes the changes.
 pub fn files(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     dirs: &Dirs,
     name: &str,
     before: &[Ready],

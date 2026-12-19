@@ -1,5 +1,6 @@
 //! What the user adds to be used by name, with `stuva asset`.
 
+use crate::test_memory::MemoryExt;
 use std::io::Cursor;
 
 use ico::IconImage;

@@ -155,15 +155,11 @@ pub struct Recipes {
 
 impl Recipes {
     /// Load the recipes that are built in, and what the user has in `dir`.
-    pub fn load(fs: &dyn Filesystem, dir: &Path) -> Result<Self> {
+    pub fn load(fs: &Filesystem, dir: &Path) -> Result<Self> {
         Self::load_with(&built_in(), fs, dir)
     }
 
-    fn load_with(
-        built_in: &BTreeMap<String, String>,
-        fs: &dyn Filesystem,
-        dir: &Path,
-    ) -> Result<Self> {
+    fn load_with(built_in: &BTreeMap<String, String>, fs: &Filesystem, dir: &Path) -> Result<Self> {
         let entries = optional(crate::fs::read_dir(fs, dir))
             .with_context(|| Message::Reading {
                 path: dir.to_owned(),
@@ -249,7 +245,7 @@ impl Recipes {
     }
 }
 
-fn load_own(recipe: Recipe, fs: &dyn Filesystem, dir: &Path) -> Recipe {
+fn load_own(recipe: Recipe, fs: &Filesystem, dir: &Path) -> Recipe {
     let path = path(dir, &recipe.name, OWN);
 
     let text = check_name(&recipe.name).and_then(|()| read(fs, &path));
@@ -263,7 +259,7 @@ fn load_own(recipe: Recipe, fs: &dyn Filesystem, dir: &Path) -> Recipe {
     out
 }
 
-fn load_patched(recipe: Recipe, fs: &dyn Filesystem, dir: &Path) -> Recipe {
+fn load_patched(recipe: Recipe, fs: &Filesystem, dir: &Path) -> Recipe {
     let path = path(dir, &recipe.name, PATCH);
 
     let sides = read(fs, &path).and_then(|text| patch::sides(&text));
@@ -346,7 +342,7 @@ pub fn check_name(name: &str) -> Result<()> {
 /// Write what the user wants to have in a recipe, which does not have to be
 /// valid.
 pub fn save(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     dir: &Path,
     recipe: Option<&Recipe>,
     name: &str,
@@ -378,7 +374,7 @@ pub fn save(
 
 /// Remove everything that the user has for a recipe. One that is built in can
 /// still be disabled.
-pub fn remove(fs: &dyn Filesystem, dir: &Path, recipe: &Recipe) -> Result<()> {
+pub fn remove(fs: &Filesystem, dir: &Path, recipe: &Recipe) -> Result<()> {
     for extension in [OWN, PATCH] {
         remove_file(fs, &path(dir, &recipe.name, extension))?;
     }
@@ -390,11 +386,11 @@ pub fn remove(fs: &dyn Filesystem, dir: &Path, recipe: &Recipe) -> Result<()> {
     Ok(())
 }
 
-pub fn disable(fs: &dyn Filesystem, dir: &Path, name: &str) -> Result<()> {
+pub fn disable(fs: &Filesystem, dir: &Path, name: &str) -> Result<()> {
     write(fs, &path(dir, name, DISABLED), "")
 }
 
-pub fn enable(fs: &dyn Filesystem, dir: &Path, name: &str) -> Result<()> {
+pub fn enable(fs: &Filesystem, dir: &Path, name: &str) -> Result<()> {
     remove_file(fs, &path(dir, name, DISABLED))
 }
 
@@ -410,19 +406,19 @@ fn normalize(text: &str) -> String {
     text
 }
 
-fn read(fs: &dyn Filesystem, path: &Path) -> Result<String> {
+fn read(fs: &Filesystem, path: &Path) -> Result<String> {
     fs.read_to_string(path).with_context(|| Message::Reading {
         path: path.to_owned(),
     })
 }
 
-fn write(fs: &dyn Filesystem, path: &Path, text: &str) -> Result<()> {
+fn write(fs: &Filesystem, path: &Path, text: &str) -> Result<()> {
     expose::write(fs, path, text.as_bytes()).with_context(|| Message::Writing {
         path: path.to_owned(),
     })
 }
 
-fn remove_file(fs: &dyn Filesystem, path: &Path) -> Result<()> {
+fn remove_file(fs: &Filesystem, path: &Path) -> Result<()> {
     match fs.remove_file(path) {
         Err(e) if e.kind() != io::ErrorKind::NotFound => {
             Err(e).with_context(|| Message::Removing {

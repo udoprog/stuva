@@ -390,7 +390,7 @@ impl File {
     }
 
     /// Look for a file in the directory of an install.
-    pub fn on_disk(fs: &dyn Filesystem, dir: &Path, path: &RelativePath) -> Result<Option<Self>> {
+    pub fn on_disk(fs: &Filesystem, dir: &Path, path: &RelativePath) -> Result<Option<Self>> {
         let full = path.to_path(dir);
         let context = || Message::Reading {
             path: full.to_owned(),
@@ -890,7 +890,7 @@ mod tests {
     use std::path::Path;
 
     use relative_path::RelativePath;
-    use terrarium::{Filesystem, MemoryFs};
+    use terrarium::Memory;
 
     use super::{File, Kind, Wanted};
     use crate::format::Format;
@@ -961,7 +961,7 @@ mod tests {
 
     #[test]
     fn stays_inside() {
-        let fs = MemoryFs::new();
+        let fs = Memory::new();
         fs.put("/p/a/run", b"#!/bin/sh\n").unwrap();
         fs.put("/outside", b"#!/bin/sh\n").unwrap();
 
@@ -969,7 +969,8 @@ mod tests {
             fs.symlink(Path::new(target), Path::new(path)).unwrap();
         }
 
-        let look = |path| File::on_disk(&fs, Path::new("/p"), RelativePath::new(path));
+        let look =
+            |path| File::on_disk(&fs.clone().into(), Path::new("/p"), RelativePath::new(path));
 
         for path in ["a/run", "b/run", "c"] {
             assert_eq!(look(path).unwrap().unwrap().format, Format::Script);

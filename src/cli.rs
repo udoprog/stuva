@@ -1086,7 +1086,7 @@ impl IdentityArgs {
 /// anything that did not having been written.
 pub async fn run(opts: Opts, system: &System, scope: &Scope) -> Result<bool> {
     let env = &system.env;
-    let config = Config::load(&*system.fs, &env.config_file()?)?;
+    let config = Config::load(&system.fs, &env.config_file()?)?;
     let dirs = Dirs::new(env, &config)?;
 
     if let Command::SelfUpdate { force } = opts.command {
@@ -1746,7 +1746,7 @@ async fn run_command(
             asset,
             ..
         } => {
-            let source = Source::parse(&source, &*app.fs, env)?;
+            let source = Source::parse(&source, &app.fs, env)?;
             let Source::Github {
                 repo,
                 tag,
@@ -2057,7 +2057,7 @@ fn tell_default(scope: &Scope, wines: &Wines) {
 
 /// Warn if what is exposed can't be found.
 fn check_path(scope: &Scope, app: &App, system: &System) {
-    if !app.dirs.bin_in_path(&system.env, &*app.fs) {
+    if !app.dirs.bin_in_path(&system.env, &app.fs) {
         scope.warning(format_args!(
             "{} is not in your PATH, so what is installed can't be run by its name",
             app.dirs.bin.display()

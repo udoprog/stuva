@@ -3,7 +3,7 @@ use std::path::Path;
 
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use terrarium::MemoryFs;
+use terrarium::Memory;
 
 use super::{Area, Context, LinkKind, Outcome, decide, remarks};
 use crate::archive::Archive;
@@ -68,9 +68,9 @@ fn deb(items: &[Item]) -> Tree {
 
 fn scan(archive: Archive, data: &[u8]) -> Tree {
     let path = Path::new("/archive");
-    let fs = MemoryFs::new();
+    let fs = Memory::new();
     fs.put(path, data).unwrap();
-    Tree::scan(&fs, archive.into(), path, &|_| {}).unwrap()
+    Tree::scan(&fs.clone().into(), archive.into(), path, &|_| {}).unwrap()
 }
 
 fn tar(items: &[Item]) -> Vec<u8> {

@@ -1,5 +1,6 @@
 //! Comparing what is downloaded with the checksums that projects have of it.
 
+use crate::test_memory::MemoryExt;
 use sha2::{Digest, Sha256, Sha512};
 
 use crate::Env;

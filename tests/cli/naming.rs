@@ -2,6 +2,7 @@
 
 use crate::fixtures::{Item, program, tar_gz, target};
 use crate::server::Asset;
+use crate::test_memory::MemoryExt;
 use crate::{Env, pairs};
 
 const KIT: &[&str] = &["tools/run", "tools/go.sh", "extra/app.exe"];

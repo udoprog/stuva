@@ -12,14 +12,14 @@ use crate::dirs::Dirs;
 /// that they still lead to the same thing if that is moved. For any other both
 /// can be moved on their own. The same goes for the paths in scripts.
 pub struct Links<'a> {
-    fs: &'a dyn Filesystem,
+    fs: &'a Filesystem,
     dirs: &'a Dirs,
     home: Option<PathBuf>,
     packages: PathBuf,
 }
 
 impl<'a> Links<'a> {
-    pub fn new(fs: &'a dyn Filesystem, dirs: &'a Dirs) -> Self {
+    pub fn new(fs: &'a Filesystem, dirs: &'a Dirs) -> Self {
         Self {
             fs,
             dirs,
@@ -132,7 +132,7 @@ impl<'a> Links<'a> {
 }
 
 /// A path without any links in it, as far as there is something at it.
-fn real(fs: &dyn Filesystem, path: &Path) -> PathBuf {
+fn real(fs: &Filesystem, path: &Path) -> PathBuf {
     path.ancestors()
         .find_map(|there| {
             let real = fs.canonicalize(there).ok()?;
@@ -151,7 +151,7 @@ fn real(fs: &dyn Filesystem, path: &Path) -> PathBuf {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use terrarium::{Filesystem, MemoryFs};
+    use terrarium::{Filesystem, Memory};
 
     use super::Links;
     use crate::config::Config;
@@ -175,8 +175,8 @@ mod tests {
     /// before that.
     #[track_caller]
     fn check(dirs: &Dirs, path: &str, existing: &[(&str, &str)], expected: &str) {
-        let memory = MemoryFs::new();
-        let fs: &dyn Filesystem = &memory;
+        let memory = Memory::new();
+        let fs: &Filesystem = &memory.clone().into();
 
         for (path, target) in existing {
             let path = Path::new(path);
@@ -250,9 +250,10 @@ mod tests {
 
     #[test]
     fn to_something_else() {
-        let memory = MemoryFs::new();
+        let memory = Memory::new();
         let dirs = dirs(Some("/h"), None);
-        let links = Links::new(&memory, &dirs);
+        let filesystem = memory.clone().into();
+        let links = Links::new(&filesystem, &dirs);
         let path = Path::new("/h/.local/bin/a");
 
         for (target, expected) in [

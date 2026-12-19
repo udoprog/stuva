@@ -2,8 +2,6 @@
 
 use std::path::{Path, PathBuf};
 
-use terrarium::Filesystem;
-
 use crate::{Env, Executable};
 
 impl Env {
@@ -68,7 +66,7 @@ pub(crate) async fn gamer() -> Env {
 
     let root = env.path("home/.steam/root");
     env.fs.create_dir_all(root.parent().unwrap()).unwrap();
-    env.fs.symlink(&env.path("share/Steam"), &root).unwrap();
+    env.fs.symlink(env.path("share/Steam"), &root).unwrap();
     env
 }
 

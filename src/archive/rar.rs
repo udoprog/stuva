@@ -9,7 +9,7 @@ fn error(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> Error {
 }
 
 pub(super) fn read(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     path: &Path,
     visit: &mut dyn FnMut(&mut dyn Entry) -> Result<()>,
 ) -> Result<()> {
@@ -84,17 +84,20 @@ impl Entry for RarEntry<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use terrarium::MemoryFs;
+    use terrarium::Memory;
 
     #[test]
     fn stored_member_and_corruption() {
         let bytes = include_bytes!("../../tests/cli/tool.rar");
-        let fs = MemoryFs::new();
+        let fs = Memory::new();
         let path = Path::new("/tool.rar");
         fs.put(path, bytes).unwrap();
-        assert_eq!(Archive::detect(&fs, path).unwrap(), Archive::Rar);
+        assert_eq!(
+            Archive::detect(&fs.clone().into(), path).unwrap(),
+            Archive::Rar
+        );
         let mut contents = String::new();
-        read(&fs, path, &mut |entry| {
+        read(&fs.clone().into(), path, &mut |entry| {
             assert_eq!(entry.name(), ("tool", true));
             assert_eq!(entry.mode().unwrap() & 0o111, 0o111);
             entry.reader().read_to_string(&mut contents).unwrap();
@@ -106,6 +109,6 @@ mod tests {
         let index = damaged.len() - 8;
         damaged[index] ^= 1;
         fs.put(path, &damaged).unwrap();
-        assert!(read(&fs, path, &mut |_| Ok(())).is_err());
+        assert!(read(&fs.clone().into(), path, &mut |_| Ok(())).is_err());
     }
 }

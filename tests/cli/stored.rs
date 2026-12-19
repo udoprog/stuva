@@ -158,8 +158,8 @@ async fn files_are_not_read() {
 
     env.put(env.package("tool/1.0/database"), "changed");
     env.remove(env.package("tool/1.0/data/hello.txt"));
-    let fs: &dyn Filesystem = &env.fs;
-    fs.remove_dir_all(&env.unpacked("tool")).unwrap();
+    let fs: &Filesystem = &env.fs.clone().into();
+    fs.remove_dir_all(env.unpacked("tool")).unwrap();
 
     assert_eq!(env.ok(&["files", "info", "tool"]).await.stdout, before);
 }

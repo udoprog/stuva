@@ -107,7 +107,7 @@ enum There {
     Other,
 }
 
-fn there(fs: &dyn Filesystem, current: &Path) -> Result<There> {
+fn there(fs: &Filesystem, current: &Path) -> Result<There> {
     let context = || Message::Reading {
         path: current.to_owned(),
     };
@@ -178,7 +178,7 @@ impl App {
         let fs = self.fs.clone();
 
         run_blocking(move || {
-            let is_dir = there(&*fs, &current)? == There::Dir;
+            let is_dir = there(&fs, &current)? == There::Dir;
             Ok(if is_dir { current } else { dir })
         })
         .await
@@ -206,7 +206,7 @@ impl App {
         let fs = self.fs.clone();
 
         run_blocking(move || {
-            let in_place = current::is_in_place(&*fs, how, &dir, &current);
+            let in_place = current::is_in_place(&fs, how, &dir, &current);
             Ok(Some((current, how, in_place)))
         })
         .await
@@ -230,13 +230,13 @@ impl App {
 
         Ok(move |progress: &dyn Fn(u64)| {
             let changes = if live == dir {
-                current::compare(&*fs, &dir, &files, &snapshot, thorough, progress)?
+                current::compare(&fs, &dir, &files, &snapshot, thorough, progress)?
             } else {
                 let base = Base::new(&files, &snapshot).thorough(thorough);
-                Merge::look(&*fs, &dir, &live, &base, progress)?.changes(&files)
+                Merge::look(&fs, &dir, &live, &base, progress)?.changes(&files)
             };
 
-            let found = kept::decided(&*fs, &[&live, &dir], changes, &files, &rules, active)?;
+            let found = kept::decided(&fs, &[&live, &dir], changes, &files, &rules, active)?;
             Ok((files, found))
         })
     }
@@ -267,7 +267,7 @@ impl App {
         let current = self.dirs.current(name);
         let there = {
             let (fs, current) = (self.fs.clone(), current.clone());
-            run_blocking(move || there(&*fs, &current)).await?
+            run_blocking(move || there(&fs, &current)).await?
         };
 
         let source = active.as_ref().filter(|active| active.through_current);
@@ -322,7 +322,7 @@ impl App {
 
         run_blocking(move || {
             let mut told = Told::default();
-            let notes = gather(&*fs, &source.dir, &current, &source.base(), &temporary)?;
+            let notes = gather(&fs, &source.dir, &current, &source.base(), &temporary)?;
             tell(&mut told, &source.install.name, notes);
             Ok((source, told))
         })
@@ -363,7 +363,7 @@ impl App {
 
         let result = run_blocking(move || {
             let before = match &replacing.from {
-                Some(from) => Some(Tree::read(&*fs, &from.dir, &from.base(), &|_| {})?),
+                Some(from) => Some(Tree::read(&fs, &from.dir, &from.base(), &|_| {})?),
                 None => None,
             };
 
@@ -373,13 +373,13 @@ impl App {
             };
 
             let build = |path: &Path| {
-                current::build(&*fs, replacing.how, &to.dir, path, &to.files, &to.snapshot)
+                current::build(&fs, replacing.how, &to.dir, path, &to.files, &to.snapshot)
             };
 
-            let (switch, built) = Switch::place(&*fs, dir, &current, (&label, &to.version), build)
+            let (switch, built) = Switch::place(&fs, dir, &current, (&label, &to.version), build)
                 .with_context(|| Message::Creating {
-                    path: current.to_owned(),
-                })?;
+                path: current.to_owned(),
+            })?;
 
             if let Some(e) = built.copied {
                 let note = format!(
@@ -466,13 +466,13 @@ impl App {
         let (fs, scope) = (self.fs.clone(), scope.clone());
 
         run_blocking(move || {
-            switch.undo(&*fs)?;
+            switch.undo(&fs)?;
 
-            if switch.was_placed(&*fs)? {
-                abandoned.save(&scope, &*fs, &switch, &current)?;
+            if switch.was_placed(&fs)? {
+                abandoned.save(&scope, &fs, &switch, &current)?;
             }
 
-            switch.discard(&*fs);
+            switch.discard(&fs);
             Ok(())
         })
         .await
@@ -498,9 +498,9 @@ impl App {
             } = &replaced.replacing;
 
             if let (Some(from), Some((_, old))) = (from, &replaced.switch.old)
-                && there(&*fs, old)? == There::Dir
+                && there(&fs, old)? == There::Dir
             {
-                let notes = gather(&*fs, &from.dir, old, &from.base(), &temporary)?;
+                let notes = gather(&fs, &from.dir, old, &from.base(), &temporary)?;
                 tell(&mut told, name, notes);
             }
 
@@ -514,8 +514,8 @@ impl App {
                     ..
                 } = again;
 
-                let changes = current::compare(&*fs, dir, files, snapshot, false, &|_| {})?;
-                let found = kept::decided(&*fs, &[dir], changes, files, &rules, true)?;
+                let changes = current::compare(&fs, dir, files, snapshot, false, &|_| {})?;
+                let found = kept::decided(&fs, &[dir], changes, files, &rules, true)?;
 
                 let to = Place {
                     dir: &replaced.to.dir,
@@ -525,13 +525,13 @@ impl App {
                 let mut late = Vec::new();
 
                 for difference in found.iter().filter(|difference| difference.is_kept()) {
-                    if !kept::is_carried(&*fs, &difference.path, dir, to.dir)? {
+                    if !kept::is_carried(&fs, &difference.path, dir, to.dir)? {
                         late.push(difference.path.as_str());
                     }
                 }
 
                 let from = Place { dir, rows: files };
-                let carried = kept::carry(&*fs, &late, from, to, Conflict::Beside)?;
+                let carried = kept::carry(&fs, &late, from, to, Conflict::Beside)?;
                 tell(&mut told, name, carried.notes);
             }
 
@@ -547,7 +547,7 @@ impl App {
         let fs = self.fs.clone();
 
         let left = run_blocking(move || {
-            replaced.switch.finish(&*fs)?;
+            replaced.switch.finish(&fs)?;
 
             let Replaced {
                 replacing: Replacing {
@@ -570,7 +570,7 @@ impl App {
                 return Ok(None);
             }
 
-            let left = current::left(&*fs, &from.dir, &from.files, &before)?;
+            let left = current::left(&fs, &from.dir, &from.files, &before)?;
             Ok(Some((if is_same { id } else { from.install.id }, left)))
         })
         .await?;
@@ -601,10 +601,10 @@ impl App {
         );
         let scope = scope.clone();
 
-        run_blocking(move || match there(&*fs, &current)? {
+        run_blocking(move || match there(&fs, &current)? {
             There::Nothing => Ok(None),
             There::Dir | There::Link => {
-                let switch = Switch::take_away(&*fs, dir, &current, (&label, &version))?;
+                let switch = Switch::take_away(&fs, dir, &current, (&label, &version))?;
                 Ok(Some(switch))
             }
             There::Other => {
@@ -627,7 +627,7 @@ impl App {
         let found = run_blocking(move || {
             let entries = |dir: &Path| {
                 let entries =
-                    optional(crate::fs::read_dir(&*fs, dir)).with_context(|| Message::Reading {
+                    optional(crate::fs::read_dir(&fs, dir)).with_context(|| Message::Reading {
                         path: dir.to_owned(),
                     })?;
                 Ok::<_, Error>(entries.unwrap_or_default())
@@ -679,9 +679,9 @@ impl App {
         let switch = {
             let (fs, current) = (self.fs.clone(), current.clone());
 
-            run_blocking(move || match Switch::find(&*fs, dir, &current)? {
+            run_blocking(move || match Switch::find(&fs, dir, &current)? {
                 Some(switch) => {
-                    let placed = switch.is_placed(&*fs)?;
+                    let placed = switch.is_placed(&fs)?;
                     Ok(Some((switch, placed)))
                 }
                 None => Ok(None),
@@ -717,15 +717,15 @@ impl App {
 
             run_blocking(move || {
                 if let (Some(from), Some((_, old))) = (from, &switch.old)
-                    && there(&*fs, old)? == There::Dir
+                    && there(&fs, old)? == There::Dir
                 {
                     let mut told = Told::default();
-                    let notes = gather(&*fs, &from.dir, old, &from.base(), &temporary)?;
+                    let notes = gather(&fs, &from.dir, old, &from.base(), &temporary)?;
                     tell(&mut told, &name, notes);
                     told.tell(&scope);
                 }
 
-                switch.finish(&*fs)
+                switch.finish(&fs)
             })
             .await?;
 
@@ -749,13 +749,13 @@ impl App {
         let (fs, scope) = (self.fs.clone(), scope.clone());
 
         run_blocking(move || {
-            switch.undo(&*fs)?;
+            switch.undo(&fs)?;
 
-            if switch.was_placed(&*fs)? {
-                abandoned.save(&scope, &*fs, &switch, &current)?;
+            if switch.was_placed(&fs)? {
+                abandoned.save(&scope, &fs, &switch, &current)?;
             }
 
-            switch.discard(&*fs);
+            switch.discard(&fs);
             Ok(true)
         })
         .await
@@ -830,7 +830,7 @@ impl App {
 }
 
 fn gather(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     install: &Path,
     current: &Path,
     base: &Base,
@@ -864,13 +864,7 @@ struct Abandoned {
 impl Abandoned {
     /// Save what programs have saved in what was made from it, which has been in
     /// use for a while. What they are run from by now is `current`.
-    fn save(
-        &self,
-        scope: &Scope,
-        fs: &dyn Filesystem,
-        switch: &Switch,
-        current: &Path,
-    ) -> Result<()> {
+    fn save(&self, scope: &Scope, fs: &Filesystem, switch: &Switch, current: &Path) -> Result<()> {
         let is_dir = |path: &Path| Ok::<_, Error>(there(fs, path)? == There::Dir);
         let built = &switch.built();
         let found = there(fs, built)?;

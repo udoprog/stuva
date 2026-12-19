@@ -38,7 +38,7 @@ struct Rewriter {
 }
 
 impl Rewriter {
-    fn new(fs: &dyn Filesystem, dirs: &Dirs, from: &str, to: &str) -> Self {
+    fn new(fs: &Filesystem, dirs: &Dirs, from: &str, to: &str) -> Self {
         let mut pairs = Vec::new();
 
         for base in [&dirs.packages, &dirs.prefixes, &dirs.assets] {
@@ -117,7 +117,7 @@ impl App {
                 let rewriter = {
                     let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
                     let (from, to) = (from.clone(), to.clone());
-                    run_blocking(move || Ok(Rewriter::new(&*fs, &dirs, &from, &to))).await?
+                    run_blocking(move || Ok(Rewriter::new(&fs, &dirs, &from, &to))).await?
                 };
 
                 let mut rewritten_wines = Vec::new();

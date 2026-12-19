@@ -1,6 +1,7 @@
 //! What is stored does not depend on where everything is, so that it can be
 //! moved somewhere else.
 
+use crate::test_memory::MemoryExt;
 use std::path::{Path, PathBuf};
 
 use sqll::{Connection, OpenOptions};
@@ -60,7 +61,7 @@ impl Env {
     pub(crate) fn move_to(&mut self, root: &str) {
         let from = std::mem::replace(&mut self.root, PathBuf::from(root));
         self.home = Some(self.root.clone());
-        let fs: &dyn Filesystem = &self.fs;
+        let fs: &Filesystem = &self.fs.clone().into();
 
         for path in self.fs.list(&from) {
             let to = self.root.join(path.strip_prefix(&from).unwrap());
@@ -68,7 +69,7 @@ impl Env {
 
             if metadata.kind() == Kind::Symlink {
                 fs.create_dir_all(to.parent().unwrap()).unwrap();
-                fs.symlink(&fs.read_link(&path).unwrap(), &to).unwrap();
+                fs.symlink(fs.read_link(&path).unwrap(), &to).unwrap();
             } else {
                 self.fs.put(&to, &fs.read(&path).unwrap()).unwrap();
                 self.fs.set_executable(&to, metadata.executable()).unwrap();
@@ -425,7 +426,7 @@ async fn what_the_user_has_changed_is_left_alone() {
 
     env.remove(env.path("bin/app"));
     env.fs
-        .symlink(Path::new("/opt/app"), &env.path("bin/app"))
+        .symlink(Path::new("/opt/app"), env.path("bin/app"))
         .unwrap();
     env.remove(env.path("share/man/man1/app.1"));
 
@@ -447,7 +448,7 @@ game 1.0: ok
         assert_eq!(env.read(env.path(path)), data);
     }
 
-    let target = env.fs.read_link(&env.path("bin/app")).unwrap();
+    let target = env.fs.read_link(env.path("bin/app")).unwrap();
     assert_eq!(target, Path::new("/opt/app"));
 
     // The rest still is corrected.

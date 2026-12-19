@@ -30,7 +30,7 @@ impl App {
         env: &Env,
         options: &Options,
     ) -> Result<String> {
-        let source = Source::parse(text, &*self.fs, env);
+        let source = Source::parse(text, &self.fs, env);
 
         if text.contains('/') {
             return self.inspect_source(scope, text, source?, options).await;
@@ -113,7 +113,7 @@ impl App {
                     };
 
                     let files = Files::Archive(selection, &cached.path);
-                    let classes = Classes::new(&*fs, &files, &subject)?;
+                    let classes = Classes::new(&fs, &files, &subject)?;
                     inspection.classes = Some(classes);
                     Ok(inspection.result(&dirs, theme))
                 })
@@ -232,7 +232,7 @@ impl App {
 
         run_blocking(move || {
             let mut told = Told::default();
-            let tree = Tree::installed(&*fs, &dir, &files, &mut told);
+            let tree = Tree::installed(&fs, &dir, &files, &mut told);
             told.tell(&scope);
 
             let subject = Subject {
@@ -248,7 +248,7 @@ impl App {
                 exposure: &exposure,
             };
 
-            let classes = Classes::new(&*fs, &Files::Installed(&dir), &subject)?;
+            let classes = Classes::new(&fs, &Files::Installed(&dir), &subject)?;
 
             Ok(describe(Described {
                 install: &install,

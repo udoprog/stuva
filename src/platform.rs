@@ -52,7 +52,7 @@ pub struct Host {
 
 impl Host {
     /// The platform this binary is running on.
-    pub fn current(fs: &dyn Filesystem) -> Self {
+    pub fn current(fs: &Filesystem) -> Self {
         let os = if cfg!(target_os = "macos") {
             Os::Macos
         } else if cfg!(target_os = "linux") {

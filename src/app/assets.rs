@@ -81,7 +81,7 @@ impl App {
 
         run_blocking(move || {
             let described = assets.into_iter().map(|asset| {
-                let data = assets::read(&*fs, &dirs, &asset);
+                let data = assets::read(&fs, &dirs, &asset);
 
                 let users = users.iter().filter(|(used, ..)| *used == asset);
                 let users = users.map(|(_, package, name)| (package.clone(), name.clone()));
@@ -310,8 +310,8 @@ impl App {
         let (asset, image) = (asset.clone(), image.clone());
 
         run_blocking(move || {
-            let is_there = assets::intact(&*fs, &dirs, &asset);
-            assets::store(&*fs, &dirs, &asset, &image)?;
+            let is_there = assets::intact(&fs, &dirs, &asset);
+            assets::store(&fs, &dirs, &asset, &image)?;
             Ok(!is_there)
         })
         .await

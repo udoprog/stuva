@@ -109,7 +109,7 @@ impl Archive {
 
     /// Determine the type of an archive from its leading bytes, since what a
     /// server calls a file is not always what it is.
-    pub fn detect(fs: &dyn Filesystem, path: &Path) -> Result<Self> {
+    pub fn detect(fs: &Filesystem, path: &Path) -> Result<Self> {
         let mut magic = Vec::new();
 
         let open = || {
@@ -179,7 +179,7 @@ impl Archive {
     }
 
     /// Select what to read to install this for `host`.
-    pub fn select(self, fs: &dyn Filesystem, path: &Path, host: &Host) -> Result<Selection> {
+    pub fn select(self, fs: &Filesystem, path: &Path, host: &Host) -> Result<Selection> {
         let package = match self {
             Self::MsixBundle => {
                 Some(self::package::pick(fs, path, host).map_err(|e| e.with_path(path))?)
@@ -216,13 +216,13 @@ impl Selection {
     }
 
     /// Read what a package says about itself, or `None` if this is not one.
-    pub fn metadata(&self, fs: &dyn Filesystem, path: &Path) -> Result<Option<Metadata>> {
+    pub fn metadata(&self, fs: &Filesystem, path: &Path) -> Result<Option<Metadata>> {
         self::package::metadata(*self, fs, path).map_err(|e| e.with_path(path))
     }
 
     /// The paths of the programs which a package itself says that it is about,
     /// as they are written in it. Only an msix tells.
-    pub fn applications(&self, fs: &dyn Filesystem, path: &Path) -> Result<Vec<String>> {
+    pub fn applications(&self, fs: &Filesystem, path: &Path) -> Result<Vec<String>> {
         match self.archive {
             Archive::Msix | Archive::MsixBundle => {
                 self::package::applications(fs, path, self.package).map_err(|e| e.with_path(path))
@@ -234,7 +234,7 @@ impl Selection {
     /// Read every entry of the archive, in the order they are stored.
     pub fn read<E>(
         &self,
-        fs: &dyn Filesystem,
+        fs: &Filesystem,
         path: &Path,
         reader: &mut dyn FnMut(&mut dyn Entry) -> Result<(), E>,
     ) -> Result<(), E>
@@ -375,7 +375,7 @@ mod tests {
     use flate2::{Compression, GzBuilder};
     use lzma_rust2::{XzOptions, XzWriter};
     use ruzstd::encoding::{CompressionLevel, compress_to_vec};
-    use terrarium::{Filesystem, MemoryFs};
+    use terrarium::{Filesystem, Memory};
 
     use super::{Archive, Error, Selection};
 
@@ -418,11 +418,11 @@ mod tests {
 
     /// The type of an archive, and what the files in it contain.
     fn read(data: &[u8]) -> Result<(Archive, String), String> {
-        let fs = MemoryFs::new();
+        let fs = Memory::new();
         fs.put(PATH, data).unwrap();
 
         let path = Path::new(PATH);
-        let fs: &dyn Filesystem = &fs;
+        let fs: &Filesystem = &fs.clone().into();
         let mut out = String::new();
 
         let chain = |e: Error| {

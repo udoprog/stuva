@@ -231,7 +231,7 @@ impl App {
 
             for (link, chosen, recommended) in found {
                 // What is wrong with a file is told by what is about files.
-                let Ok(path) = fs.canonicalize(&link.source.to_path(&dir)) else {
+                let Ok(path) = fs.canonicalize(link.source.to_path(&dir)) else {
                     continue;
                 };
 
@@ -244,7 +244,7 @@ impl App {
                     continue;
                 }
 
-                let is_native = File::on_disk(&*fs, &dir, &link.source)
+                let is_native = File::on_disk(&fs, &dir, &link.source)
                     .is_ok_and(|file| file.is_some_and(|file| is_native(&file)));
 
                 if !is_native {
@@ -458,7 +458,7 @@ impl App {
             let mut out = Vec::new();
 
             for source in before {
-                if let Ok(path) = fs.canonicalize(&source.to_path(&dir))
+                if let Ok(path) = fs.canonicalize(source.to_path(&dir))
                     && !fs
                         .capabilities(&path)
                         .with_context(|| Message::Reading { path: path.clone() })?
@@ -506,7 +506,7 @@ impl App {
 
         let sudo = {
             let (fs, env) = (self.fs.clone(), env.clone());
-            run_blocking(move || Ok(in_path(&*fs, &env, OsStr::new("sudo")))).await?
+            run_blocking(move || Ok(in_path(&fs, &env, OsStr::new("sudo")))).await?
         };
 
         let agreed = match &sudo {

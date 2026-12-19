@@ -64,31 +64,31 @@ impl Entry for PackageEntry<'_> {
     }
 }
 
-fn open(fs: &dyn Filesystem, path: &Path) -> Result<Input> {
+fn open(fs: &Filesystem, path: &Path) -> Result<Input> {
     Ok(BufReader::new(fs.open(path).map_err(Kind::Open)?))
 }
 
-fn open_deb(fs: &dyn Filesystem, path: &Path) -> Result<deb::Reader<Input>> {
+fn open_deb(fs: &Filesystem, path: &Path) -> Result<deb::Reader<Input>> {
     deb::Reader::with_memory_limit(open(fs, path)?, MAX_PACKAGE_MEMORY)
         .map_err(failed(Archive::Deb))
 }
 
-fn open_rpm(fs: &dyn Filesystem, path: &Path) -> Result<rpm::Reader<Input>> {
+fn open_rpm(fs: &Filesystem, path: &Path) -> Result<rpm::Reader<Input>> {
     rpm::Reader::with_memory_limit(open(fs, path)?, MAX_PACKAGE_MEMORY)
         .map_err(failed(Archive::Rpm))
 }
 
-fn open_msix(fs: &dyn Filesystem, path: &Path) -> Result<msix::Reader<Input>> {
+fn open_msix(fs: &Filesystem, path: &Path) -> Result<msix::Reader<Input>> {
     msix::Reader::new(open(fs, path)?).map_err(failed(Archive::Msix))
 }
 
-fn open_bundle(fs: &dyn Filesystem, path: &Path) -> Result<msix::BundleReader<Input>> {
+fn open_bundle(fs: &Filesystem, path: &Path) -> Result<msix::BundleReader<Input>> {
     msix::BundleReader::new(open(fs, path)?).map_err(failed(Archive::MsixBundle))
 }
 
 /// Open a package in a bundle, which has to be for what it was picked by.
 fn open_bundled(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     path: &Path,
     index: usize,
 ) -> Result<msix::Reader<msix::Window<Input>>> {
@@ -119,7 +119,7 @@ fn open_bundled(
 ///
 /// Every one of them is for Windows. If that is not what `host` is, this is the
 /// one which is used if the user agrees to that.
-pub(super) fn pick(fs: &dyn Filesystem, path: &Path, host: &Host) -> Result<usize> {
+pub(super) fn pick(fs: &Filesystem, path: &Path, host: &Host) -> Result<usize> {
     let bundle = open_bundle(fs, path)?;
     let host = host.with(Platform::WINDOWS);
 
@@ -180,7 +180,7 @@ fn failed(format: Archive) -> impl Fn(kolli::Error) -> Error {
 
 pub(super) fn metadata(
     selection: Selection,
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     path: &Path,
 ) -> Result<Option<Metadata>> {
     let format = selection.archive;
@@ -239,7 +239,7 @@ fn upstream(version: &str) -> &str {
 }
 
 pub(super) fn read_deb(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     path: &Path,
     reader: &mut dyn FnMut(&mut dyn Entry) -> Result<()>,
 ) -> Result<()> {
@@ -269,7 +269,7 @@ pub(super) fn read_deb(
 }
 
 pub(super) fn read_rpm(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     path: &Path,
     reader: &mut dyn FnMut(&mut dyn Entry) -> Result<()>,
 ) -> Result<()> {
@@ -324,7 +324,7 @@ pub(super) fn read_rpm(
 }
 
 pub(super) fn read_msi(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     path: &Path,
     reader: &mut dyn FnMut(&mut dyn Entry) -> Result<()>,
 ) -> Result<()> {
@@ -354,7 +354,7 @@ pub(super) fn read_msi(
 
 /// Read an msix, or the one in a bundle that `bundled` is the index of.
 pub(super) fn read_msix(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     path: &Path,
     bundled: Option<usize>,
     reader: &mut dyn FnMut(&mut dyn Entry) -> Result<()>,
@@ -395,7 +395,7 @@ where
 
 /// The programs which the manifest of an msix has as its applications.
 pub(super) fn applications(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     path: &Path,
     bundled: Option<usize>,
 ) -> Result<Vec<String>> {

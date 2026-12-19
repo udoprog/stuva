@@ -165,7 +165,7 @@ pub struct Classes {
 impl Classes {
     /// Determine everything that the files in a package could be used as, and
     /// pick what is.
-    pub fn new(fs: &dyn Filesystem, files: &Files<'_>, subject: &Subject<'_>) -> Result<Self> {
+    pub fn new(fs: &Filesystem, files: &Files<'_>, subject: &Subject<'_>) -> Result<Self> {
         let mut out = Self::default();
         out.planned(subject);
         out.left_out(subject);
@@ -311,12 +311,7 @@ impl Classes {
 
     /// Every icon that there is for each program, in the same way as when they
     /// are exposed. What turns out to be damaged is left out.
-    fn icons(
-        &mut self,
-        fs: &dyn Filesystem,
-        files: &Files<'_>,
-        subject: &Subject<'_>,
-    ) -> Result<()> {
+    fn icons(&mut self, fs: &Filesystem, files: &Files<'_>, subject: &Subject<'_>) -> Result<()> {
         let Subject {
             name,
             tree,
@@ -518,7 +513,7 @@ impl Files<'_> {
     /// to tell that they are too large.
     fn read(
         &self,
-        fs: &dyn Filesystem,
+        fs: &Filesystem,
         tree: &Tree,
         paths: &BTreeSet<RelativePathBuf>,
         found: &mut dyn FnMut(&RelativePath, Vec<u8>),

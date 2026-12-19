@@ -34,6 +34,7 @@ mod trying;
 mod windows;
 mod wine;
 
+use crate::test_memory::MemoryExt;
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::fmt;
@@ -46,7 +47,7 @@ use fanfare::testing::{Described, DescribedResult, Recorder};
 use fanfare::{Report, Severity};
 use stuva::{Db, Opts, Runner, Stdin, System};
 use terrarium::unix::MetadataExt;
-use terrarium::{Filesystem, MemoryFs};
+use terrarium::{Filesystem, Memory};
 use tracing::Level;
 use tracing::instrument::WithSubscriber;
 use tracing_subscriber::filter::Targets;
@@ -71,7 +72,7 @@ const TARS: &[(&str, Pack)] = &[("tar.gz", tar_gz), ("tar.xz", tar_xz), ("tar.zs
 struct Env {
     /// Where everything is, which is [`ROOT`] unless it has been moved.
     root: PathBuf,
-    fs: MemoryFs,
+    fs: Memory,
     db: Db,
     server: Server,
     way: Way,
@@ -91,7 +92,7 @@ struct Env {
 /// Does what `sudo setcap` would, but in memory.
 #[derive(Clone)]
 struct Sudo {
-    fs: MemoryFs,
+    fs: Memory,
     /// Whether there is something wrong with the password.
     fails: Arc<Mutex<bool>>,
     ran: Arc<Mutex<Vec<String>>>,
@@ -308,7 +309,7 @@ impl Env {
     }
 
     async fn with(way: Way) -> Self {
-        let fs = MemoryFs::new();
+        let fs = Memory::new();
 
         let env = Self {
             root: PathBuf::from(ROOT),
@@ -372,7 +373,7 @@ impl Env {
             return Some(target.to_str().unwrap().to_owned());
         }
 
-        let fs: &dyn Filesystem = &self.fs;
+        let fs: &Filesystem = &self.fs.clone().into();
 
         fs.read_dir(&package)
             .ok()?
@@ -389,7 +390,7 @@ impl Env {
                 let program = files.iter().filter(|path| {
                     let file = path.file_name().and_then(|file| file.to_str());
                     let is_program = file.map(|file| file.trim_end_matches(".exe")) == Some(name);
-                    is_program && fs.read(path).ok() == fs.read(&others(path)).ok()
+                    is_program && fs.read(path).ok() == fs.read(others(path)).ok()
                 });
 
                 let linked = files.iter().filter(|path| id(path) == id(&others(path)));
@@ -439,7 +440,7 @@ impl Env {
     }
 
     fn read(&self, path: impl AsRef<Path>) -> Vec<u8> {
-        let fs: &dyn Filesystem = &self.fs;
+        let fs: &Filesystem = &self.fs.clone().into();
         fs.read(path.as_ref()).unwrap()
     }
 
@@ -482,7 +483,7 @@ impl Env {
         }
 
         let system = System {
-            fs: Arc::new(self.fs.clone()),
+            fs: Arc::new(self.fs.clone().into()),
             env,
             db: (!self.unused).then(|| self.db.clone()),
             proxy: false,
@@ -761,7 +762,7 @@ async fn life_cycle() {
 
     let metadata = env
         .fs
-        .symlink_metadata(&env.package("tool/1.0.0/tool"))
+        .symlink_metadata(env.package("tool/1.0.0/tool"))
         .unwrap();
     assert!(metadata.executable());
 
@@ -1936,7 +1937,7 @@ async fn windows_is_asked_about_once() {
     assert!(script.contains("\ngraphical=no\n"), "{script}");
     let launcher = env.text("bin/vodka-launcher");
     assert!(launcher.contains("\ngraphical=yes\n"), "{launcher}");
-    let metadata = env.fs.symlink_metadata(&env.path("bin/vodka")).unwrap();
+    let metadata = env.fs.symlink_metadata(env.path("bin/vodka")).unwrap();
     assert!(metadata.executable());
 
     // Neither is asked about again, whatever is done with it.
@@ -2207,9 +2208,12 @@ trait Executable {
     fn set_executable(&self, path: impl AsRef<Path>, executable: bool) -> io::Result<()>;
 }
 
-impl Executable for MemoryFs {
+impl Executable for Memory {
     fn set_executable(&self, path: impl AsRef<Path>, executable: bool) -> io::Result<()> {
         let mode = if executable { 0o755 } else { 0o644 };
         self.set_mode(path.as_ref(), mode)
     }
 }
+
+#[path = "../support/memory.rs"]
+mod test_memory;

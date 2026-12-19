@@ -166,7 +166,7 @@ mod tests {
     use std::process::Command;
 
     use tempfile::TempDir;
-    use terrarium::{MemoryFs, RealFs};
+    use terrarium::{Memory, Real};
 
     use super::{Finder, Finds, unquote};
     use crate::config::Config;
@@ -272,7 +272,8 @@ mod tests {
             prefix: &Prefix,
             chosen: &Path,
         ) -> [&'static str; 3] {
-            let links = Links::new(&RealFs, dirs);
+            let filesystem = Real.into();
+            let links = Links::new(&filesystem, dirs);
             let runner = Runner::from_text(chosen.to_str().unwrap()).unwrap();
 
             let empty = BTreeMap::new();
@@ -613,8 +614,9 @@ mod tests {
 
     /// A script that is at `bin` in the home directory, and what it finds.
     fn finds(dirs: &Dirs, prefix: &Path) -> (String, Finds) {
-        let memory = MemoryFs::new();
-        let links = Links::new(&memory, dirs);
+        let memory = Memory::new();
+        let filesystem = memory.clone().into();
+        let links = Links::new(&filesystem, dirs);
         let mut finder = Finder::new(&links, &dirs.bin.join("a"));
         finder
             .set("program", &dirs.current("a").join("it's"))
@@ -626,7 +628,7 @@ mod tests {
 
     #[test]
     fn tells_what_is_for_other_directories() {
-        let memory = MemoryFs::new();
+        let memory = Memory::new();
         let a = dirs(Some(Path::new("/a")), &[]);
         let b = dirs(Some(Path::new("/b")), &[]);
         let vars = [("XDG_DATA_HOME", Path::new("/data"))];
@@ -635,7 +637,8 @@ mod tests {
         // Of what is found in `dirs`, with `prefix`.
         let is_same = |dirs: &Dirs, prefix: &str, text: &str| {
             let (_, finds) = finds(dirs, Path::new(prefix));
-            let links = Links::new(&memory, dirs);
+            let filesystem = memory.clone().into();
+            let links = Links::new(&filesystem, dirs);
             finds.is_same(&links, &dirs.bin.join("a"), text)
         };
 

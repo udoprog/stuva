@@ -177,7 +177,7 @@ impl Difference {
 /// Sort out what is not the way it was unpacked by what has been decided about
 /// it. `dirs` are where it can be, the first of which goes before the others.
 pub fn decided(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     dirs: &[&Path],
     changes: Vec<(String, Change)>,
     rows: &[FileRow],
@@ -217,7 +217,7 @@ pub fn decided(
     Ok(out)
 }
 
-fn is_default(fs: &dyn Filesystem, dirs: &[&Path], path: &str, row: &FileRow) -> Result<bool> {
+fn is_default(fs: &Filesystem, dirs: &[&Path], path: &str, row: &FileRow) -> Result<bool> {
     for dir in dirs {
         let path = at(dir, path);
 
@@ -396,7 +396,7 @@ impl Carried {
 
     /// Undo all of it, which leaves what it came from as it was. Something that
     /// has been saved to in the meantime stays where it is.
-    pub fn undo(self, fs: &dyn Filesystem) -> Result<()> {
+    pub fn undo(self, fs: &Filesystem) -> Result<()> {
         let mut result = Ok(());
 
         for step in self.steps.into_iter().rev() {
@@ -413,7 +413,7 @@ impl Carried {
 
     /// Remove it from where it was, now that there is no going back. Returns
     /// what went wrong, none of which loses anything.
-    pub fn finish(self, fs: &dyn Filesystem) -> Vec<Error> {
+    pub fn finish(self, fs: &Filesystem) -> Vec<Error> {
         let mut errors = Vec::new();
 
         for (from, to) in &self.moved {
@@ -442,7 +442,7 @@ impl Carried {
     }
 }
 
-fn undo_created(fs: &dyn Filesystem, from: &Path, path: &Path) -> Result<()> {
+fn undo_created(fs: &Filesystem, from: &Path, path: &Path) -> Result<()> {
     if find(fs, path)?.is_none() {
         return Ok(());
     }
@@ -462,7 +462,7 @@ fn undo_created(fs: &dyn Filesystem, from: &Path, path: &Path) -> Result<()> {
     fs.remove_file(path).with_context(|| removing(path))
 }
 
-fn undo_renamed(fs: &dyn Filesystem, from: &Path, to: &Path) -> Result<()> {
+fn undo_renamed(fs: &Filesystem, from: &Path, to: &Path) -> Result<()> {
     if find(fs, from)?.is_some() {
         fail!(Message::StillThere {
             path: to.to_owned(),
@@ -483,7 +483,7 @@ fn removing(path: &Path) -> Message {
 
 /// Give what came with an install its name back, unless there is something else
 /// by it.
-fn put_back(fs: &dyn Filesystem, dir: &Path, row: &FileRow) -> Result<()> {
+fn put_back(fs: &Filesystem, dir: &Path, row: &FileRow) -> Result<()> {
     let path = at(dir, &row.path);
     let default = at(dir, &format!("{}{DEFAULT}", row.path));
 
@@ -500,7 +500,7 @@ fn put_back(fs: &dyn Filesystem, dir: &Path, row: &FileRow) -> Result<()> {
 /// Give `paths` a name in another install as well. That there are two of them
 /// lasts until [`Carried::finish`]. If this fails nothing has been done.
 pub fn carry(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     paths: &[&str],
     from: Place<'_>,
     to: Place<'_>,
@@ -544,7 +544,7 @@ pub fn carry(
 }
 
 fn carry_one(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     path: &str,
     (from_row, to_row): (Option<&FileRow>, Option<&FileRow>),
     conflict: Conflict,
@@ -673,7 +673,7 @@ impl Coming {
     /// that it is told to. What has been added before goes first.
     pub fn carried(
         &mut self,
-        fs: &dyn Filesystem,
+        fs: &Filesystem,
         dir: &Path,
         kept: &HashSet<&str>,
         paths: &[RelativePathBuf],
@@ -691,7 +691,7 @@ impl Coming {
     /// Add those of `paths` that [`fill`] does.
     pub fn filled(
         &mut self,
-        fs: &dyn Filesystem,
+        fs: &Filesystem,
         rules: &Rules,
         from: Place<'_>,
         to: Place<'_>,
@@ -715,12 +715,7 @@ impl Coming {
 
 /// Follow links for as long as they are carried over as well, since anything
 /// else that they lead to can be different in what they are carried over to.
-fn follow(
-    fs: &dyn Filesystem,
-    dir: &Path,
-    kept: &HashSet<&str>,
-    path: &RelativePath,
-) -> Result<Found> {
+fn follow(fs: &Filesystem, dir: &Path, kept: &HashSet<&str>, path: &RelativePath) -> Result<Found> {
     const MAX_FOLLOW: usize = 16;
 
     let mut path = path.to_owned();
@@ -758,7 +753,7 @@ fn follow(
 /// moved along and is gone since. Nothing is to be changed about the original,
 /// so these do not share anything.
 pub fn fill(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     rules: &Rules,
     from: Place<'_>,
     to: Place<'_>,
@@ -780,7 +775,7 @@ pub fn fill(
 }
 
 fn is_filled(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     rules: &Rules,
     from: Place<'_>,
     to: Place<'_>,
@@ -798,7 +793,7 @@ fn at(dir: &Path, path: &str) -> PathBuf {
 }
 
 /// What there is at a path, if there is anything.
-fn find(fs: &dyn Filesystem, path: &Path) -> Result<Option<Kind>> {
+fn find(fs: &Filesystem, path: &Path) -> Result<Option<Kind>> {
     match fs.symlink_metadata(path) {
         Ok(metadata) => Ok(Some(metadata.kind())),
         Err(e)
@@ -815,7 +810,7 @@ fn find(fs: &dyn Filesystem, path: &Path) -> Result<Option<Kind>> {
     }
 }
 
-fn rename(fs: &dyn Filesystem, from: &Path, to: &Path, carried: &mut Carried) -> Result<()> {
+fn rename(fs: &Filesystem, from: &Path, to: &Path, carried: &mut Carried) -> Result<()> {
     fs.rename(from, to).with_context(|| Message::MovingAside {
         path: from.to_owned(),
     })?;
@@ -830,7 +825,7 @@ fn rename(fs: &dyn Filesystem, from: &Path, to: &Path, carried: &mut Carried) ->
 
 /// Whether something has been carried over already, by any of the names that it
 /// can have got.
-pub fn is_carried(fs: &dyn Filesystem, path: &str, from: &Path, to: &Path) -> Result<bool> {
+pub fn is_carried(fs: &Filesystem, path: &str, from: &Path, to: &Path) -> Result<bool> {
     let from = at(from, path);
 
     for name in [path.to_owned()].into_iter().chain(names(path, OTHER)) {
@@ -860,7 +855,7 @@ fn names(path: &str, suffix: &str) -> impl Iterator<Item = String> {
 }
 
 /// Find a name that nothing has.
-fn vacant(fs: &dyn Filesystem, dir: &Path, path: &str, suffix: &str) -> Result<String> {
+fn vacant(fs: &Filesystem, dir: &Path, path: &str, suffix: &str) -> Result<String> {
     for name in names(path, suffix) {
         if find(fs, &at(dir, &name))?.is_none() {
             return Ok(name);
@@ -874,7 +869,7 @@ fn vacant(fs: &dyn Filesystem, dir: &Path, path: &str, suffix: &str) -> Result<S
 
 /// Create the directories that something is in. None of them are allowed to be
 /// symbolic links, since those lead to somewhere else.
-fn create_parent(fs: &dyn Filesystem, dir: &Path, path: &str) -> Result<()> {
+fn create_parent(fs: &Filesystem, dir: &Path, path: &str) -> Result<()> {
     for (end, _) in path.match_indices('/') {
         let parent = at(dir, path.get(..end).unwrap_or_default());
 
@@ -897,7 +892,7 @@ fn create_parent(fs: &dyn Filesystem, dir: &Path, path: &str) -> Result<()> {
 
 /// Give something another name. This way what a program writes to it until it
 /// loses the one it had is not lost, unlike with a copy.
-pub fn place(fs: &dyn Filesystem, from: &Path, to: &Path) -> Result<()> {
+pub fn place(fs: &Filesystem, from: &Path, to: &Path) -> Result<()> {
     let context = || Message::Creating {
         path: to.to_owned(),
     };
@@ -915,7 +910,7 @@ pub fn place(fs: &dyn Filesystem, from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-fn copy(fs: &dyn Filesystem, from: &Path, to: &Path) -> Result<()> {
+fn copy(fs: &Filesystem, from: &Path, to: &Path) -> Result<()> {
     fs.copy(from, to).with_context(|| Message::Copying {
         from: from.to_owned(),
         to: to.to_owned(),

@@ -2,8 +2,8 @@
 
 use clap::Parser;
 use stuva::Opts;
+use terrarium::Kind;
 use terrarium::unix::MetadataExt;
-use terrarium::{Filesystem, Kind};
 
 use crate::fixtures::{Item, tar_gz, target};
 use crate::server::Asset;
@@ -20,7 +20,7 @@ async fn native_binary_promotes_to_wrapper_and_reverts() {
     // Starts as a symlink.
     assert_eq!(
         env.fs
-            .symlink_metadata(&env.path("bin/tool"))
+            .symlink_metadata(env.path("bin/tool"))
             .unwrap()
             .kind(),
         Kind::Symlink
@@ -48,14 +48,14 @@ async fn native_binary_promotes_to_wrapper_and_reverts() {
 
     assert_eq!(
         env.fs
-            .symlink_metadata(&env.path("bin/tool"))
+            .symlink_metadata(env.path("bin/tool"))
             .unwrap()
             .kind(),
         Kind::File
     );
     assert!(
         env.fs
-            .symlink_metadata(&env.path("bin/tool"))
+            .symlink_metadata(env.path("bin/tool"))
             .unwrap()
             .executable()
     );
@@ -139,7 +139,7 @@ async fn native_binary_promotes_to_wrapper_and_reverts() {
         .await;
     assert_eq!(
         env.fs
-            .symlink_metadata(&env.path("bin/tool"))
+            .symlink_metadata(env.path("bin/tool"))
             .unwrap()
             .kind(),
         Kind::Symlink
@@ -182,7 +182,7 @@ async fn replace_reset_and_dry_run() {
     );
     assert_eq!(
         env.fs
-            .symlink_metadata(&env.path("bin/tool"))
+            .symlink_metadata(env.path("bin/tool"))
             .unwrap()
             .kind(),
         Kind::Symlink
@@ -211,7 +211,7 @@ async fn replace_reset_and_dry_run() {
     env.ok(&["entry", "edit", "tool", "tool", "--reset"]).await;
     assert_eq!(
         env.fs
-            .symlink_metadata(&env.path("bin/tool"))
+            .symlink_metadata(env.path("bin/tool"))
             .unwrap()
             .kind(),
         Kind::Symlink
@@ -393,7 +393,7 @@ async fn rejects_invalid_vars_and_env_on_link() {
     .await;
     assert_eq!(
         env.fs
-            .symlink_metadata(&env.path("bin/tool"))
+            .symlink_metadata(env.path("bin/tool"))
             .unwrap()
             .kind(),
         Kind::Symlink

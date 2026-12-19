@@ -20,7 +20,7 @@ impl App {
     /// Every recipe there is, as they are right now.
     pub async fn recipes(&self) -> Result<Recipes> {
         let (fs, dir) = (self.fs.clone(), self.dirs.recipes.clone());
-        run_blocking(move || Recipes::load(&*fs, &dir)).await
+        run_blocking(move || Recipes::load(&fs, &dir)).await
     }
 
     /// Change a recipe, or add one if there is none by that name. What to have
@@ -97,7 +97,7 @@ impl App {
                     let _lock = self.lock(scope).await?;
                     let (fs, dir) = (self.fs.clone(), self.dirs.recipes.clone());
                     let (name, before) = (name.to_owned(), before.clone());
-                    run_blocking(move || recipe::save(&*fs, &dir, before.as_ref(), &name, &edited))
+                    run_blocking(move || recipe::save(&fs, &dir, before.as_ref(), &name, &edited))
                         .await
                 }
                 .await;
@@ -131,7 +131,7 @@ impl App {
                 let scope = &scope;
                 let (fs, dir) = (self.fs.clone(), self.dirs.recipes.clone());
                 let removed = recipe.clone();
-                run_blocking(move || recipe::remove(&*fs, &dir, &removed)).await?;
+                run_blocking(move || recipe::remove(&fs, &dir, &removed)).await?;
 
                 self.done(
                     scope,
@@ -165,8 +165,8 @@ impl App {
                 let (fs, dir, of) = (self.fs.clone(), self.dirs.recipes.clone(), name.to_owned());
 
                 run_blocking(move || match enabled {
-                    true => recipe::enable(&*fs, &dir, &of),
-                    false => recipe::disable(&*fs, &dir, &of),
+                    true => recipe::enable(&fs, &dir, &of),
+                    false => recipe::disable(&fs, &dir, &of),
                 })
                 .await?;
 

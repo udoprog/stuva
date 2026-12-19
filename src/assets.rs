@@ -155,7 +155,7 @@ impl Dirs {
 }
 
 /// Read what is in an asset. `None` if that is gone, or is not what was chosen.
-pub fn read(fs: &dyn Filesystem, dirs: &Dirs, asset: &Asset) -> Option<Vec<u8>> {
+pub fn read(fs: &Filesystem, dirs: &Dirs, asset: &Asset) -> Option<Vec<u8>> {
     let path = dirs.asset(asset);
     let is_file = fs
         .symlink_metadata(&path)
@@ -165,13 +165,13 @@ pub fn read(fs: &dyn Filesystem, dirs: &Dirs, asset: &Asset) -> Option<Vec<u8>> 
 }
 
 /// Whether what is in an asset is there, and is what was chosen.
-pub fn intact(fs: &dyn Filesystem, dirs: &Dirs, asset: &Asset) -> bool {
+pub fn intact(fs: &Filesystem, dirs: &Dirs, asset: &Asset) -> bool {
     read(fs, dirs, asset).is_some()
 }
 
 /// Keep what is in an asset. Nothing else has a file by the same name, so this
 /// replaces nothing that is in use.
-pub fn store(fs: &dyn Filesystem, dirs: &Dirs, asset: &Asset, image: &Image) -> Result<()> {
+pub fn store(fs: &Filesystem, dirs: &Dirs, asset: &Asset, image: &Image) -> Result<()> {
     if intact(fs, dirs, asset) {
         return Ok(());
     }
@@ -182,7 +182,7 @@ pub fn store(fs: &dyn Filesystem, dirs: &Dirs, asset: &Asset, image: &Image) -> 
 /// Remove the files of a package, or of what is global, which are not for any of
 /// the `assets`. Returns where they were.
 pub fn clean(
-    fs: &dyn Filesystem,
+    fs: &Filesystem,
     dirs: &Dirs,
     package: Option<&str>,
     assets: &[Asset],
