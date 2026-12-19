@@ -257,6 +257,25 @@ path. Adding one does not change what programs are run with.
 that you have chosen it for are still run with it, and you are told which ones
 those are. So is everything else if it is the default.
 
+### Installing Proton
+
+If you don't have Steam, stuva can install [GE-Proton] for you:
+
+```sh
+stuva wine install proton
+stuva entry edit vodka --wine managed-proton
+```
+
+It is the package `stuva-proton`, and it is added as `managed-proton`. `--version`
+takes the tag of another release than the latest. `stuva wine update` updates it,
+and so does `stuva update`. Like any other package, `stuva use` switches back to
+a version that is still there, and `stuva remove stuva-proton` removes it.
+Programs run it from the same path whichever version is in use, so they keep
+working after an update. `stuva wine remove managed-proton` only forgets about
+it, like it does with others that you have added.
+
+[GE-Proton]: https://github.com/GloriousEggroll/proton-ge-custom
+
 ## Where they keep their files
 
 Wine and Proton keep a directory with a `C:` drive and settings, which is called

@@ -21,9 +21,12 @@ stuva install https://github.com/neovim/neovim/releases/latest
 # Any other archive
 stuva install https://example.com/tool-1.0-linux-x86_64.tar.gz
 stuva install ./tool-1.0.zip
+
+# A directory, which needs a name and a version
+stuva install ./my-tool --as my-tool@1.0
 ```
 
-Archives can be `.tar.gz`, `.zip`, `.tar.xz` or `.tar.zst`. What they are is
+Archives can be `.tar`, `.tar.gz`, `.zip`, `.tar.xz`, `.tar.zst` or `.rar`. What they are is
 determined from what is in them rather than what they are called. A `.deb`,
 `.rpm`, `.msi`, `.msix` or `.msixbundle` works as well, see [Packages for other
 systems](#packages-for-other-systems).
@@ -33,6 +36,13 @@ Only what it was called and what was in it is remembered, not where it was,
 since that is often somewhere like your downloads. `stuva info` shows it as
 `tool-1.0.zip (local)`, and the commands it suggests for installing it again
 have `<PATH>` where it goes.
+
+A directory is installed as it is when you run this, with its programs and
+symbolic links as they are. Changing it afterwards does not change what is
+installed. Nothing tells what it is called the way that the name of an archive
+does, so it takes `--as` with both a name and a version.
+
+A `.rar` can't have a password, or be in several parts.
 
 For releases, stuva picks the file that is for your platform. If there are
 several which could be, it lists them and lets you tell which one with
@@ -327,6 +337,22 @@ can't be updated this way.
 
 If a release does not have a file for your platform yet, stuva goes with the
 newest one that does.
+
+### Where updates come from
+
+Something that you installed yourself can be updated from GitHub from then on.
+`stuva origin` tells which repository it is, and `--asset` which of the files in
+a release:
+
+```sh
+stuva origin my-tool owner/project --asset '*.tar.gz'
+stuva update my-tool
+```
+
+What is installed is not changed until you update it. Its version is taken to
+be the tag of the release that it came from, so if those are called something
+like `tool-1.0`, add that tag as `owner/project@tool-1.0`. Updates then go by
+tags that start the same way.
 
 If something that you have [named or changed](entrypoints.md) is no longer there
 in a new version, that package is left as it is until you have [agreed to

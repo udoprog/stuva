@@ -71,8 +71,10 @@ packages, see [Installing stuva][installing].
 ## Why you'll like having it around
 
 * **It works with what is already there.** Point it at a GitHub repository, a
-  URL or a file that you have: `.tar.gz`, `.zip`, `.tar.xz` or `.tar.zst`. It
-  figures out the name, the version and what to install.
+  URL, or a file or directory that you have: `.tar.gz`, `.zip`, `.tar.xz`,
+  `.tar.zst` or `.rar`. It figures out the name, the version and what to
+  install, and `stuva origin` tells it where updates to something that you
+  installed yourself come from.
 * **Packages for other systems work too.** A `.deb`, `.rpm`, `.msi`, `.msix` or
   `.msixbundle` is unpacked like any other archive, without root, and without
   running any of the scripts in it. They are used when a release has no archive
@@ -105,7 +107,8 @@ packages, see [Installing stuva][installing].
   can add it to your menu of applications, and remembers what you decided.
   `stuva wine list` shows every Wine and Proton that you have, and you can
   choose which one to run them with by default or for each program, and where
-  it keeps its saves.
+  it keeps its saves. `stuva wine install proton` installs GE-Proton, which is
+  updated like everything else.
 * **Programs don't have to run as root.** If one needs to do some of what only
   root can, such as capturing network traffic, stuva can give it the
   [capabilities] for that. It asks you first.
@@ -145,46 +148,3 @@ There are no promises of it being stable.
 [manual]: https://udoprog.github.io/stuva/#/manual/
 [site]: https://udoprog.github.io/stuva/
 [XDG directories]: https://specifications.freedesktop.org/basedir-spec/latest/
-
-### Local installs and update origins
-
-Install a directory by assigning its name and version. Stuva snapshots its
-contents, preserving executable files and symbolic links; subsequent edits to
-the source directory do not change the installation. Only the name and contents
-of what is installed from this computer are recorded, not where it was, so it
-can be removed afterwards:
-
-```sh
-stuva install ./my-tool --as my-tool@1.0
-stuva install ./my-tool.rar --as my-tool@1.0
-```
-
-Local archives use the same readers as downloaded archives, including tar,
-compressed tar, ZIP, RAR, and the supported package formats. RAR decoding uses
-`unrar-rs` with its pure Rust backend. Password prompts and multipart RAR sets
-are not currently supported.
-
-Assign a GitHub origin to an existing manual installation for future updates:
-
-```sh
-stuva origin my-tool owner/project --asset '*.tar.gz'
-stuva update my-tool
-```
-
-The installed version is used as the current release tag unless the origin
-includes `@TAG`. For releases tagged `tool-1.0`, for example, use
-`owner/project@tool-1.0` so updates follow that tag prefix. Setting an origin does not download or replace installed files.
-
-### Managed Proton
-
-```sh
-stuva wine install proton
-stuva entry edit my-game --wine managed-proton
-stuva wine update
-```
-
-This installs GE-Proton as the `stuva-proton` package. Use `--version TAG` to
-install a particular release. Selections use its stable `current/proton` path.
-The ordinary package commands also support updates, rollback (`stuva use
-stuva-proton@VERSION`), pruning, and removal. `stuva wine rm managed-proton`
-forgets the runtime registration; `stuva rm stuva-proton` removes its files.

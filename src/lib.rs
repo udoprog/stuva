@@ -68,8 +68,10 @@
 //! ## Why you'll like having it around
 //!
 //! * **It works with what is already there.** Point it at a GitHub repository, a
-//!   URL or a file that you have: `.tar.gz`, `.zip`, `.tar.xz` or `.tar.zst`. It
-//!   figures out the name, the version and what to install.
+//!   URL, or a file or directory that you have: `.tar.gz`, `.zip`, `.tar.xz`,
+//!   `.tar.zst` or `.rar`. It figures out the name, the version and what to
+//!   install, and `stuva origin` tells it where updates to something that you
+//!   installed yourself come from.
 //! * **Packages for other systems work too.** A `.deb`, `.rpm`, `.msi`, `.msix` or
 //!   `.msixbundle` is unpacked like any other archive, without root, and without
 //!   running any of the scripts in it. They are used when a release has no archive
@@ -102,7 +104,8 @@
 //!   can add it to your menu of applications, and remembers what you decided.
 //!   `stuva wine list` shows every Wine and Proton that you have, and you can
 //!   choose which one to run them with by default or for each program, and where
-//!   it keeps its saves.
+//!   it keeps its saves. `stuva wine install proton` installs GE-Proton, which is
+//!   updated like everything else.
 //! * **Programs don't have to run as root.** If one needs to do some of what only
 //!   root can, such as capturing network traffic, stuva can give it the
 //!   [capabilities] for that. It asks you first.
