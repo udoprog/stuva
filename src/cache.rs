@@ -386,7 +386,7 @@ impl Cache {
     }
 
     /// Copy a local archive into the cache.
-    pub async fn import(&self, path: &Path, scope: &Scope) -> Result<Cached> {
+    pub async fn import(&self, path: &Path, _scope: &Scope) -> Result<Cached> {
         let url = Url::from_file_path(path).map_err(|()| {
             Error::from(Message::NotAbsolute {
                 path: path.to_owned(),
@@ -400,24 +400,27 @@ impl Cache {
 
         let (fs, from) = (self.fs.clone(), path.to_owned());
 
-        let (mut file, total) = run_blocking(move || {
-            let context = || Message::Reading { path: from.clone() };
-            let total = fs.symlink_metadata(&from).with_context(context)?.len();
-            Ok((fs.open(&from).with_context(context)?, total))
-        })
-        .await?;
-
-        let counter = Progress::bytes(scope, format_args!("copying {name}"), Some(total));
-        let from = path.to_owned();
         let mut partial = self.partial(&[]);
-
         let partial = run_blocking(move || {
-            read_chunks(&mut file, &from, |chunk| {
-                partial.write(chunk)?;
-                counter.advance(chunk.len() as u64);
-                Ok(())
-            })?;
-
+            let context = || Message::Reading { path: from.clone() };
+            if fs.symlink_metadata(&from).with_context(context)?.kind() == Kind::Dir {
+                struct Sink<'a>(&'a mut Partial);
+                impl Write for Sink<'_> {
+                    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                        self.0.write(data).map_err(std::io::Error::other)?;
+                        Ok(data.len())
+                    }
+                    fn flush(&mut self) -> std::io::Result<()> {
+                        Ok(())
+                    }
+                }
+                let mut tar = tar::Builder::new(Sink(&mut partial));
+                snapshot(&*fs, &from, &from, &mut tar).with_context(context)?;
+                tar.finish().with_context(context)?;
+            } else {
+                let mut file = fs.open(&from).with_context(context)?;
+                read_chunks(&mut file, &from, |chunk| partial.write(chunk))?;
+            }
             Ok(partial)
         })
         .await?;
@@ -806,4 +809,41 @@ mod tests {
         assert!(a.ends_with("-x.zip"), "{a}");
         assert!(!cache_name("a", "../x").contains('/'));
     }
+}
+
+/// Snapshot without following links outside the source directory.
+fn snapshot<W: Write>(
+    fs: &dyn Filesystem,
+    root: &Path,
+    dir: &Path,
+    tar: &mut tar::Builder<W>,
+) -> std::io::Result<()> {
+    use terrarium::unix::MetadataExt;
+    let mut entries = crate::fs::read_dir(fs, dir)?;
+    entries.sort_by(|a, b| a.path.cmp(&b.path));
+    for entry in entries {
+        let path = &entry.path;
+        let relative = path.strip_prefix(root).map_err(std::io::Error::other)?;
+        let metadata = fs.symlink_metadata(path)?;
+        let mut header = tar::Header::new_gnu();
+        header.set_mode(metadata.mode());
+        header.set_size(0);
+        match entry.kind {
+            Kind::Dir => {
+                header.set_entry_type(tar::EntryType::Directory);
+                tar.append_data(&mut header, relative, std::io::empty())?;
+                snapshot(fs, root, path, tar)?;
+            }
+            Kind::File => {
+                header.set_size(metadata.len());
+                tar.append_data(&mut header, relative, fs.open(path)?)?;
+            }
+            Kind::Symlink => {
+                header.set_entry_type(tar::EntryType::Symlink);
+                tar.append_link(&mut header, relative, fs.read_link(path)?)?;
+            }
+            _ => return Err(std::io::Error::other("unsupported file in directory")),
+        }
+    }
+    Ok(())
 }

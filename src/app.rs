@@ -1295,7 +1295,17 @@ impl App {
         };
 
         match source {
-            Source::File(path) => Ok(plain(Location::File(path))),
+            Source::File(path) => {
+                if self
+                    .fs
+                    .symlink_metadata(&path)
+                    .is_ok_and(|m| m.kind() == terrarium::Kind::Dir)
+                    && options.version.is_none()
+                {
+                    fail!(Message::DirectoryVersion);
+                }
+                Ok(plain(Location::File(path)))
+            }
             Source::Url(url) => Ok(plain(Location::Url(url))),
             Source::Github { repo, tag, asset } => {
                 tell::phase(scope, "resolving");

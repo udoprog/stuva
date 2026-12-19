@@ -31,6 +31,11 @@ impl Source {
     /// Parse a source, which is either the URL of an archive or a repository,
     /// the path to an archive, or `<owner>/<repo>[@<tag>]`.
     pub fn parse(text: &str, fs: &dyn Filesystem, env: &Env) -> Result<Self> {
+        if text.is_empty() {
+            fail!(Message::BadSource {
+                text: text.to_owned()
+            });
+        }
         if let Some((scheme, _)) = text.split_once("://") {
             let url = Url::parse(text).with_context(|| Message::BadUrl {
                 text: text.to_owned(),
@@ -59,7 +64,7 @@ impl Source {
         if let Ok(path) = fs.canonicalize(&path)
             && fs
                 .symlink_metadata(&path)
-                .is_ok_and(|m| m.kind() == Kind::File)
+                .is_ok_and(|m| matches!(m.kind(), Kind::File | Kind::Dir))
         {
             return Ok(Self::File(path));
         }

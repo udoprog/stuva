@@ -182,3 +182,19 @@ async fn names_are_made_safe() {
     assert!(output.stdout.contains(&line), "{output:#?}");
     assert!(!output.stdout.contains('\u{1b}'), "{output:#?}");
 }
+
+#[tokio::test]
+async fn directory_snapshot() {
+    let env = Env::new().await;
+    env.runnable(env.path("local/bin/tool"));
+    env.put(env.path("local/data"), b"original");
+    env.fails(
+        &["install", "/root/local", "--as", "tool", "--stow"],
+        "installing a directory requires --as NAME@VERSION",
+    )
+    .await;
+    env.ok(&["install", "/root/local", "--as", "tool@1", "--stow"])
+        .await;
+    env.put(env.path("local/data"), b"changed");
+    env.verifies().await;
+}

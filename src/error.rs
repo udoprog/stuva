@@ -145,6 +145,8 @@ enum Source {
 /// some of them in a box.
 #[derive(because::Message)]
 pub(crate) enum Message {
+    #[message("installing a directory requires --as NAME@VERSION")]
+    DirectoryVersion,
     #[message("reading {path}")]
     Reading { path: PathBuf },
     #[message("creating {path}")]
