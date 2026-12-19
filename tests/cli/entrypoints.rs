@@ -417,8 +417,6 @@ async fn explains_what_can_not_be_run() {
         "there is no entrypoint called run",
     )
     .await;
-    let args = ["entry", "remove", "run", "--package", "kit"];
-    env.fails(&args, "does not have any").await;
     assert!(env.bin().is_empty());
 
     // Unless the user knows better.
@@ -813,4 +811,64 @@ async fn names_are_unique() {
         !entries.lines().any(|l| l.starts_with("tool ")),
         "{entries}"
     );
+}
+
+/// What a package comes with is not run by a name that another package already
+/// runs, which does not keep it from being installed.
+#[tokio::test]
+async fn names_taken_by_others() {
+    let env = Env::new().await;
+    env.release("tool", "1.0");
+    env.ok(&["install", "owner/tool"]).await;
+
+    let path = env.path("other-2.0.tar.gz");
+    let items = [
+        Item::Program("other-2.0/bin/tool", program("2.0")),
+        Item::Program("other-2.0/bin/helper", program("2.0")),
+    ];
+    env.put(&path, tar_gz(&items));
+    let path = path.to_str().unwrap();
+
+    let output = env.ok(&["inspect", path]).await.stdout;
+    let taken = "\nnot run by their names, since other packages are:\n  bin/tool: tool runs tool\n";
+    assert!(output.contains(taken), "{output}");
+
+    let output = env.ok(&["install", path]).await;
+    let warning = "other: bin/tool is not run by tool, since tool runs something by that name";
+    assert!(output.stderr.contains(warning), "{output:#?}");
+    let hint = "run it by another name with `stuva entry add other bin/tool --as <NAME>`";
+    assert!(output.hints().contains(&hint), "{output:#?}");
+    assert_eq!(env.read(env.path("bin/tool")), program("1.0"));
+
+    let entries = env.entries().await;
+    let names = |entries: &str| {
+        let lines = entries.lines();
+        let names = lines.map(|line| {
+            line.split_whitespace()
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        names.collect::<Vec<_>>()
+    };
+    assert_eq!(names(&entries), ["helper other", "tool tool"]);
+
+    // Which the hint does, after which it is not told about again.
+    env.ok(&["entry", "add", "other", "bin/tool", "--as", "other-tool"])
+        .await;
+    assert_eq!(env.read(env.path("bin/other-tool")), program("2.0"));
+    let output = env.ok(&["install", path, "--force"]).await;
+    assert!(!output.stderr.contains("is not run by"), "{output:#?}");
+    let entries = env.entries().await;
+    assert_eq!(
+        names(&entries),
+        ["helper other", "other-tool other", "tool tool"]
+    );
+    env.verifies().await;
+
+    // Once nothing else runs it, it is.
+    env.ok(&["remove", "tool"]).await;
+    env.ok(&["install", path, "--force"]).await;
+    assert_eq!(env.read(env.path("bin/tool")), program("2.0"));
+    env.verifies().await;
 }

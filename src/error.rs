@@ -802,7 +802,8 @@ pub(crate) enum Message {
     },
     #[message("{name} is not something that you have added, but what is at {path}")]
     WineNotAdded { name: String, path: PathBuf },
-    #[message("several packages have {name}")]
+    /// Only from before names were unique, when none of them exposes it.
+    #[message("several packages have {name}, which earlier versions of stuva allowed: {packages}", packages = .packages.join(", "))]
     SeveralEntrypoints { name: String, packages: Vec<String> },
     #[message("{option} can only be used with a single source")]
     SingleSource { option: &'static str },
@@ -1166,15 +1167,6 @@ impl Message {
                 argument(name)
             )],
             Self::NothingToDecide { .. } => hint("leave out the options to look at it"),
-            Self::SeveralEntrypoints { packages, .. } => {
-                let packages = packages.iter().map(|package| {
-                    format!(
-                        "use --package {} for the one in {package}",
-                        argument(package)
-                    )
-                });
-                packages.collect()
-            }
             Self::MissingFile { .. } | Self::MissingInstall { .. } => {
                 hint("install it again with --force")
             }

@@ -554,9 +554,9 @@ async fn wine(
     Ok(described)
 }
 
-/// Find what is run by `name`, in the package `spec` if there is one.
-async fn find_entry(app: &App, scope: &Scope, spec: Option<&str>, name: &str) -> Result<Listed> {
-    let package = app.entry_package(name, spec).await?;
+/// Find what is run by `name`.
+async fn find_entry(app: &App, scope: &Scope, name: &str) -> Result<Listed> {
+    let package = app.entry_package(name).await?;
     let mut found = app.list_entrypoints(scope, Some(&package)).await?;
     found.retain(|listed| listed.name == name);
 
@@ -577,22 +577,15 @@ async fn find_entry(app: &App, scope: &Scope, spec: Option<&str>, name: &str) ->
     });
 }
 
-/// Describe something that a package is run by, which is looked for in all of
-/// them unless `spec` is one.
-pub async fn describe_entry(
-    app: &App,
-    scope: &Scope,
-    env: &Env,
-    spec: Option<&str>,
-    name: &str,
-) -> Result<String> {
+/// Describe something that a package is run by.
+pub async fn describe_entry(app: &App, scope: &Scope, env: &Env, name: &str) -> Result<String> {
     let Listed {
         package,
         path,
         kind,
         origin,
         ..
-    } = find_entry(app, scope, spec, name).await?;
+    } = find_entry(app, scope, name).await?;
 
     let policy = app.db.policy(&package).await?;
     let entrypoints = app.db.entrypoints(&package).await?;

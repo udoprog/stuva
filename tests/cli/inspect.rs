@@ -191,7 +191,9 @@ async fn deb() {
         );
 
         let path = path.to_str().unwrap();
-        let platform = ["--platform", "x86_64-linux"];
+        // As what it is installed as, which is something else than what it says
+        // it is.
+        let platform = ["--platform", "x86_64-linux", "--as", "app"];
         let icon = "icon 410032 usr/share/pixmaps/app.png for app, named after the program, and where icons belong";
 
         // Nothing that is found is better than the one that it names.
@@ -216,7 +218,7 @@ async fn deb() {
             env.classes(&[&[path], &platform[..]].concat()).await,
             expected
         );
-        let install = ["install", path, "--as", "app", "--force"];
+        let install = ["install", path, "--force"];
         env.ok(&[&install[..], &platform].concat()).await;
         assert_eq!(env.classes(&["app"]).await, expected);
     }

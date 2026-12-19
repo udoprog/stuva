@@ -895,6 +895,7 @@ impl App {
                 forgotten(scope, &name, &exposure.missing);
                 unused(scope, &name, &version, &exposure.automatic);
                 not_in_menu(scope, &exposure.left_out);
+                not_by_name(scope, &name, &exposure.taken);
                 self.done_with(scope, done, edits.describe());
                 return Ok(());
             }
@@ -967,6 +968,7 @@ impl App {
             missing,
             automatic,
             left_out,
+            taken,
             ..
         } = exposure;
 
@@ -1148,6 +1150,7 @@ impl App {
         forgotten(scope, &name, &missing);
         unused(scope, &name, &version, &automatic);
         not_in_menu(scope, &left_out);
+        not_by_name(scope, &name, &taken);
 
         let from = options
             .previous
@@ -1275,6 +1278,7 @@ impl App {
                 planned,
                 resolved: &entrypoints.classified.resolve(tree.files()),
                 heuristics: self.heuristics().await?,
+                taken: &self.taken(&[place.name]).await?,
             },
             &|path| coming.look(path, |path| Ok(File::in_tree(tree, path))),
         )?;
@@ -2585,14 +2589,20 @@ impl App {
             None => Coming::default(),
         };
 
+        let name = identity
+            .name
+            .as_ref()
+            .map_or("", |name| name.value.as_str());
+
         let exposure = entrypoints.expose(
             &entry::Target {
-                name: identity.name.as_ref().map_or("", |name| &name.value),
+                name,
                 host: &self.host,
                 policy: &policy,
                 planned,
                 resolved: &classified,
                 heuristics,
+                taken: &self.taken(&[name]).await?,
             },
             &|path| coming.look(path, |path| Ok(File::in_tree(&tree, path))),
         )?;
@@ -3711,6 +3721,7 @@ impl App {
         forgotten(scope, name, &exposure.missing);
         unused(scope, name, version, &exposure.automatic);
         not_in_menu(scope, &exposure.left_out);
+        not_by_name(scope, name, &exposure.taken);
         Ok(edits)
     }
 
@@ -3763,6 +3774,7 @@ impl App {
 
         let coming = self.coming_to_installed(install, paths).await?;
         let heuristics = self.heuristics().await?.clone();
+        let taken = self.taken(&[&install.name, name]).await?;
         let name = name.to_owned();
 
         run_blocking(move || {
@@ -3773,6 +3785,7 @@ impl App {
                 host: &host,
                 policy: &policy,
                 planned: &planned,
+                taken: &taken,
             };
 
             entrypoints.expose(&target, &|path| {
@@ -4779,23 +4792,66 @@ impl App {
         Ok((owners, removed))
     }
 
-    /// The package that what is run by `name` belongs to, which is `spec` if it
-    /// is given. Names are unique, so that is only needed if they have come to
-    /// be in several of them anyway.
-    pub async fn entry_package(&self, name: &str, spec: Option<&str>) -> Result<String> {
-        if let Some(spec) = spec {
-            let installs = self.package(spec).await?;
-            return Ok(installs
-                .first()
-                .map_or(spec, |i| i.name.as_str())
-                .to_owned());
+    /// What packages other than those in `except` run, by name. Nothing else is
+    /// run by those names, since they are what entrypoints are told apart by.
+    async fn taken(&self, except: &[&str]) -> Result<BTreeMap<String, String>> {
+        let installs = self.db.installs().await?;
+
+        let packages = installs
+            .iter()
+            .map(|i| i.name.as_str())
+            .filter(|name| !except.contains(name))
+            .collect::<BTreeSet<_>>();
+
+        let mut taken = BTreeMap::new();
+
+        for package in packages {
+            let entrypoints = self.db.entrypoints(package).await?;
+            let explicit = entrypoints.explicit.iter().map(|entry| entry.name.clone());
+            let modified = entrypoints.modified.iter().map(|e| e.name().to_owned());
+            let mut names = explicit.chain(modified).collect::<Vec<_>>();
+
+            if let Some(install) = installs.iter().find(|i| i.name == package && i.active) {
+                let exposed = self.db.exposed(install.id).await?.into_iter();
+                let bin = exposed.filter(|placed| placed.link.area == Area::Bin);
+                names.extend(bin.map(|placed| placed.link.dest.into_string()));
+            }
+
+            for name in names {
+                taken.entry(name).or_insert_with(|| package.to_owned());
+            }
         }
 
+        Ok(taken)
+    }
+
+    /// The package that what is run by `name` belongs to. Names are unique, but
+    /// several packages can have something by the same name if earlier versions
+    /// of stuva let them, in which case the one which exposes it goes first.
+    pub async fn entry_package(&self, name: &str) -> Result<String> {
         let (mut owners, mut removed) = self.entry_owners(name).await?;
 
         // What has been removed only counts if there is nothing else.
         if owners.is_empty() {
             owners = std::mem::take(&mut removed);
+        }
+
+        if owners.len() > 1 {
+            let installs = self.db.installs().await?;
+
+            for install in installs
+                .iter()
+                .filter(|i| i.active && owners.contains(&i.name))
+            {
+                let exposed = self.db.exposed(install.id).await?;
+
+                if exposed
+                    .iter()
+                    .any(|placed| placed.link.area == Area::Bin && placed.link.dest == name)
+                {
+                    return Ok(install.name.clone());
+                }
+            }
         }
 
         match owners.len() {
@@ -5925,6 +5981,22 @@ fn unused(scope: &Scope, package: &str, version: &str, automatic: &Applied) {
             classification.path,
             classification.describe()
         ));
+    }
+}
+
+/// Tell about what is not run by its name since another package is, and how to
+/// run it by another one.
+fn not_by_name(scope: &Scope, package: &str, taken: &[entry::Taken]) {
+    for entry::Taken { name, path, by } in taken {
+        scope.warning(format_args!(
+            "{package}: {path} is not run by {name}, since {by} runs something by that name"
+        ));
+        hint!(
+            scope,
+            "run it by another name with `stuva entry add {} {} --as <NAME>`",
+            argument(package),
+            argument(path.as_str())
+        );
     }
 }
 

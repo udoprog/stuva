@@ -183,7 +183,9 @@ release has for your platform, it is skipped until the archive is there as well.
 stuva does not replace files that something else has put in the way, and tells
 you about them before anything is changed. Use `--force` to replace them, which
 is also how to reinstall a version that is already installed. Something that
-belongs to another package is never replaced.
+belongs to another package is never replaced. A program that is run by the same
+name as one in another package is [left out](entrypoints.md#when-a-name-is-taken)
+instead, and you are told how to run it by another name.
 
 ## What is changed
 

@@ -180,10 +180,26 @@ vodka-launcher
 
 The name is enough, since no two packages can have something by the same name.
 That also goes for what is not exposed, like what you have named in a package that
-is only stowed. If several of them still do, which only happens when one of them
-is not exposed when another one gets it, you are told which ones and can use
-`--package` to say which one you mean: `stuva entry info vodka-launcher --package
-vodka`.
+is only stowed.
+
+### When a name is taken
+
+If something that a package comes with has a name that another one already
+runs, the package is installed anyway, without that. You are told how to run it
+by another name instead:
+
+```text
+> stuva install ./other-2.0.tar.gz
+!   warn other: bin/tool is not run by tool, since tool runs something by that name
+    note Installed other 2.0 (helper)
+           created link /home/you/.local/bin/helper
+✓   0.0s stuva install ./other-2.0.tar.gz
+Hint: run it by another name with `stuva entry add other bin/tool --as <NAME>`
+```
+
+`stuva inspect` shows it before you install anything. That it is left out is not
+remembered, so it is run by its name once nothing else is, the next time that the
+package is updated or changed.
 
 ## Changing how something is run
 

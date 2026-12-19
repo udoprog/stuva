@@ -317,6 +317,15 @@ fn exposes(out: &mut String, dirs: &Dirs, exposure: &Exposure, what: &str) -> co
         }
     }
 
+    if !exposure.taken.is_empty() {
+        writeln!(out, "\nnot run by their names, since other packages are:")?;
+
+        for taken in &exposure.taken {
+            let path = sanitize(taken.path.as_str());
+            writeln!(out, "  {path}: {} runs {}", taken.by, taken.name)?;
+        }
+    }
+
     if !exposure.automatic.unused.is_empty() {
         writeln!(out, "\nclassified by you, without a use for it:")?;
 

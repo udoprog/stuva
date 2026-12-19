@@ -246,6 +246,8 @@ pub struct Target<'a> {
     /// What the user has told about its files.
     pub resolved: &'a Resolved,
     pub heuristics: &'a Arc<Heuristics>,
+    /// What other packages run, by name, which nothing automatic is run by.
+    pub taken: &'a BTreeMap<String, String>,
 }
 
 /// What an install exposes.
@@ -262,6 +264,18 @@ pub struct Exposure {
     pub menu: BTreeSet<String>,
     /// Why some of what would be in the menu of applications is not.
     pub left_out: Vec<String>,
+    /// What is not run by its name, since another package is.
+    pub taken: Vec<Taken>,
+}
+
+/// Something automatic that is not run by its name, since that is what another
+/// package runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Taken {
+    pub name: String,
+    pub path: RelativePathBuf,
+    /// The package which runs something by that name.
+    pub by: String,
 }
 
 impl Exposure {
@@ -778,10 +792,32 @@ impl Entrypoints {
         out.links
             .extend(programs.iter().map(|program| program.link.clone()));
 
-        let (bin, rest) = target
+        let mut planned = Vec::new();
+
+        for link in target
             .planned
             .iter()
             .filter(|link| !decided.overrides(link))
+        {
+            let Some(by) = link.program().and_then(|name| target.taken.get(name)) else {
+                planned.push(link);
+                continue;
+            };
+
+            // Unless it is already run by another name.
+            let renamed = programs.iter().any(|p| p.link.source == link.source);
+
+            if link.area == Area::Bin && !stow && !renamed {
+                out.taken.push(Taken {
+                    name: link.dest.to_string(),
+                    path: link.source.clone(),
+                    by: by.clone(),
+                });
+            }
+        }
+
+        let (bin, rest) = planned
+            .into_iter()
             .partition::<Vec<_>, _>(|link| link.area == Area::Bin);
 
         if !stow {

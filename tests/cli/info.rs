@@ -446,13 +446,8 @@ async fn entries() {
       stuva entry remove vodka-launcher
 ";
 
-    for args in [
-        &["vodka-launcher"][..],
-        &["vodka-launcher", "--package", "vodka"],
-    ] {
-        let output = env.ok(&[&["entry", "info"], args].concat()).await;
-        assert_eq!(output.stdout, expected);
-    }
+    let output = env.ok(&["entry", "info", "vodka-launcher"]).await;
+    assert_eq!(output.stdout, expected);
 
     let name = ["entry", "edit", "vodka-launcher"];
     let choices = ["--no-desktop", "--title", r"A \n b", "--as", "start"];
@@ -471,25 +466,14 @@ async fn entries() {
     // It is still known which package it was removed from.
     let get_back = "use `stuva entry edit vodka --reset` to get it back";
 
-    for args in [&["vodka"][..], &["vodka", "--package", "vodka"]] {
-        let args = [&["entry", "info"], args].concat();
-        env.fails_hinting(&args, "vodka has been removed from vodka", &[get_back])
-            .await;
-    }
-
-    let args = ["entry", "info", "no", "--package", "vodka"];
-    env.fails_hinting(&args, "", &["see `stuva entry list vodka`"])
+    let args = ["entry", "info", "vodka"];
+    env.fails_hinting(&args, "vodka has been removed from vodka", &[get_back])
         .await;
-    env.fails(&args, "not an entrypoint of").await;
+
     env.fails_hinting(
         &["entry", "info", "no"],
         "",
         &["see `stuva entry list` for"],
-    )
-    .await;
-    env.fails(
-        &["entry", "info", "start", "--package", "no"],
-        "no is not installed",
     )
     .await;
 }
@@ -543,25 +527,22 @@ async fn entries_that_are_not_exposed() {
         "{output}"
     );
 
-    // Nothing has the name for now, so something else can.
+    // The name still is taken, so what something else comes with is not run
+    // by it.
     env.release("run", "1.0");
-    env.ok(&["install", "owner/run"]).await;
+    let output = env.ok(&["install", "owner/run"]).await;
+    let warning = "run: run is not run by run, since kit runs something by that name";
+    assert!(output.stderr.contains(warning), "{output:#?}");
+    assert!(!env.exists(env.path("bin/run")));
 
-    env.fails_hinting(
-        &["entry", "info", "run"],
-        "several packages have run",
-        &[
-            "use --package kit for the one in kit",
-            "use --package run for the one in run",
-        ],
-    )
-    .await;
-
-    for package in ["kit", "run"] {
-        let args = ["entry", "info", "run", "--package", package];
-        let output = env.ok(&args).await.stdout;
-        assert!(output.contains(&format!("  package   {package}")));
-    }
+    let output = env.ok(&["entry", "info", "run"]).await.stdout;
+    assert!(
+        output.contains(
+            "  package   kit
+"
+        ),
+        "{output}"
+    );
 }
 
 #[tokio::test]

@@ -601,10 +601,6 @@ enum EntryCommand {
     Edit {
         /// What it is run by.
         name: String,
-        /// The package it belongs to, which is only needed if several of them
-        /// have something by that name.
-        #[arg(long, value_name = "PACKAGE")]
-        package: Option<String>,
         /// What to run it by from now on.
         #[arg(long = "as", value_name = "NAME")]
         new_name: Option<String>,
@@ -644,10 +640,6 @@ enum EntryCommand {
     Info {
         /// What it is run by.
         name: String,
-        /// The package it belongs to, which is only needed if several of them
-        /// have something by that name.
-        #[arg(long, value_name = "PACKAGE")]
-        package: Option<String>,
     },
     /// List what packages are run by.
     #[command(visible_alias = "list")]
@@ -663,10 +655,6 @@ enum EntryCommand {
     Rm {
         /// What it is run by.
         name: String,
-        /// The package it belongs to, which is only needed if several of them
-        /// have something by that name.
-        #[arg(long, value_name = "PACKAGE")]
-        package: Option<String>,
         #[command(flatten)]
         dry: DryRunArgs,
     },
@@ -1424,7 +1412,6 @@ async fn run_command(
                 Ok(true)
             }
             EntryCommand::Edit {
-                package,
                 name,
                 new_name,
                 path,
@@ -1438,7 +1425,7 @@ async fn run_command(
                 dry: _,
             } => {
                 let _lock = app.lock(scope).await?;
-                let package = app.entry_package(&name, package.as_deref()).await?;
+                let package = app.entry_package(&name).await?;
                 let (choices, icon) = choices.choices(&app, system, &package, false).await?;
 
                 let options = EditOptions {
@@ -1462,9 +1449,8 @@ async fn run_command(
                     .await?;
                 Ok(true)
             }
-            EntryCommand::Info { name, package } => {
-                let text =
-                    info::describe_entry(&app, scope, env, package.as_deref(), &name).await?;
+            EntryCommand::Info { name } => {
+                let text = info::describe_entry(&app, scope, env, &name).await?;
                 scope.print(Data::new(text));
                 Ok(true)
             }
@@ -1501,9 +1487,9 @@ async fn run_command(
 
                 Ok(true)
             }
-            EntryCommand::Rm { name, package, .. } => {
+            EntryCommand::Rm { name, .. } => {
                 let _lock = app.lock(scope).await?;
-                let package = app.entry_package(&name, package.as_deref()).await?;
+                let package = app.entry_package(&name).await?;
                 app.remove_entrypoint(scope, &package, &name).await?;
                 Ok(true)
             }

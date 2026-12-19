@@ -121,12 +121,6 @@ async fn what_can_not_be_done() {
         ),
         ("x", &["--reset"], "there is no entrypoint called x", &[]),
         (
-            "x",
-            &["--package", "kit", "--as", "y"],
-            "x is not an entrypoint of kit, which only has kit, run",
-            &[],
-        ),
-        (
             "kit",
             &["--as", "../x"],
             "can't be the name of a program",
