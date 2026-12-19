@@ -580,7 +580,9 @@ fn pick_scored<'a>(
         if let Some(score) = score(&asset.name, host) {
             match score.archive {
                 Archive::TarGz | Archive::Zip => common.push((score, asset)),
-                Archive::TarXz | Archive::TarZst | Archive::Tar => other.push((score, asset)),
+                Archive::Rar | Archive::TarXz | Archive::TarZst | Archive::Tar => {
+                    other.push((score, asset))
+                }
                 Archive::Deb
                 | Archive::Rpm
                 | Archive::Msi
@@ -769,6 +771,7 @@ fn score(name: &str, host: &Host) -> Option<Score> {
         Archive::Deb | Archive::Msi => 5,
         Archive::Rpm | Archive::Msix => 6,
         Archive::MsixBundle => 7,
+        Archive::Rar => 8,
     };
 
     Some(Score {

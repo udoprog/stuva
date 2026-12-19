@@ -198,3 +198,25 @@ async fn directory_snapshot() {
     env.put(env.path("local/data"), b"changed");
     env.verifies().await;
 }
+
+#[tokio::test]
+async fn local_rar_and_update_origin() {
+    let env = Env::new().await;
+    env.put(env.path("tool.rar"), include_bytes!("tool.rar"));
+    env.ok(&["install", "/root/tool.rar", "--as", "tool@1.0"])
+        .await;
+    env.verifies().await;
+    env.ok(&[
+        "origin",
+        "tool",
+        "owner/tool@tool-1.0",
+        "--asset",
+        "*.tar.gz",
+    ])
+    .await;
+    crate::release_in(&env, "owner/tool", "tool", "2.0");
+    env.ok(&["update", "tool"]).await;
+    let output = env.ok(&["ls"]).await;
+    assert!(output.stdout.contains("2.0"), "{output:?}");
+    env.verifies().await;
+}

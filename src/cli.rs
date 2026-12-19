@@ -71,11 +71,22 @@ impl Opts {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Install archives, or the latest releases of projects.
+    /// Set a GitHub update origin for an installed package, without reinstalling it.
+    Origin {
+        package: String,
+        /// OWNER/REPO, optionally followed by @TAG matching the installed version.
+        source: String,
+        #[arg(long)]
+        asset: Option<String>,
+        #[command(flatten)]
+        dry: DryRunArgs,
+    },
+    /// Install directories, archives, or the latest releases of projects.
     ///
     /// Each source is the URL or path of a .tar, .tar.gz, .zip, .tar.xz or
-    /// .tar.zst archive or of a .deb, .rpm, .msi, .msix or .msixbundle package,
+    /// .tar.zst or .rar archive or of a .deb, .rpm, .msi, .msix or .msixbundle package,
     /// or a GitHub repository: <owner>/<repo>[@<tag>].
+    /// Directories require an explicit version with --as NAME@VERSION.
     #[command(visible_alias = "add")]
     Install {
         /// What to install.
@@ -417,6 +428,7 @@ impl Command {
             Self::Classify { dry, .. }
             | Self::Pick { dry, .. }
             | Self::Release { dry, .. }
+            | Self::Origin { dry, .. }
             | Self::Use { dry, .. }
             | Self::Rename { dry, .. }
             | Self::Entry {
@@ -1727,6 +1739,31 @@ async fn run_command(
 
             let results = app.update(scope, updates, &missing.allow_missing).await;
             Ok(ok && results.iter().all(Option::is_some))
+        }
+        Command::Origin {
+            package,
+            source,
+            asset,
+            ..
+        } => {
+            let source = Source::parse(&source, &*app.fs, env)?;
+            let Source::Github {
+                repo,
+                tag,
+                asset: from_url,
+            } = source
+            else {
+                fail!(Message::BadSource {
+                    text: String::from("update origins must be GitHub repositories")
+                });
+            };
+            let _lock = app.lock(scope).await?;
+            let installs = app.find(&package).await?;
+            app.db
+                .set_origin(installs, repo, tag, asset.or(from_url))
+                .await?;
+            app.done(scope, format!("Set update origin for {package}"));
+            Ok(true)
         }
         Command::Wine { command } => match command {
             WineCommand::Install { version, .. } => {

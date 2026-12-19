@@ -3,6 +3,7 @@
 mod entry;
 mod error;
 mod package;
+mod rar;
 mod tar;
 mod tar_gz;
 mod tar_xz;
@@ -28,6 +29,7 @@ type Result<T, E = Error> = core::result::Result<T, E>;
 /// The type of an archive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Archive {
+    Rar,
     Tar,
     TarGz,
     Zip,
@@ -51,6 +53,7 @@ pub struct Selection {
 
 /// File extensions of the archives which are supported.
 const EXTS: &[(&str, Archive)] = &[
+    (".rar", Archive::Rar),
     (".tar.gz", Archive::TarGz),
     (".tgz", Archive::TarGz),
     (".zip", Archive::Zip),
@@ -120,6 +123,7 @@ impl Archive {
             .map_err(|e| Error::from(Kind::Open(e)).with_path(path))?;
 
         let found = match magic.as_slice() {
+            [b'R', b'a', b'r', b'!', 0x1a, 0x07, ..] => return Ok(Self::Rar),
             [0x1f, 0x8b, ..] => return Ok(Self::TarGz),
             [b'P', b'K', 3 | 5, 4 | 6, ..] => {
                 return zip_type(open()?).map_err(|e| e.with_path(path));
@@ -159,7 +163,7 @@ impl Archive {
         match self {
             Self::Deb | Self::Rpm => Some(Os::Linux),
             Self::Msi | Self::Msix | Self::MsixBundle => Some(Os::Windows),
-            Self::Tar | Self::TarGz | Self::Zip | Self::TarXz | Self::TarZst => None,
+            Self::Rar | Self::Tar | Self::TarGz | Self::Zip | Self::TarXz | Self::TarZst => None,
         }
     }
 
@@ -251,6 +255,7 @@ impl Selection {
             };
 
             match self.archive {
+                Archive::Rar => self::rar::read(fs, path, reader),
                 Archive::Tar => self::tar::read_plain(fs, path, reader),
                 Archive::TarGz => self::tar_gz::read(fs, path, reader),
                 Archive::Zip => self::zip::read(fs, path, reader),
@@ -347,6 +352,7 @@ impl fmt::Display for Archive {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Rar => write!(f, "rar"),
             Self::Tar => write!(f, "tar"),
             Self::TarGz => write!(f, "tar.gz"),
             Self::Zip => write!(f, "zip"),

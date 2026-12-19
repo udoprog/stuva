@@ -1127,6 +1127,28 @@ impl Db {
         })
     }
 
+    /// Assign an update source without changing the installed files.
+    pub(crate) async fn set_origin(
+        &self,
+        installs: Vec<Install>,
+        repo: String,
+        tag: Option<String>,
+        asset: Option<String>,
+    ) -> Result<()> {
+        self.write(move |w| {
+            for install in installs {
+                let tag = tag.as_ref().unwrap_or(&install.version);
+                w.configure_install(
+                    install.id,
+                    [config::REPO.set(Some(&repo)), config::TAG.set(Some(tag))],
+                )?;
+                w.configure_package(&install.name, [config::ASSET_PATTERN.set(asset.as_ref())])?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
     /// Remember or clear the asset pattern for a package.
     pub(crate) async fn set_asset_pattern(
         &self,

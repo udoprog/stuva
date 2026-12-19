@@ -222,7 +222,12 @@ pub(super) fn metadata(
                 found(r.name(), Some(r.version()), "neutral")
             }
         },
-        Archive::Tar | Archive::TarGz | Archive::Zip | Archive::TarXz | Archive::TarZst => None,
+        Archive::Rar
+        | Archive::Tar
+        | Archive::TarGz
+        | Archive::Zip
+        | Archive::TarXz
+        | Archive::TarZst => None,
     })
 }
 

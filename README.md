@@ -144,3 +144,44 @@ There are no promises of it being stable.
 [manual]: https://udoprog.github.io/stuva/#/manual/
 [site]: https://udoprog.github.io/stuva/
 [XDG directories]: https://specifications.freedesktop.org/basedir-spec/latest/
+
+### Local installs and update origins
+
+Install a directory by assigning its name and version. Stuva snapshots its
+contents, preserving executable files and symbolic links; subsequent edits to
+the source directory do not change the installation:
+
+```sh
+stuva install ./my-tool --as my-tool@1.0
+stuva install ./my-tool.rar --as my-tool@1.0
+```
+
+Local archives use the same readers as downloaded archives, including tar,
+compressed tar, ZIP, RAR, and the supported package formats. RAR decoding uses
+`unrar-rs` with its pure Rust backend. Password prompts and multipart RAR sets
+are not currently supported.
+
+Assign a GitHub origin to an existing manual installation for future updates:
+
+```sh
+stuva origin my-tool owner/project --asset '*.tar.gz'
+stuva update my-tool
+```
+
+The installed version is used as the current release tag unless the origin
+includes `@TAG`. For releases tagged `tool-1.0`, for example, use
+`owner/project@tool-1.0` so updates follow that tag prefix. Setting an origin does not download or replace installed files.
+
+### Managed Proton
+
+```sh
+stuva wine install proton
+stuva entry edit my-game my-game --wine managed-proton
+stuva wine update
+```
+
+This installs GE-Proton as the `stuva-proton` package. Use `--version TAG` to
+install a particular release. Selections use its stable `current/proton` path.
+The ordinary package commands also support updates, rollback (`stuva use
+stuva-proton@VERSION`), pruning, and removal. `stuva wine rm managed-proton`
+forgets the runtime registration; `stuva rm stuva-proton` removes its files.
