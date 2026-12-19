@@ -176,7 +176,7 @@ includes `@TAG`. For releases tagged `tool-1.0`, for example, use
 
 ```sh
 stuva wine install proton
-stuva entry edit my-game my-game --wine managed-proton
+stuva entry edit my-game --wine managed-proton
 stuva wine update
 ```
 

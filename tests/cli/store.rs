@@ -22,12 +22,11 @@ impl Env {
         self.server
             .release(&repo, "v1.0", vec![Asset::new(&file, archive)]);
         self.ok(&["install", &repo]).await;
-        self.ok(&["entry", "edit", name, name, "--desktop"]).await;
+        self.ok(&["entry", "edit", name, "--desktop"]).await;
     }
 
     async fn choose(&self, name: &str, icon: &str) {
-        self.ok(&["entry", "edit", name, name, "--icon", icon])
-            .await;
+        self.ok(&["entry", "edit", name, "--icon", icon]).await;
     }
 
     /// The URIs of every asset, and what they are used for.
@@ -187,7 +186,7 @@ async fn by_name() {
     env.choose("a", "pictures/logo.svg").await;
     let own = "stuva://asset/a/icon/logo";
     assert_eq!(env.listed().await, listed(&[(own, "a in a")]));
-    let edit = ["entry", "edit", "b", "b", "--icon"];
+    let edit = ["entry", "edit", "b", "--icon"];
     env.fails(
         &[&edit[..], &["logo"]].concat(),
         "there is no asset or file called logo",
@@ -201,7 +200,7 @@ async fn by_name() {
     env.choose("b", "logo").await;
     let global = "stuva://asset/icon/logo";
     let both = format!("logo could be any of {global}, {own}");
-    env.fails(&["entry", "edit", "a", "a", "--icon", "logo"], &both)
+    env.fails(&["entry", "edit", "a", "--icon", "logo"], &both)
         .await;
     env.fails(&["asset", "rm", "logo"], &both).await;
     env.choose("a", global).await;
@@ -293,7 +292,7 @@ async fn in_the_way() {
     env.put(&path, "mine");
     let before = env.fs.list(env.path("share"));
 
-    let args = ["entry", "edit", "a", "a", "--icon", "one.png"];
+    let args = ["entry", "edit", "a", "--icon", "one.png"];
     env.fails_hinting(&args, "exists", &["use --force to replace what exists"])
         .await;
     assert_eq!(env.fs.list(env.path("share")), before);

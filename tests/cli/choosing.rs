@@ -19,7 +19,7 @@ async fn with_vodka() -> Env {
 
 impl Env {
     async fn edit(&self, name: &str, args: &[&str]) -> String {
-        let args = [&["entry", "edit", "vodka", name], args].concat();
+        let args = [&["entry", "edit", name], args].concat();
         let output = self.ok(&args).await;
         self.verifies().await;
         output.stderr
@@ -33,7 +33,7 @@ impl Env {
     }
 
     async fn shows(&self, name: &str, expected: &str) {
-        let output = self.ok(&["entry", "info", "vodka", name]).await.stdout;
+        let output = self.ok(&["entry", "info", name]).await.stdout;
         assert!(output.contains(expected), "{output}");
     }
 }
@@ -80,10 +80,7 @@ async fn is_remembered() {
     env.edit("vodka-launcher", &["--as", "start", "--title", "T"])
         .await;
     assert_eq!(env.runs_with("start"), chosen);
-    assert!(
-        env.text("bin/start")
-            .contains("stuva entry edit vodka start")
-    );
+    assert!(env.text("bin/start").contains("stuva entry edit start"));
     assert!(env.edit("start", &args).await.contains("already is like"));
 
     // Each goes back on its own.
@@ -150,10 +147,10 @@ async fn is_shown() {
     assert!(output.contains(&expected), "{output}");
 
     for hint in [
-        "    choose which Wine or Proton a program is run with\n      stuva entry edit vodka <NAME> --wine <wine|proton|NAME|PATH>\n",
-        "    stop running a program with the Wine or Proton that you chose\n      stuva entry edit vodka vodka --no-wine\n",
-        "    choose where a program keeps its files, which is its Wine prefix\n      stuva entry edit vodka <NAME> --prefix <DIR>\n",
-        "    stop using the Wine prefix that you chose for a program\n      stuva entry edit vodka vodka --no-prefix\n",
+        "    choose which Wine or Proton a program is run with\n      stuva entry edit <NAME> --wine <wine|proton|NAME|PATH>\n",
+        "    stop running a program with the Wine or Proton that you chose\n      stuva entry edit vodka --no-wine\n",
+        "    choose where a program keeps its files, which is its Wine prefix\n      stuva entry edit <NAME> --prefix <DIR>\n",
+        "    stop using the Wine prefix that you chose for a program\n      stuva entry edit vodka --no-prefix\n",
     ] {
         assert!(output.contains(hint), "{output}");
     }
@@ -196,7 +193,7 @@ async fn nothing_else_is_used_if_it_is_gone() {
     let output = env.ok(&["wine", "remove", "wine-11"]).await;
     let expected = format!("vodka in vodka still is run with {wine}");
     assert!(output.notes().ends_with(&[&expected]), "{output:#?}");
-    let hint = "use `stuva entry edit vodka vodka --wine <wine|proton|NAME|PATH>` to change that";
+    let hint = "use `stuva entry edit vodka --wine <wine|proton|NAME|PATH>` to change that";
     assert_eq!(output.hints(), [hint]);
     assert!(!output.stderr.contains("vodka-launcher"), "{output:#?}");
     assert_eq!(env.runs_with("vodka")[2], wine);
@@ -294,7 +291,7 @@ async fn a_prefix_that_was_chosen_is_never_removed() {
 
     env.edit("other", &["--no-prefix"]).await;
     env.edit("other", &["--prefix", "more"]).await;
-    env.ok(&["entry", "remove", "vodka", "other"]).await;
+    env.ok(&["entry", "remove", "other"]).await;
     assert!(are_there());
 
     release_vodka(&env, "0.7.0", 2);
@@ -340,7 +337,7 @@ async fn refuses_prefixes_that_would_be_removed() {
         ("file", "/root/file is not a directory"),
         ("file/prefix", "/root/file/prefix can't be a directory"),
     ] {
-        let args = ["entry", "edit", "vodka", "vodka", "--prefix", path];
+        let args = ["entry", "edit", "vodka", "--prefix", path];
         env.fails(&args, expected).await;
     }
 
@@ -381,7 +378,7 @@ async fn refuses_what_is_not_there() {
             &[],
         ),
     ] {
-        let args = ["entry", "edit", "vodka", "vodka", "--wine", wine];
+        let args = ["entry", "edit", "vodka", "--wine", wine];
         env.fails_hinting(&args, expected, hints).await;
     }
 
@@ -403,7 +400,7 @@ async fn is_only_for_what_uses_wine() {
 
     assert!(env.commands().iter().all(|name| name == "wine"));
     env.ok(&add("run")).await;
-    let edit = ["entry", "edit", "kit", "run"];
+    let edit = ["entry", "edit", "run"];
     let both = ["--wine", "wine", "--prefix", "mine"];
     let expected = "--wine and --prefix are for what is run through Wine";
     env.fails(&[&edit[..], &both].concat(), expected).await;
@@ -415,7 +412,7 @@ async fn is_only_for_what_uses_wine() {
     env.ok(&[&args[..], &both].concat()).await;
     let chosen = ["/root/mine", "/root/mine", "wine"];
     assert_eq!(env.runs_with("app"), chosen);
-    let edit = ["entry", "edit", "kit", "app", "--kind"];
+    let edit = ["entry", "edit", "app", "--kind"];
     let output = env.ok(&[&edit[..], &["link"]].concat()).await;
     let expected = "app is not run through Wine, so what was chosen for that is not used";
     assert!(output.stderr.contains(expected), "{output:#?}");
@@ -430,7 +427,7 @@ async fn scripts_only_have_a_prefix() {
     let env = gamer().await;
     crate::scripts::release_larp(&env, "v1.0", &["linux"]);
     crate::scripts::install_larp(&env, "owner/larp").await;
-    let edit = ["entry", "edit", "larp", "larp"];
+    let edit = ["entry", "edit", "larp"];
 
     let expected = "larp is a script which chooses what to run with on its own";
     env.fails(&[&edit[..], &["--wine", "wine"]].concat(), expected)
@@ -444,7 +441,7 @@ async fn scripts_only_have_a_prefix() {
     assert_eq!(env.finds("bin/larp", "wine_prefix"), "/root/mine");
     env.verifies().await;
 
-    let output = env.ok(&["entry", "info", "larp", "larp"]).await.stdout;
+    let output = env.ok(&["entry", "info", "larp"]).await.stdout;
     let expected = "  wine      up to the script\n  prefix    /root/mine, as chosen\n";
     assert!(output.contains(expected), "{output}");
     assert!(!output.contains("--wine"), "{output}");

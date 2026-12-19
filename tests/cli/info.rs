@@ -36,10 +36,10 @@ async fn versions_and_where_they_are_from() {
   what you can do
 
     see and change how a program is run
-      stuva entry info tool tool
+      stuva entry info tool
 
     put a program in the menu of applications
-      stuva entry edit tool tool --desktop
+      stuva entry edit tool --desktop
 {others}
     install it for another platform
       stuva install owner/tool@v2.0 --platform <PLATFORM> --force
@@ -182,10 +182,9 @@ async fn changed_vodka() -> Env {
 
     env.ok(&["entry", "add", "vodka", "vodka.exe", "--as", "other"])
         .await;
-    env.ok(&["entry", "edit", "vodka", "vodka", "--title", "It's"])
-        .await;
+    env.ok(&["entry", "edit", "vodka", "--title", "It's"]).await;
     let chosen = ["--wine", "wine", "--prefix", "mine", "--env", "FOO=bar"];
-    env.ok(&[&["entry", "edit", "vodka", "vodka"], &chosen[..]].concat())
+    env.ok(&[&["entry", "edit", "vodka"], &chosen[..]].concat())
         .await;
     env.ok(&["files", "keep", "vodka", "saves"]).await;
     env.ok(&["files", "ignore", "vodka", "logs"]).await;
@@ -275,7 +274,7 @@ async fn what_is_hinted_at_after_deciding_works() {
     release_vodka(&env, "0.6.1", 1);
     let args = ["install", "owner/vodka", "--platform", "windows"];
     env.ok(&args).await;
-    env.ok(&["entry", "remove", "vodka", "vodka"]).await;
+    env.ok(&["entry", "remove", "vodka"]).await;
     env.ok(&["install", "owner/vodka", "--stow"]).await;
 
     for (what, expected, gone) in [
@@ -291,7 +290,7 @@ async fn what_is_hinted_at_after_deciding_works() {
         ),
         (
             "bring back a program that you removed",
-            "stuva entry edit vodka vodka --reset",
+            "stuva entry edit vodka --reset",
             "  removed ",
         ),
     ] {
@@ -422,67 +421,75 @@ async fn entries() {
   what you can do
 
     run another file
-      stuva entry edit vodka vodka-launcher --path <PATH>
+      stuva entry edit vodka-launcher --path <PATH>
     call it something else
-      stuva entry edit vodka vodka-launcher --as <NAME>
+      stuva entry edit vodka-launcher --as <NAME>
     choose whether it is linked to, or run by a script or with Wine
-      stuva entry edit vodka vodka-launcher --kind <link|script|wine|wine-script>
+      stuva entry edit vodka-launcher --kind <link|script|wine|wine-script>
     take it out of the menu of applications
-      stuva entry edit vodka vodka-launcher --no-desktop
+      stuva entry edit vodka-launcher --no-desktop
     change its title in the menu
-      stuva entry edit vodka vodka-launcher --title <TEXT>
+      stuva entry edit vodka-launcher --title <TEXT>
     change its description in the menu
-      stuva entry edit vodka vodka-launcher --description <TEXT>
+      stuva entry edit vodka-launcher --description <TEXT>
     change its icon in the menu
-      stuva entry edit vodka vodka-launcher --icon <PATH|NAME>
+      stuva entry edit vodka-launcher --icon <PATH|NAME>
     choose which Wine or Proton it is run with
-      stuva entry edit vodka vodka-launcher --wine <wine|proton|NAME|PATH>
+      stuva entry edit vodka-launcher --wine <wine|proton|NAME|PATH>
     choose where it keeps its files, which is its Wine prefix
-      stuva entry edit vodka vodka-launcher --prefix <DIR>
+      stuva entry edit vodka-launcher --prefix <DIR>
     set an environment variable when running it
-      stuva entry edit vodka vodka-launcher --env <NAME=VALUE>
+      stuva entry edit vodka-launcher --env <NAME=VALUE>
     remove it, but not the package
-      stuva entry remove vodka vodka-launcher
+      stuva entry remove vodka-launcher
 ";
 
-    for args in [&["vodka-launcher"][..], &["vodka", "vodka-launcher"]] {
+    for args in [
+        &["vodka-launcher"][..],
+        &["vodka-launcher", "--package", "vodka"],
+    ] {
         let output = env.ok(&[&["entry", "info"], args].concat()).await;
         assert_eq!(output.stdout, expected);
     }
 
-    let name = ["entry", "edit", "vodka", "vodka-launcher"];
+    let name = ["entry", "edit", "vodka-launcher"];
     let choices = ["--no-desktop", "--title", r"A \n b", "--as", "start"];
     env.ok(&[&name[..], &choices].concat()).await;
     let output = env.ok(&["entry", "info", "start"]).await.stdout;
 
     for expected in [
         "  origin    modified\n  menu      no, as chosen\n  title     A \\n b, as chosen\n",
-        "    put it in the menu of applications\n      stuva entry edit vodka start --desktop\n",
-        "    undo everything that you changed about it\n      stuva entry edit vodka start --reset\n",
+        "    put it in the menu of applications\n      stuva entry edit start --desktop\n",
+        "    undo everything that you changed about it\n      stuva entry edit start --reset\n",
     ] {
         assert!(output.contains(expected), "{output}");
     }
 
-    env.ok(&["entry", "remove", "vodka", "vodka"]).await;
-    let get_back = "use `stuva entry edit vodka vodka --reset` to get it back";
-    env.fails_hinting(&["entry", "info", "vodka", "vodka"], "", &[get_back])
+    env.ok(&["entry", "remove", "vodka"]).await;
+    // It is still known which package it was removed from.
+    let get_back = "use `stuva entry edit vodka --reset` to get it back";
+
+    for args in [&["vodka"][..], &["vodka", "--package", "vodka"]] {
+        let args = [&["entry", "info"], args].concat();
+        env.fails_hinting(&args, "vodka has been removed from vodka", &[get_back])
+            .await;
+    }
+
+    let args = ["entry", "info", "no", "--package", "vodka"];
+    env.fails_hinting(&args, "", &["see `stuva entry list vodka`"])
         .await;
-    env.fails_hinting(
-        &["entry", "info", "vodka"],
-        "",
-        &["see `stuva entry list vodka`"],
-    )
-    .await;
-    env.fails(&["entry", "info", "vodka", "no"], "not an entrypoint of")
-        .await;
+    env.fails(&args, "not an entrypoint of").await;
     env.fails_hinting(
         &["entry", "info", "no"],
         "",
         &["see `stuva entry list` for"],
     )
     .await;
-    env.fails(&["entry", "info", "no", "start"], "no is not installed")
-        .await;
+    env.fails(
+        &["entry", "info", "start", "--package", "no"],
+        "no is not installed",
+    )
+    .await;
 }
 
 /// The desktop entry of an archive is not named after what it runs.
@@ -505,8 +512,7 @@ async fn entries_with_their_own_desktop_entry() {
     assert!(output.contains(shown), "{output}");
     assert!(output.contains("org.example.desktop adapted from"));
 
-    env.ok(&["entry", "edit", "tool", "tool", "--as", "new"])
-        .await;
+    env.ok(&["entry", "edit", "tool", "--as", "new"]).await;
     let output = env.ok(&["entry", "info", "new"]).await.stdout;
     assert!(output.contains(shown), "{output}");
 
@@ -543,14 +549,15 @@ async fn entries_that_are_not_exposed() {
         &["entry", "info", "run"],
         "several packages have run",
         &[
-            "use `stuva entry info kit run` for the one in kit",
-            "use `stuva entry info run run` for the one in run",
+            "use --package kit for the one in kit",
+            "use --package run for the one in run",
         ],
     )
     .await;
 
     for package in ["kit", "run"] {
-        let output = env.ok(&["entry", "info", package, "run"]).await.stdout;
+        let args = ["entry", "info", "run", "--package", package];
+        let output = env.ok(&args).await.stdout;
         assert!(output.contains(&format!("  package   {package}")));
     }
 }

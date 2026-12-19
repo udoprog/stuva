@@ -358,6 +358,8 @@ impl EditOptions {
 /// Something that a package is run by.
 pub struct Listed {
     pub package: String,
+    /// The version in use, if there is one.
+    pub version: Option<String>,
     pub name: String,
     /// Neither this nor the kind is always known for what is not exposed at the
     /// moment.
@@ -3974,7 +3976,9 @@ impl App {
                 })?,
         };
 
-        check_name(&name, if installing { "--entry" } else { "--as" })?;
+        let option = if installing { "--entry" } else { "--as" };
+        check_name(&name, option)?;
+        self.check_unique(package, &name, option).await?;
 
         if let Some((existing, before)) = entrypoints.get(&name, planned) {
             let mut after = before.clone();
@@ -4344,6 +4348,7 @@ impl App {
 
                 if target != name {
                     check_name(&target, "--as")?;
+                    self.check_unique(package, &target, "--as").await?;
 
                     if before.get(&target, &planned).is_some()
                         || is_automatic(&before, &policy, &planned, &target)
@@ -4669,8 +4674,10 @@ impl App {
             let entrypoints = self.db.entrypoints(package).await?;
             let mut planned = Vec::new();
             let mut listed = Vec::<Listed>::new();
+            let active = installs.iter().find(|i| i.name == package && i.active);
+            let version = active.map(|install| install.version.clone());
 
-            if let Some(install) = installs.iter().find(|i| i.name == package && i.active) {
+            if let Some(install) = active {
                 planned = match self.automatic(install, &entrypoints).await {
                     Ok(planned) => planned,
                     // The rest of it is still of use.
@@ -4687,6 +4694,7 @@ impl App {
 
                     listed.push(Listed {
                         package: package.to_owned(),
+                        version: version.clone(),
                         origin: entrypoints.origin(link.dest.as_str()),
                         name: link.dest.into_string(),
                         path: Some(link.source.into_string()),
@@ -4710,6 +4718,7 @@ impl App {
                 if let Some((path, choices)) = entrypoints.get(name, &planned) {
                     listed.push(Listed {
                         package: package.to_owned(),
+                        version: version.clone(),
                         name: name.to_owned(),
                         path: path.map(|path| path.to_string()),
                         kind: choices.kind,
@@ -4718,11 +4727,109 @@ impl App {
                 }
             }
 
-            listed.sort_by(|a, b| a.name.cmp(&b.name));
             out.extend(listed);
         }
 
+        out.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.package.cmp(&b.package)));
         Ok(out)
+    }
+
+    /// The packages which have something by `name` that is run by it, which
+    /// are the ones that expose it or that it has been decided about in. Those
+    /// in `removed` are the ones where it is an automatic one which has been
+    /// removed.
+    async fn entry_owners(&self, name: &str) -> Result<(Vec<String>, Vec<String>)> {
+        let installs = self.db.installs().await?;
+
+        let packages = installs
+            .iter()
+            .map(|i| i.name.as_str())
+            .collect::<BTreeSet<_>>();
+
+        let mut owners = Vec::new();
+        let mut removed = Vec::new();
+
+        for package in packages {
+            let entrypoints = self.db.entrypoints(package).await?;
+
+            let mut has = entrypoints.explicit.iter().any(|entry| entry.name == name)
+                || entrypoints
+                    .modified
+                    .iter()
+                    .any(|entry| entry.name() == name);
+
+            if !has && let Some(install) = installs.iter().find(|i| i.name == package && i.active) {
+                has = self
+                    .db
+                    .exposed(install.id)
+                    .await?
+                    .iter()
+                    .any(|placed| placed.link.area == Area::Bin && placed.link.dest == name);
+            }
+
+            if has {
+                owners.push(package.to_owned());
+            } else if entrypoints.removed.contains(name) {
+                removed.push(package.to_owned());
+            }
+        }
+
+        Ok((owners, removed))
+    }
+
+    /// The package that what is run by `name` belongs to, which is `spec` if it
+    /// is given. Names are unique, so that is only needed if they have come to
+    /// be in several of them anyway.
+    pub async fn entry_package(&self, name: &str, spec: Option<&str>) -> Result<String> {
+        if let Some(spec) = spec {
+            let installs = self.package(spec).await?;
+            return Ok(installs
+                .first()
+                .map_or(spec, |i| i.name.as_str())
+                .to_owned());
+        }
+
+        let (mut owners, mut removed) = self.entry_owners(name).await?;
+
+        // What has been removed only counts if there is nothing else.
+        if owners.is_empty() {
+            owners = std::mem::take(&mut removed);
+        }
+
+        match owners.len() {
+            0 => {
+                let of = match self.find(name).await {
+                    Ok(installs) => installs.first().map(|i| i.name.clone()),
+                    Err(..) => None,
+                };
+
+                fail!(Message::NoEntrypoint {
+                    name: name.to_owned(),
+                    of
+                });
+            }
+            1 => Ok(owners.remove(0)),
+            _ => fail!(Message::SeveralEntrypoints {
+                name: name.to_owned(),
+                packages: owners
+            }),
+        }
+    }
+
+    /// Make sure that no other package than `package` has something run by
+    /// `name`, since it is what they are told apart by.
+    async fn check_unique(&self, package: &str, name: &str, option: &'static str) -> Result<()> {
+        let (owners, _) = self.entry_owners(name).await?;
+
+        if let Some(other) = owners.into_iter().find(|owner| owner != package) {
+            fail!(Message::EntrypointElsewhere {
+                name: name.to_owned(),
+                package: other,
+                option
+            });
+        }
+
+        Ok(())
     }
 
     /// Find the installs that are meant by `<name>[@<version>]`, where the name

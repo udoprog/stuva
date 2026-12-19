@@ -112,7 +112,7 @@ async fn to_another_home() {
     let saves = env.path("saves/game");
     let saves = saves.to_str().unwrap();
     let args = ["--wine", "mine", "--prefix", saves];
-    env.ok(&[&["entry", "edit", "game", "game"][..], &args].concat())
+    env.ok(&[&["entry", "edit", "game"][..], &args].concat())
         .await;
 
     let stored = env.stored();
@@ -135,7 +135,7 @@ async fn to_another_home() {
             &["list"][..],
             &["info", "tool"],
             &["info", "game"],
-            &["entry", "info", "game", "game"],
+            &["entry", "info", "game"],
             &["wine", "list"],
             &["cache", "list"],
         ] {
@@ -582,8 +582,7 @@ async fn warnings_are_told_once_when_corrected() {
         env.path("a.svg"),
         "<svg xmlns=\"http://www.w3.org/2000/svg\"/>\n",
     );
-    env.ok(&["entry", "edit", "apps", "app", "--icon", "a.svg"])
-        .await;
+    env.ok(&["entry", "edit", "app", "--icon", "a.svg"]).await;
 
     for path in env.fs.list(env.path("share/stuva/assets/apps")) {
         env.remove(&path);

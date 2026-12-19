@@ -40,8 +40,7 @@ async fn stows_and_names() {
     assert!(output.told("Stowed kit 1.0 (go, run)\n"), "{output:#?}");
     assert!(!output.stderr.contains("entry add"), "{output:#?}");
 
-    let expected =
-        "kit  go   script  explicit  tools/go.sh\nkit  run  link    explicit  tools/run\n";
+    let expected = "go   kit  1.0  script  explicit  tools/go.sh\nrun  kit  1.0  link    explicit  tools/run\n";
     assert_eq!(env.entries().await, expected);
     assert!(env.text("bin/go").contains("kit/1.0/tools/go.sh"));
     env.verifies().await;
@@ -54,6 +53,7 @@ async fn stows_and_names() {
     // It is remembered, so there is nothing more to tell an update.
     env.kit("2.0", KIT);
     env.ok(&["update"]).await;
+    let expected = expected.replace("kit  1.0", "kit  2.0");
     assert_eq!(env.entries().await, expected);
     assert!(env.text("bin/go").contains("kit/2.0/tools/go.sh"));
 
@@ -71,7 +71,7 @@ async fn names_along_with_automatic_ones() {
     assert!(output.told("Installed kit 1.0"), "{output:#?}");
     assert_eq!(
         env.entries().await,
-        "kit  kit  link  automatic  kit\nkit  run  link  explicit   tools/run\n"
+        "kit  kit  1.0  link  automatic  kit\nrun  kit  1.0  link  explicit   tools/run\n"
     );
 
     // Which go first, like they do otherwise.
@@ -225,7 +225,7 @@ async fn adds_to_what_is_installed() {
 
     let before = state(&env).await;
     let args = ["install", "owner/kit@v1.0", "--entry", "run=tools/other"];
-    env.fails_hinting(&args, "", &["use `stuva entry edit kit run` to change it"])
+    env.fails_hinting(&args, "", &["use `stuva entry edit run` to change it"])
         .await;
 
     // What somebody has removed is not linked to.
@@ -249,7 +249,12 @@ async fn does_not_take_what_belongs_to_others() {
 
     let install = ["install", "owner/kit", "--stow", "--entry"];
     let args = [&install[..], &["tool=tools/run", "--force"]].concat();
-    env.fails(&args, "belongs to tool").await;
+    env.fails_hinting(
+        &args,
+        "tool already is an entrypoint of tool",
+        &["use --entry <name>=<path> to run it by another name"],
+    )
+    .await;
     let args = [&install[..], &["mine=tools/run"]].concat();
     env.fails_hinting(&args, "exists", &["use --force to replace what exists"])
         .await;
@@ -276,7 +281,10 @@ async fn names_what_has_moved() {
     env.ok(&[&args[..], &["--allow-missing", "run"]].concat())
         .await;
     assert_eq!(env.bin(), pairs(&[("run", "kit/2.0/bin2/run")]));
-    assert_eq!(env.entries().await, "kit  run  link  explicit  bin2/run\n");
+    assert_eq!(
+        env.entries().await,
+        "run  kit  2.0  link  explicit  bin2/run\n"
+    );
 }
 
 #[tokio::test]

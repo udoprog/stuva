@@ -307,7 +307,7 @@ async fn kinds_are_worked_out() {
 
     assert_eq!(
         env.entries().await,
-        "kit  app  wine    explicit  extra/app.exe\nkit  go   script  explicit  tools/go.sh\nkit  run  link    explicit  tools/run\n"
+        "app  kit  1.0  wine    explicit  extra/app.exe\ngo   kit  1.0  script  explicit  tools/go.sh\nrun  kit  1.0  link    explicit  tools/run\n"
     );
 
     let output = env.ok(&["info", "kit"]).await;
@@ -335,11 +335,11 @@ async fn kinds_are_worked_out() {
     }
 
     let args = ["entry", "add", "kit", "extra/app.exe", "--no-desktop"];
-    env.fails_hinting(&args, "", &["use `stuva entry edit kit app` to change it"])
+    env.fails_hinting(&args, "", &["use `stuva entry edit app` to change it"])
         .await;
     assert!(env.exists(&desktop));
 
-    env.ok(&["entry", "remove", "kit", "app"]).await;
+    env.ok(&["entry", "remove", "app"]).await;
     assert_eq!(env.commands(), ["go", "run"]);
 
     // Along with the last version.
@@ -358,11 +358,11 @@ async fn capabilities_are_only_on_linux() {
     env.ok(&["install", "owner/kit", "--stow", "--entry", "tools/run"])
         .await;
 
-    let edit = ["entry", "edit", "kit", "run", "--capabilities"];
+    let edit = ["entry", "edit", "run", "--capabilities"];
     let expected = "there only are capabilities on Linux, so run can't have any";
     env.fails(&[&edit[..], &["cap_net_raw"]].concat(), expected)
         .await;
-    let output = env.ok(&["entry", "info", "kit", "run"]).await.stdout;
+    let output = env.ok(&["entry", "info", "run"]).await.stdout;
     assert!(!output.contains("capabilities"), "{output}");
 }
 
@@ -412,8 +412,13 @@ async fn explains_what_can_not_be_run() {
         &["leave out which one it is"],
     )
     .await;
-    env.fails(&["entry", "remove", "kit", "run"], "does not have any")
-        .await;
+    env.fails(
+        &["entry", "remove", "run"],
+        "there is no entrypoint called run",
+    )
+    .await;
+    let args = ["entry", "remove", "run", "--package", "kit"];
+    env.fails(&args, "does not have any").await;
     assert!(env.bin().is_empty());
 
     // Unless the user knows better.
@@ -439,8 +444,8 @@ async fn go_before_automatic_ones() {
     env.ok(&["install", "owner/kit"]).await;
     env.release("tool", "1.0");
     env.ok(&["install", "owner/tool"]).await;
-    let automatic = "kit   kit   link  automatic  kit\n";
-    let tool = "tool  tool  link  automatic  tool\n";
+    let automatic = "kit   kit   1.0  link  automatic  kit\n";
+    let tool = "tool  tool  1.0  link  automatic  tool\n";
     assert_eq!(env.entries().await, format!("{automatic}{tool}"));
 
     let args = ["entry", "add", "kit", "tools/run", "--as", "kit"];
@@ -451,7 +456,7 @@ async fn go_before_automatic_ones() {
     );
     assert_eq!(
         env.ok(&["entry", "list", "kit"]).await.stdout,
-        "kit  kit  link  explicit  tools/run\n"
+        "kit  kit  1.0  link  explicit  tools/run\n"
     );
 
     env.kit("2.0", &["kit", "tools/run"]);
@@ -459,7 +464,7 @@ async fn go_before_automatic_ones() {
     let tool = ("tool", "tool/1.0/tool");
     assert_eq!(env.bin(), pairs(&[("kit", "kit/2.0/tools/run"), tool]));
 
-    let output = env.ok(&["entry", "remove", "kit", "kit"]).await;
+    let output = env.ok(&["entry", "remove", "kit"]).await;
     assert!(
         output
             .stderr
@@ -469,8 +474,8 @@ async fn go_before_automatic_ones() {
     assert_eq!(env.bin(), pairs(&[("kit", "kit/2.0/kit"), tool]));
 
     // Automatic ones stay removed, whichever version it is.
-    env.ok(&["entry", "remove", "kit", "kit"]).await;
-    env.fails(&["entry", "remove", "kit", "kit"], "is not an entrypoint")
+    env.ok(&["entry", "remove", "kit"]).await;
+    env.fails(&["entry", "remove", "kit"], "is not an entrypoint")
         .await;
     assert_eq!(env.bin(), pairs(&[tool]));
     let output = env.ok(&["info", "kit"]).await;
@@ -484,13 +489,17 @@ async fn go_before_automatic_ones() {
 
     // Neither those of others nor what someone else has put there is replaced.
     let args = ["entry", "add", "kit", "kit", "--as", "tool", "--force"];
-    env.fails(&args, "belongs to tool").await;
+    env.fails(&args, "tool already is an entrypoint of tool")
+        .await;
     env.put(env.path("bin/mine"), b"mine");
     let args = ["entry", "add", "kit", "kit", "--as", "mine"];
     env.fails_hinting(&args, "exists", &["use --force to replace what exists"])
         .await;
     assert_eq!(env.read(env.path("bin/mine")), b"mine");
-    assert_eq!(env.entries().await, "tool  tool  link  automatic  tool\n");
+    assert_eq!(
+        env.entries().await,
+        "tool  tool  1.0  link  automatic  tool\n"
+    );
     env.ok(&[&args[..], &["--force"]].concat()).await;
     assert_eq!(env.bin(), pairs(&[("mine", "kit/3.0/kit"), tool]));
 }
@@ -518,8 +527,7 @@ async fn menu_goes_by_the_name() {
     runs("drink");
     runs("vodka-launcher");
 
-    env.ok(&["entry", "remove", "vodka", "vodka-launcher"])
-        .await;
+    env.ok(&["entry", "remove", "vodka-launcher"]).await;
     runs("drink");
     assert!(!env.exists(env.path(crate::DESKTOP)));
     assert!(!env.exists(env.path(crate::ICON)));
@@ -572,6 +580,8 @@ async fn updates_do_not_lose_any() {
         output.hints().iter().any(|h| h.starts_with(hint)),
         "{output:#?}"
     );
+    // Where only the version of the other one has changed.
+    let before = before.replace("tool  1.0", "tool  2.0");
     assert_eq!(env.entries().await, before);
     assert!(env.text("bin/go.sh").contains("kit/1.1/tools/go.sh"));
     assert!(!env.exists(env.package("kit/2.0")));
@@ -668,8 +678,7 @@ async fn what_changes_into_something_else() {
     release("3.0", Item::File("x/run", b"text"));
     env.fails(&["update"], "run: x/run is not a program").await;
 
-    env.ok(&["entry", "edit", "kit", "run", "--kind", "link"])
-        .await;
+    env.ok(&["entry", "edit", "run", "--kind", "link"]).await;
     env.ok(&["update"]).await;
     assert_eq!(env.read(env.path("bin/run")), b"text");
 }
@@ -683,7 +692,8 @@ async fn without_a_version_in_use() {
     env.ok(&["remove", "kit@2.0"]).await;
     assert!(env.bin().is_empty());
 
-    assert!(env.entries().await.contains("kit  run    -  explicit"));
+    let entries = env.entries().await;
+    assert!(entries.contains("run    kit  -  -  explicit"), "{entries}");
     let args = ["entry", "add", "kit", "tools/other"];
     let hint = "use one of them first with `stuva use kit@<version>`";
     env.fails_hinting(&args, "only installed: 1.0", &[hint])
@@ -700,13 +710,13 @@ async fn broken_ones_do_not_get_in_the_way() {
     env.remove(env.package("kit/1.0/extra/app.exe"));
 
     // Those that are left are not forgotten by changing another one.
-    let output = env.ok(&["entry", "remove", "kit", "run"]).await;
+    let output = env.ok(&["entry", "remove", "run"]).await;
     assert!(
         output.stderr.contains("app is not exposed for now"),
         "{output:#?}"
     );
     assert_eq!(env.commands(), ["go.sh"]);
-    assert!(env.entries().await.contains("kit  app"));
+    assert!(env.entries().await.contains("app    kit"));
 
     env.ok(&["install", "owner/kit", "--force"]).await;
     assert_eq!(env.commands(), ["app", "go.sh"]);
@@ -768,10 +778,39 @@ async fn failing_to_add_is_undone() {
 
 #[tokio::test]
 async fn failing_to_remove_is_undone() {
-    failing(&["entry", "remove", "kit", "app"]).await;
+    failing(&["entry", "remove", "app"]).await;
 }
 
 #[tokio::test]
 async fn failing_to_update_keeps_them() {
     failing(&["update", "--allow-missing", "run"]).await;
+}
+
+/// What things are run by is what they are told apart by, so no two packages
+/// can have the same, even if one of them is not exposed.
+#[tokio::test]
+async fn names_are_unique() {
+    let env = Env::new().await;
+    env.release("tool", "1.0");
+    env.ok(&["install", "owner/tool"]).await;
+    env.stowed().await;
+    let before = env.entries().await;
+
+    let taken = "tool already is an entrypoint of tool";
+    let args = ["entry", "add", "kit", "tools/other", "--as", "tool"];
+    env.fails_hinting(&args, taken, &["use --as to run it by another name"])
+        .await;
+    env.fails(&["entry", "edit", "run", "--as", "tool"], taken)
+        .await;
+    assert_eq!(env.entries().await, before);
+
+    // So that only the name is needed to change one.
+    env.ok(&["entry", "edit", "run", "--as", "kit-run"]).await;
+    env.ok(&["entry", "remove", "tool"]).await;
+    let entries = env.entries().await;
+    assert!(entries.contains("kit-run  kit"), "{entries}");
+    assert!(
+        !entries.lines().any(|l| l.starts_with("tool ")),
+        "{entries}"
+    );
 }

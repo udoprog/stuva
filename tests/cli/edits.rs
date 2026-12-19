@@ -80,8 +80,7 @@ async fn updating_and_switching() {
     let output = run(&env, &["use", "tool@1.0"]).await;
     tells(&output, "Using tool 1.0", "");
 
-    env.ok(&["entry", "edit", "tool", "other", "--as", "o"])
-        .await;
+    env.ok(&["entry", "edit", "other", "--as", "o"]).await;
     env.tool("3.0", &["bin/tool", ENTRY]);
     let output = run(&env, &["update", "--allow-missing", "o"]).await;
     let notes = output.notes();
@@ -99,7 +98,7 @@ async fn generated_text() {
     let env = installed().await;
 
     // What is in it is not to be trusted.
-    let args = ["entry", "edit", "tool", "tool", "--title", "T\x1b[1m"];
+    let args = ["entry", "edit", "tool", "--title", "T\x1b[1m"];
     let output = run(&env, &args).await;
     let expected = "  title of tool: default -> T\u{fffd}[1m
   changed desktop entry /root/share/applications/org.example.Tool.desktop
@@ -115,7 +114,7 @@ async fn generated_text() {
 ";
     tells(&output, "Changed tool", expected);
 
-    let output = run(&env, &["entry", "edit", "tool", "tool", "--as", "t"]).await;
+    let output = run(&env, &["entry", "edit", "tool", "--as", "t"]).await;
     let expected = "  name of tool: tool -> t
   changed desktop entry /root/share/applications/org.example.Tool.desktop
     @@ -2,9 +2,9 @@
@@ -135,13 +134,13 @@ async fn generated_text() {
 ";
     tells(&output, "Changed tool to t", expected);
 
-    let output = run(&env, &["entry", "edit", "tool", "t", "--no-desktop"]).await;
+    let output = run(&env, &["entry", "edit", "t", "--no-desktop"]).await;
     let expected = "  desktop of t: yes -> no
   removed desktop entry /root/share/applications/org.example.Tool.desktop
 ";
     tells(&output, "Changed t", expected);
 
-    let output = run(&env, &["entry", "edit", "tool", "t", "--reset"]).await;
+    let output = run(&env, &["entry", "edit", "t", "--reset"]).await;
     let expected = "  name of t: t -> tool
   desktop of tool: no -> yes
   title of tool: T\u{fffd}[1m -> default
@@ -160,7 +159,7 @@ async fn links() {
     let expected = "  entrypoint o: none -> bin/other\n  created link /root/bin/o\n";
     tells(&run(&env, &args).await, "Added o", expected);
 
-    let args = ["entry", "edit", "tool", "o", "--path", "bin/tool"];
+    let args = ["entry", "edit", "o", "--path", "bin/tool"];
     let expected = "  path of o: bin/other -> bin/tool
   changed link /root/bin/o
     - ../share/stuva/packages/tool/current/bin/other
@@ -172,11 +171,11 @@ async fn links() {
     tells(&run(&env, &args).await, "already is like that", "");
 
     let expected = "  entrypoint o: bin/tool -> none\n  removed link /root/bin/o\n";
-    let output = run(&env, &["entry", "remove", "tool", "o"]).await;
+    let output = run(&env, &["entry", "remove", "o"]).await;
     tells(&output, "Removed o", expected);
 
     let expected = "  entrypoint other: bin/other -> none\n  removed link /root/bin/other\n";
-    let output = run(&env, &["entry", "remove", "tool", "other"]).await;
+    let output = run(&env, &["entry", "remove", "other"]).await;
     tells(&output, "Removed other", expected);
 }
 
@@ -188,7 +187,7 @@ async fn left_alone() {
     env.remove(env.path("bin/other"));
     env.put(env.path("bin/other"), b"mine\n");
 
-    let output = run(&env, &["entry", "remove", "tool", "other"]).await;
+    let output = run(&env, &["entry", "remove", "other"]).await;
     let warnings = output.warnings();
     let alone = "leaving /root/bin/other alone";
     assert!(warnings.iter().any(|w| w.starts_with(alone)), "{output:#?}");
@@ -252,9 +251,9 @@ async fn quiet() {
     let env = installed().await;
 
     for option in ["-q", "--quiet"] {
-        let args = ["entry", "edit", "tool", "tool", "--title", "x", option];
+        let args = ["entry", "edit", "tool", "--title", "x", option];
         run(&env, &args).await.only_line();
-        env.ok(&["entry", "edit", "tool", "tool", "--reset"]).await;
+        env.ok(&["entry", "edit", "tool", "--reset"]).await;
     }
 }
 
@@ -264,8 +263,8 @@ async fn failing() {
     let mut failures = 0;
 
     for args in [
-        &["entry", "edit", "tool", "tool", "--as", "t", "--title", "T"][..],
-        &["entry", "remove", "tool", "tool"],
+        &["entry", "edit", "tool", "--as", "t", "--title", "T"][..],
+        &["entry", "remove", "tool"],
         &["install", "owner/tool", "--stow"],
     ] {
         for after in 0..80 {
@@ -294,7 +293,7 @@ async fn failing() {
 
     let env = installed().await;
     env.put(env.path("bin/mine"), b"mine");
-    let args = ["entry", "edit", "tool", "tool", "--as", "mine"];
+    let args = ["entry", "edit", "tool", "--as", "mine"];
     let output = env
         .fails_hinting(&args, "", &["use --force to replace what exists"])
         .await;

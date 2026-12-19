@@ -14,8 +14,7 @@ async fn native_binary_promotes_to_wrapper_and_reverts() {
     let env = Env::new().await;
     env.release("tool", "1.0");
     env.ok(&["install", "owner/tool"]).await;
-    env.ok(&["entry", "edit", "tool", "tool", "--desktop"])
-        .await;
+    env.ok(&["entry", "edit", "tool", "--desktop"]).await;
 
     // Starts as a symlink.
     assert_eq!(
@@ -36,7 +35,6 @@ async fn native_binary_promotes_to_wrapper_and_reverts() {
         .ok(&[
             "entry",
             "edit",
-            "tool",
             "tool",
             "--env",
             "FOO=bar baz",
@@ -72,7 +70,7 @@ async fn native_binary_promotes_to_wrapper_and_reverts() {
     assert_eq!(env.text("share/applications/tool.desktop"), desktop_before);
 
     // Info displays env vars and hints to remove them.
-    let info = env.ok(&["entry", "info", "tool", "tool"]).await.stdout;
+    let info = env.ok(&["entry", "info", "tool"]).await.stdout;
     assert!(info.contains("  kind      script\n"), "{info}");
     assert!(
         info.contains("  env\n    EMPTY=\n    FOO=bar baz\n"),
@@ -85,7 +83,6 @@ async fn native_binary_promotes_to_wrapper_and_reverts() {
     env.ok(&[
         "entry",
         "edit",
-        "tool",
         "tool",
         "--env",
         "FOO=it's $HOME=1",
@@ -100,7 +97,7 @@ async fn native_binary_promotes_to_wrapper_and_reverts() {
 
     // Setting the exact same value again is a no-op.
     let same = env
-        .ok(&["entry", "edit", "tool", "tool", "--env", "EXTRA=yes"])
+        .ok(&["entry", "edit", "tool", "--env", "EXTRA=yes"])
         .await;
     assert!(same.stderr.contains("already is like that"), "{same:#?}");
 
@@ -108,7 +105,6 @@ async fn native_binary_promotes_to_wrapper_and_reverts() {
     env.ok(&[
         "entry",
         "edit",
-        "tool",
         "tool",
         "--unset-env",
         "EMPTY",
@@ -122,12 +118,12 @@ async fn native_binary_promotes_to_wrapper_and_reverts() {
     assert!(script.contains("FOO="), "{script}");
 
     // Info hints the only remaining variable name.
-    let info = env.ok(&["entry", "info", "tool", "tool"]).await.stdout;
+    let info = env.ok(&["entry", "info", "tool"]).await.stdout;
     assert!(info.contains("--unset-env FOO"), "{info}");
 
     // Unsetting a missing variable is a no-op.
     let missing = env
-        .ok(&["entry", "edit", "tool", "tool", "--unset-env", "NOPE"])
+        .ok(&["entry", "edit", "tool", "--unset-env", "NOPE"])
         .await;
     assert!(
         missing.stderr.contains("already is like that"),
@@ -135,7 +131,7 @@ async fn native_binary_promotes_to_wrapper_and_reverts() {
     );
 
     // Removing the last variable reverts back to a symlink!
-    env.ok(&["entry", "edit", "tool", "tool", "--unset-env", "FOO"])
+    env.ok(&["entry", "edit", "tool", "--unset-env", "FOO"])
         .await;
     assert_eq!(
         env.fs
@@ -144,14 +140,14 @@ async fn native_binary_promotes_to_wrapper_and_reverts() {
             .kind(),
         Kind::Symlink
     );
-    let info = env.ok(&["entry", "info", "tool", "tool"]).await.stdout;
+    let info = env.ok(&["entry", "info", "tool"]).await.stdout;
     assert!(info.contains("  kind      link\n"), "{info}");
     assert!(!info.contains("  env\n"), "{info}");
     assert!(!info.contains("--unset-env"), "{info}");
     assert!(!info.contains("--no-env"), "{info}");
 
     // --no-env when already empty is a no-op.
-    let noop = env.ok(&["entry", "edit", "tool", "tool", "--no-env"]).await;
+    let noop = env.ok(&["entry", "edit", "tool", "--no-env"]).await;
     assert!(noop.stderr.contains("already is like that"), "{noop:#?}");
 }
 
@@ -166,7 +162,6 @@ async fn replace_reset_and_dry_run() {
         .ok(&[
             "entry",
             "edit",
-            "tool",
             "tool",
             "--env",
             "A=1",
@@ -189,11 +184,9 @@ async fn replace_reset_and_dry_run() {
     );
 
     // Apply, then replace all with --no-env --env.
-    env.ok(&[
-        "entry", "edit", "tool", "tool", "--env", "A=1", "--env", "B=2",
-    ])
-    .await;
-    env.ok(&["entry", "edit", "tool", "tool", "--no-env", "--env", "C=3"])
+    env.ok(&["entry", "edit", "tool", "--env", "A=1", "--env", "B=2"])
+        .await;
+    env.ok(&["entry", "edit", "tool", "--no-env", "--env", "C=3"])
         .await;
     let script = env.text("bin/tool");
     assert!(!script.contains("A="), "{script}");
@@ -201,14 +194,14 @@ async fn replace_reset_and_dry_run() {
     assert!(script.contains("C='3' \\\n"), "{script}");
 
     // --reset --env resets everything and applies only the new env.
-    env.ok(&["entry", "edit", "tool", "tool", "--reset", "--env", "D=4"])
+    env.ok(&["entry", "edit", "tool", "--reset", "--env", "D=4"])
         .await;
     let script = env.text("bin/tool");
     assert!(!script.contains("C="), "{script}");
     assert!(script.contains("D='4' \\\n"), "{script}");
 
     // --reset alone clears env and reverts to symlink.
-    env.ok(&["entry", "edit", "tool", "tool", "--reset"]).await;
+    env.ok(&["entry", "edit", "tool", "--reset"]).await;
     assert_eq!(
         env.fs
             .symlink_metadata(env.path("bin/tool"))
@@ -280,7 +273,6 @@ async fn wine_and_wine_script_with_env() {
     env.ok(&[
         "entry",
         "edit",
-        "mix",
         "launch.sh",
         "--kind",
         "wine-script",
@@ -304,7 +296,6 @@ async fn wine_and_wine_script_with_env() {
         "entry",
         "edit",
         "vodka",
-        "vodka",
         "--env",
         "WINEDLLOVERRIDES=d3d11=n,b",
     ])
@@ -319,8 +310,7 @@ async fn wine_and_wine_script_with_env() {
     assert!(wine_script.contains("stuva_exec "), "{wine_script}");
 
     // Clearing env removes the stuva_exec helper again.
-    env.ok(&["entry", "edit", "vodka", "vodka", "--no-env"])
-        .await;
+    env.ok(&["entry", "edit", "vodka", "--no-env"]).await;
     let wine_script = env.text("bin/vodka");
     assert!(!wine_script.contains("stuva_exec"), "{wine_script}");
 }
@@ -328,13 +318,12 @@ async fn wine_and_wine_script_with_env() {
 #[tokio::test]
 async fn rejects_invalid_vars_and_env_on_link() {
     for bad in ["NO_EQUALS", "=value", "1BAD=x", "BAD-NAME=x", "BAD NAME=x"] {
-        let parsed = Opts::try_parse_from(["stuva", "entry", "edit", "tool", "tool", "--env", bad]);
+        let parsed = Opts::try_parse_from(["stuva", "entry", "edit", "tool", "--env", bad]);
         assert!(parsed.is_err(), "{bad} should fail to parse");
     }
 
     for bad in ["", "1BAD", "BAD-NAME"] {
-        let parsed =
-            Opts::try_parse_from(["stuva", "entry", "edit", "tool", "tool", "--unset-env", bad]);
+        let parsed = Opts::try_parse_from(["stuva", "entry", "edit", "tool", "--unset-env", bad]);
         assert!(parsed.is_err(), "{bad} should fail to parse");
     }
 
@@ -343,7 +332,6 @@ async fn rejects_invalid_vars_and_env_on_link() {
         "stuva",
         "entry",
         "edit",
-        "tool",
         "tool",
         "--no-env",
         "--unset-env",
@@ -357,40 +345,33 @@ async fn rejects_invalid_vars_and_env_on_link() {
 
     // --kind link + --env rejected on edit.
     env.fails(
-        &[
-            "entry", "edit", "tool", "tool", "--kind", "link", "--env", "A=1",
-        ],
+        &["entry", "edit", "tool", "--kind", "link", "--env", "A=1"],
         "is linked to directly because of --kind link, so it can't set environment variables",
     )
     .await;
 
     // Setting --kind link first, then --env later, is also rejected.
-    env.ok(&["entry", "edit", "tool", "tool", "--kind", "link"])
-        .await;
+    env.ok(&["entry", "edit", "tool", "--kind", "link"]).await;
     env.fails(
-        &["entry", "edit", "tool", "tool", "--env", "A=1"],
+        &["entry", "edit", "tool", "--env", "A=1"],
         "is linked to directly because of --kind link, so it can't set environment variables",
     )
     .await;
 
     // Switching to --kind script allows it.
-    env.ok(&[
-        "entry", "edit", "tool", "tool", "--kind", "script", "--env", "A=1",
-    ])
-    .await;
+    env.ok(&["entry", "edit", "tool", "--kind", "script", "--env", "A=1"])
+        .await;
 
     // Switching back to --kind link while env is still set is rejected.
     env.fails(
-        &["entry", "edit", "tool", "tool", "--kind", "link"],
+        &["entry", "edit", "tool", "--kind", "link"],
         "is linked to directly because of --kind link, so it can't set environment variables",
     )
     .await;
 
     // Clearing env at the same time as --kind link succeeds.
-    env.ok(&[
-        "entry", "edit", "tool", "tool", "--kind", "link", "--no-env",
-    ])
-    .await;
+    env.ok(&["entry", "edit", "tool", "--kind", "link", "--no-env"])
+        .await;
     assert_eq!(
         env.fs
             .symlink_metadata(env.path("bin/tool"))
@@ -414,8 +395,7 @@ async fn persists_across_update_use_rename_and_move() {
     let mut env = Env::new().await;
     env.release("tool", "1.0");
     env.ok(&["install", "owner/tool"]).await;
-    env.ok(&["entry", "edit", "tool", "tool", "--env", "FOO=bar"])
-        .await;
+    env.ok(&["entry", "edit", "tool", "--env", "FOO=bar"]).await;
 
     // Update to 2.0 preserves env.
     env.release("tool", "2.0");
@@ -461,7 +441,6 @@ async fn works_with_capabilities_on_native_binary() {
                 "entry",
                 "edit",
                 "captool",
-                "captool",
                 "--env",
                 "FOO=bar",
                 "--capabilities",
@@ -473,10 +452,7 @@ async fn works_with_capabilities_on_native_binary() {
     assert!(output.ok, "{output:#?}");
 
     assert!(env.text("bin/captool").contains("FOO='bar' \\\n"));
-    let info = env
-        .ok(&["entry", "info", "captool", "captool"])
-        .await
-        .stdout;
+    let info = env.ok(&["entry", "info", "captool"]).await.stdout;
     assert!(
         info.contains("  allowed   cap_net_raw, as chosen\n"),
         "{info}"

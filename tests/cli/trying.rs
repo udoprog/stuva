@@ -349,11 +349,11 @@ async fn entrypoints() {
     assert!(output.says("icon of m: default -> "), "{output:#?}");
 
     for args in [
-        &["entry", "edit", "tool", "m", "--title", "More"][..],
-        &["entry", "edit", "tool", "tool", "--as", "t"],
-        &["entry", "edit", "tool", "t", "--reset"],
-        &["entry", "remove", "tool", "tool"],
-        &["entry", "remove", "tool", "m"],
+        &["entry", "edit", "m", "--title", "More"][..],
+        &["entry", "edit", "tool", "--as", "t"],
+        &["entry", "edit", "t", "--reset"],
+        &["entry", "remove", "tool"],
+        &["entry", "remove", "m"],
     ] {
         let output = env.does(args).await;
         assert!(output.ok, "{output:#?}");
@@ -408,7 +408,7 @@ async fn removing() {
     let prefix = env.path("share/stuva/prefixes/vodka/wine/drive_c/save");
     env.put(&prefix, "save");
     env.put(env.path("icon.png"), icon(1).1);
-    env.ok(&["entry", "edit", "vodka", "vodka", "--icon", "icon.png"])
+    env.ok(&["entry", "edit", "vodka", "--icon", "icon.png"])
         .await;
 
     env.put(env.unpacked("tool/1.0/bin/tool"), "changed");
@@ -525,10 +525,7 @@ async fn assets() {
     for (args, is_ok) in [
         (&["asset", "add", "a.png"][..], true),
         (&["asset", "add", "b.png", "--as", "a"], false),
-        (
-            &["entry", "edit", "tool", "tool", "--desktop", "--icon", "a"],
-            true,
-        ),
+        (&["entry", "edit", "tool", "--desktop", "--icon", "a"], true),
         (&["asset", "edit", "a", "--as", "b"], true),
         (&["asset", "edit", "b", "--path", "b.png"], true),
         (&["asset", "rm", "b"], false),

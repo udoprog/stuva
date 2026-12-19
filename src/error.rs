@@ -459,6 +459,12 @@ pub(crate) enum Message {
     },
     #[message("{target} already is an entrypoint of {package}")]
     EntrypointTaken { target: String, package: String },
+    #[message("{name} already is an entrypoint of {package}")]
+    EntrypointElsewhere {
+        name: String,
+        package: String,
+        option: &'static str,
+    },
     #[message("{target} can't be run, since {reason}")]
     NothingToRun {
         target: String,
@@ -938,9 +944,8 @@ impl Message {
                 true => format!("use --entry <name>={path} to tell what to run it by"),
                 false => String::from("use --as to tell what to run it by"),
             }],
-            Self::AlreadyEntrypoint { name, package, .. } => vec![format!(
-                "use `stuva entry edit {} {}` to change it",
-                argument(package),
+            Self::AlreadyEntrypoint { name, .. } => vec![format!(
+                "use `stuva entry edit {}` to change it",
                 argument(name)
             )],
             Self::NotRunnable { installing, .. } => hint(match installing {
@@ -950,6 +955,10 @@ impl Message {
             Self::EntrypointTaken { .. } => {
                 hint("use --as with another name or change that one first")
             }
+            Self::EntrypointElsewhere { option, .. } => vec![match *option {
+                "--entry" => String::from("use --entry <name>=<path> to run it by another name"),
+                option => format!("use {option} to run it by another name"),
+            }],
             Self::NothingToRun { has_kind, .. } => hint(match has_kind {
                 true => "use --path to tell what to run instead",
                 false => "use --path to tell what to run instead, or --kind how to run it anyway",
@@ -1006,9 +1015,8 @@ impl Message {
             Self::NotClassified { name, .. } => {
                 vec![format!("see `stuva info {}` for what has", argument(name))]
             }
-            Self::WouldLose { entry, package, .. } => vec![format!(
-                "remove it first with `stuva entry remove {} {}`",
-                argument(package),
+            Self::WouldLose { entry, .. } => vec![format!(
+                "remove it first with `stuva entry remove {}`",
                 argument(entry)
             )],
             Self::WhichFiles { name, .. } => vec![format!(
@@ -1111,9 +1119,8 @@ impl Message {
                 ),
                 None => String::from("see `stuva entry list` for what there is"),
             }],
-            Self::EntrypointRemoved { name, package } => vec![format!(
-                "use `stuva entry edit {} {} --reset` to get it back",
-                argument(package),
+            Self::EntrypointRemoved { name, .. } => vec![format!(
+                "use `stuva entry edit {} --reset` to get it back",
                 argument(name)
             )],
             Self::NotAnEntrypoint { package, .. } => vec![format!(
@@ -1155,12 +1162,11 @@ impl Message {
                 argument(name)
             )],
             Self::NothingToDecide { .. } => hint("leave out the options to look at it"),
-            Self::SeveralEntrypoints { name, packages } => {
+            Self::SeveralEntrypoints { packages, .. } => {
                 let packages = packages.iter().map(|package| {
                     format!(
-                        "use `stuva entry info {} {}` for the one in {package}",
-                        argument(package),
-                        argument(name)
+                        "use --package {} for the one in {package}",
+                        argument(package)
                     )
                 });
                 packages.collect()

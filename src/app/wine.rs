@@ -223,7 +223,7 @@ impl App {
 
                 hint!(
                     scope,
-                    "run something with it by using `stuva entry edit <package> <name> --wine {}`",
+                    "run something with it by using `stuva entry edit <name> --wine {}`",
                     argument(&wine.name)
                 );
 
@@ -261,8 +261,7 @@ impl App {
                     scope.note(format_args!("{name} in {package} still is run with {path}"));
                     hint!(
                         scope,
-                        "use `stuva entry edit {} {} --wine {RUNNERS}` to change that",
-                        argument(&package),
+                        "use `stuva entry edit {} --wine {RUNNERS}` to change that",
                         argument(&name)
                     );
                 }

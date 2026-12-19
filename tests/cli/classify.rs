@@ -139,7 +139,7 @@ async fn icons() {
     assert!(!env.exists(env.path(THEMED)));
     assert!(env.menu_icon().ends_with("stuva/icons/ed.svg"));
 
-    let entry = ["entry", "edit", "ed", "ed", "--icon", "mine.svg"];
+    let entry = ["entry", "edit", "ed", "--icon", "mine.svg"];
     env.put(env.path("mine.svg"), SVG);
     env.ok(&entry).await;
     let output = env.classify(&["art/new.svg", "--as", "icon"]).await;
@@ -213,7 +213,7 @@ async fn programs() {
     assert_eq!(env.line("entry", "lib/worker").await.unwrap(), expected);
 
     // It can be changed like any other that is automatic.
-    let edit = ["entry", "edit", "ed", "worker", "--as", "w"];
+    let edit = ["entry", "edit", "worker", "--as", "w"];
     env.ok(&edit).await;
     assert_eq!(env.commands(), ["ed", "w"]);
 
@@ -224,16 +224,16 @@ async fn programs() {
         env.fails(&args, expected).await;
     }
 
-    env.ok(&["entry", "remove", "ed", "w"]).await;
+    env.ok(&["entry", "remove", "w"]).await;
     let output = env.classify(&["lib/worker", "--reset"]).await;
     assert!(
         output.says("nothing that is exposed is different"),
         "{output:#?}"
     );
     let output = env.classify(&["lib/worker", "--as", "entry"]).await;
-    let hint = "use `stuva entry edit ed worker --reset` to get it back";
+    let hint = "use `stuva entry edit worker --reset` to get it back";
     assert!(output.hints().contains(&hint), "{output:#?}");
-    env.ok(&["entry", "edit", "ed", "worker", "--reset"]).await;
+    env.ok(&["entry", "edit", "worker", "--reset"]).await;
     assert_eq!(env.commands(), ["ed", "worker"]);
 
     // What depends on a program goes with it, other than what the user named.
@@ -661,16 +661,16 @@ async fn entrypoints_make_everything_again() {
 
     for (args, expected) in [
         // The desktop entry runs it by its name, which its icon goes by too.
-        (&["edit", "ed", "ed", "--as", "e"][..], "Exec=/root/bin/e\n"),
-        (&["edit", "ed", "e", "--title", "E"], "Name=E\n"),
-        (&["edit", "ed", "e", "--icon", "mine.svg"], "Icon=stuva-e\n"),
+        (&["edit", "ed", "--as", "e"][..], "Exec=/root/bin/e\n"),
+        (&["edit", "e", "--title", "E"], "Name=E\n"),
+        (&["edit", "e", "--icon", "mine.svg"], "Icon=stuva-e\n"),
         (
-            &["edit", "ed", "e", "--reset", "--path", "lib/worker"],
+            &["edit", "e", "--reset", "--path", "lib/worker"],
             "Exec=/root/bin/ed\n",
         ),
-        (&["edit", "ed", "ed", "--reset"], "Exec=/root/bin/ed\n"),
+        (&["edit", "ed", "--reset"], "Exec=/root/bin/ed\n"),
         (&["add", "ed", "lib/worker"], "Exec=/root/bin/ed\n"),
-        (&["remove", "ed", "worker"], "Exec=/root/bin/ed\n"),
+        (&["remove", "worker"], "Exec=/root/bin/ed\n"),
     ] {
         env.ok(&[&["entry"], args].concat()).await;
         let text = env.text(OWN);
@@ -678,7 +678,7 @@ async fn entrypoints_make_everything_again() {
         is_up_to_date(&env, "ed").await;
     }
 
-    env.ok(&["entry", "remove", "ed", "ed"]).await;
+    env.ok(&["entry", "remove", "ed"]).await;
     assert!(!env.exists(env.path(OWN)));
     assert!(env.fs.list(env.path("share/stuva/icons")).is_empty());
     is_up_to_date(&env, "ed").await;
@@ -690,7 +690,7 @@ async fn stowing_makes_everything_again() {
     env.classify(&["art/new.svg", "--as", "icon"]).await;
     env.ok(&["entry", "add", "ed", "bin/ed", "--as", "mine"])
         .await;
-    env.ok(&["entry", "edit", "ed", "mine", "--desktop"]).await;
+    env.ok(&["entry", "edit", "mine", "--desktop"]).await;
     let before = exposed(&env);
 
     // The icon is for whatever is in the menu.
@@ -755,8 +755,7 @@ async fn nothing_depends_on_what_wine_is_called() {
 
     let wine = env.runnable("/opt/mine/bin/wine");
     env.ok(&["wine", "add", &wine, "--as", "mine"]).await;
-    env.ok(&["entry", "edit", "vodka", "vodka", "--wine", "mine"])
-        .await;
+    env.ok(&["entry", "edit", "vodka", "--wine", "mine"]).await;
     assert!(
         env.text("bin/vodka")
             .contains("chosen='/opt/mine/bin/wine'")

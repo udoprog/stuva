@@ -101,12 +101,8 @@ impl Capable {
 }
 
 /// The command which chooses the capabilities of a program.
-pub fn choose(package: &str, name: &str, option: &str) -> String {
-    format!(
-        "stuva entry edit {} {} {option}",
-        argument(package),
-        argument(name)
-    )
+pub fn choose(name: &str, option: &str) -> String {
+    format!("stuva entry edit {} {option}", argument(name))
 }
 
 impl App {
@@ -344,7 +340,7 @@ impl App {
 
             let name = program.name.clone();
 
-            let choose = |option: &str| choose(package, &name, option);
+            let choose = |option: &str| choose(&name, option);
             let give = choose(&format!("--capabilities {}", recommended.argument()));
             let instead = format!(
                 "use `{give}` to give it that, or `{}` to not be told again",

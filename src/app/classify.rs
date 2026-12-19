@@ -177,7 +177,6 @@ fn tell(
     exposure: &Exposure,
 ) {
     let of = [path.to_owned()];
-    let package = argument(name);
     let none = &exposure.automatic.pictures.none;
 
     for entry in &entrypoints.explicit {
@@ -191,7 +190,7 @@ fn tell(
             );
             hint!(
                 scope,
-                "use `stuva entry remove {package} {}` to not have it",
+                "use `stuva entry remove {}` to not have it",
                 argument(&entry.name)
             );
         }
@@ -208,7 +207,7 @@ fn tell(
             telling.done(scope, format!("{program} has been removed from {name}"));
             hint!(
                 scope,
-                "use `stuva entry edit {package} {} --reset` to get it back",
+                "use `stuva entry edit {} --reset` to get it back",
                 argument(program)
             );
         }

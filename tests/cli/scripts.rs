@@ -95,7 +95,7 @@ async fn scripts_are_told_which_prefix_to_use() {
     }
 
     let output = env.ok(&["entry", "list"]).await;
-    let expected = "larp  larp        wine-script  explicit  linux/run.sh\n";
+    let expected = "larp        larp  1.3.1  wine-script  explicit  linux/run.sh\n";
     assert!(output.stdout.contains(expected), "{output:#?}");
 
     // Only that prefix is of any use here.
@@ -126,14 +126,14 @@ async fn only_scripts_of_that_kind_have_a_prefix() {
     env.ok(&["entry", "add", "larp", "linux/build.sh"]).await;
     assert!(!env.text("bin/build.sh").contains("wine_prefix"));
 
-    let edit = ["entry", "edit", "larp", "build.sh", "--prefix", "mine"];
+    let edit = ["entry", "edit", "build.sh", "--prefix", "mine"];
     env.fails_hinting(&edit, "", &["use --kind wine-script as well if it runs"])
         .await;
     env.ok(&[&edit[..], &["--kind", "wine-script"]].concat())
         .await;
     assert!(env.text("bin/build.sh").contains("wine_prefix"));
 
-    env.ok(&["entry", "edit", "larp", "build.sh", "--kind", "script"])
+    env.ok(&["entry", "edit", "build.sh", "--kind", "script"])
         .await;
     assert!(!env.text("bin/build.sh").contains("wine_prefix"));
 }

@@ -99,7 +99,7 @@ it](entrypoints.md#changing-how-something-is-run). The icon can be [another one 
 program](entrypoints.md#icons-in-programs-for-windows):
 
 ```sh
-stuva entry edit vodka vodka-launcher --title Vodka
+stuva entry edit vodka-launcher --title Vodka
 ```
 
 [`stuva entry info vodka-launcher`](entrypoints.md#seeing-everything-about-one)
@@ -127,7 +127,7 @@ if Steam updates Proton. The first of these is used:
 with Proton, even if there is a Wine:
 
 ```text
-> stuva entry edit vodka vodka --wine proton
+> stuva entry edit vodka --wine proton
 !   warn vodka uses the prefix in /home/you/.local/share/stuva/prefixes/vodka/proton from now on, which does not have what was saved on the C: drive before; that still is in /home/you/.local/share/stuva/prefixes/vodka/wine
     note Changed vodka in vodka 0.7.6, which runs vodka.exe with proton
            wine of vodka: default -> proton
@@ -139,7 +139,7 @@ with Proton, even if there is a Wine:
              - chosen=''
              + chosen='proton'
                graphical=no
-               edit='stuva entry edit vodka vodka --wine <wine|proton|NAME|PATH>'
+               edit='stuva entry edit vodka --wine <wine|proton|NAME|PATH>'
 ✓   0.0s stuva changing vodka in vodka
 ```
 
@@ -165,7 +165,7 @@ start without your saves. It tells you how to choose another one instead:
 
 ```text
 > vodka
-/home/you/.local/bin/vodka: /home/you/wine-11/bin/wine was chosen to run this with, but there is nothing there that can be run; choose another one with `stuva entry edit vodka vodka --wine <wine|proton|NAME|PATH>`
+/home/you/.local/bin/vodka: /home/you/wine-11/bin/wine was chosen to run this with, but there is nothing there that can be run; choose another one with `stuva entry edit vodka --wine <wine|proton|NAME|PATH>`
 ```
 
 If a program does not start from the menu, run it from a terminal to see if this
@@ -189,7 +189,7 @@ you have not chosen anything for them:
 
 ```text
 > stuva wine list
-Hint: run something with another one by using `stuva entry edit <package> <name> --wine proton-experimental-6870ed`
+Hint: run something with another one by using `stuva entry edit <name> --wine proton-experimental-6870ed`
    NAME                        KIND    STATE  PATH
 *  wine                        wine    found  /usr/bin/wine
    proton-experimental-6870ed  proton  found  /home/you/.steam/root/steamapps/common/Proton - Experimental/proton
@@ -215,7 +215,7 @@ it:
 > stuva wine add ~/wine-11/bin/wine
     note Added /home/you/wine-11/bin/wine as wine-11
 ✓   0.0s stuva adding /home/you/wine-11/bin/wine
-Hint: run something with it by using `stuva entry edit <package> <name> --wine wine-11`
+Hint: run something with it by using `stuva entry edit <name> --wine wine-11`
 ```
 
 It is named after the directory that it is in, or what you tell with `--as`. From
@@ -334,7 +334,7 @@ touch them.
 already have:
 
 ```text
-> stuva entry edit vodka vodka --prefix ~/games/vodka
+> stuva entry edit vodka --prefix ~/games/vodka
 !   warn vodka uses the prefix in /home/you/games/vodka from now on, which does not have what was saved on the C: drive before; that still is in /home/you/.local/share/stuva/prefixes/vodka/wine
     note Changed vodka in vodka 0.7.6, which uses Wine to run vodka.exe
            prefix of vodka: default -> /home/you/games/vodka
@@ -349,7 +349,7 @@ already have:
              + proton_prefix=$stuva_dir/'games/vodka'
                chosen=''
                graphical=no
-               edit='stuva entry edit vodka vodka --wine <wine|proton|NAME|PATH>'
+               edit='stuva entry edit vodka --wine <wine|proton|NAME|PATH>'
 ✓   0.0s stuva changing vodka in vodka
 ```
 

@@ -37,7 +37,7 @@ impl Env {
         self.put(self.path("one.png"), icon(1).1);
         self.put(self.path("two.png"), icon(2).1);
         self.ok(&["asset", "add", "one.png", "--as", "logo"]).await;
-        let args = ["entry", "edit", "a", "a", "--desktop", "--icon", "logo"];
+        let args = ["entry", "edit", "a", "--desktop", "--icon", "logo"];
         self.ok(&args).await;
     }
 
@@ -100,7 +100,7 @@ async fn removing_entrypoints() {
         .await;
     env.replace("bin/tool");
 
-    let args = ["entry", "remove", "tool", "other"];
+    let args = ["entry", "remove", "other"];
     let output = env.fails(&args, "bin/tool exists").await;
     env.follows(&output, "use tool@1.0 --force").await;
     env.ok(&args).await;
@@ -226,7 +226,7 @@ async fn choosing_prefixes() {
     )
     .await;
 
-    let args = ["entry", "edit", "tool", "tool", "--prefix", inside];
+    let args = ["entry", "edit", "tool", "--prefix", inside];
     env.fails_hinting(
         &args,
         "",

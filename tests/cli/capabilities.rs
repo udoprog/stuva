@@ -39,7 +39,7 @@ impl Env {
     }
 
     async fn allowed(&self, name: &str) -> String {
-        let output = self.ok(&["entry", "info", "sniffnet", name]).await.stdout;
+        let output = self.ok(&["entry", "info", name]).await.stdout;
         let line = output.lines().find_map(|l| l.strip_prefix("  allowed   "));
         line.unwrap_or_default().to_owned()
     }
@@ -103,7 +103,8 @@ async fn never_given_without_asking() {
 
     // There is no one to ask.
     let output = env.ok(&["install", "owner/sniffnet"]).await;
-    let expected = "use `stuva entry edit sniffnet sniffnet --capabilities cap_net_admin,cap_net_raw` to give it that";
+    let expected =
+        "use `stuva entry edit sniffnet --capabilities cap_net_admin,cap_net_raw` to give it that";
     assert!(output.stderr.contains(expected), "{output:#?}");
     let expected = format!("none, but {NAMES} is recommended");
     assert_eq!(env.allowed("sniffnet").await, expected);
@@ -114,7 +115,7 @@ async fn never_given_without_asking() {
     assert!(output.ok, "{output:#?}");
     assert_eq!(output.asked, [GIVE]);
     let hints = output.hints();
-    let instead = "use `stuva entry edit sniffnet sniffnet --capabilities cap_net_admin,cap_net_raw` to give it that, or `stuva entry edit sniffnet sniffnet --no-capabilities` to not be told again";
+    let instead = "use `stuva entry edit sniffnet --capabilities cap_net_admin,cap_net_raw` to give it that, or `stuva entry edit sniffnet --no-capabilities` to not be told again";
     assert_eq!(
         hints.iter().filter(|h| **h == instead).count(),
         1,
@@ -141,8 +142,7 @@ async fn never_given_without_asking() {
     assert!(env.ran().is_empty());
 
     // It can be asked about again.
-    env.ok(&["entry", "edit", "sniffnet", "sniffnet", "--reset"])
-        .await;
+    env.ok(&["entry", "edit", "sniffnet", "--reset"]).await;
     let output = env
         .answer(&["install", "owner/sniffnet"], &[(GIVE, "y")])
         .await;
@@ -177,7 +177,7 @@ async fn chosen_by_hand() {
     env.ok(&["install", "owner/sniffnet"]).await;
 
     let edit = |name: &'static str, option: &'static [&'static str]| {
-        [&["entry", "edit", "sniffnet", name][..], option].concat()
+        [&["entry", "edit", name][..], option].concat()
     };
 
     // No one is there to give a password, so this is left to the user.
@@ -230,10 +230,13 @@ async fn chosen_by_hand() {
 
     for (option, expected) in [
         (["run.sh", "cap_net_raw"], "run.sh is not a native program"),
-        (["nothing", "cap_net_raw"], "nothing is not an entrypoint"),
+        (
+            ["nothing", "cap_net_raw"],
+            "there is no entrypoint called nothing",
+        ),
     ] {
         let [name, names] = option;
-        let args = ["entry", "edit", "sniffnet", name, "--capabilities", names];
+        let args = ["entry", "edit", name, "--capabilities", names];
         env.fails(&args, expected).await;
     }
 }

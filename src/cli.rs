@@ -592,10 +592,12 @@ enum EntryCommand {
     /// For something which stuva came up with on its own, only what you change
     /// is remembered. The rest of it still is what each version comes with.
     Edit {
-        /// The name of the package.
-        package: String,
         /// What it is run by.
         name: String,
+        /// The package it belongs to, which is only needed if several of them
+        /// have something by that name.
+        #[arg(long, value_name = "PACKAGE")]
+        package: Option<String>,
         /// What to run it by from now on.
         #[arg(long = "as", value_name = "NAME")]
         new_name: Option<String>,
@@ -632,14 +634,13 @@ enum EntryCommand {
     },
     /// Show everything about something that a package is run by, and how to
     /// change it.
-    #[command(allow_missing_positional = true)]
     Info {
-        /// The name of the package, which is only needed if several of them have
-        /// something by that name.
-        package: Option<String>,
         /// What it is run by.
-        #[arg(required = true)]
         name: String,
+        /// The package it belongs to, which is only needed if several of them
+        /// have something by that name.
+        #[arg(long, value_name = "PACKAGE")]
+        package: Option<String>,
     },
     /// List what packages are run by.
     #[command(visible_alias = "list")]
@@ -653,10 +654,12 @@ enum EntryCommand {
     /// package is updated.
     #[command(visible_alias = "remove")]
     Rm {
-        /// The name of the package.
-        package: String,
         /// What it is run by.
         name: String,
+        /// The package it belongs to, which is only needed if several of them
+        /// have something by that name.
+        #[arg(long, value_name = "PACKAGE")]
+        package: Option<String>,
         #[command(flatten)]
         dry: DryRunArgs,
     },
@@ -1412,6 +1415,7 @@ async fn run_command(
                 dry: _,
             } => {
                 let _lock = app.lock(scope).await?;
+                let package = app.entry_package(&name, package.as_deref()).await?;
                 let (choices, icon) = choices.choices(&app, system, &package, false).await?;
 
                 let options = EditOptions {
@@ -1435,7 +1439,7 @@ async fn run_command(
                     .await?;
                 Ok(true)
             }
-            EntryCommand::Info { package, name } => {
+            EntryCommand::Info { name, package } => {
                 let text =
                     info::describe_entry(&app, scope, env, package.as_deref(), &name).await?;
                 scope.print(Data::new(text));
@@ -1447,8 +1451,9 @@ async fn run_command(
 
                 let rows = listed.into_iter().map(|entry| {
                     [
-                        Cell::from(entry.package),
                         Cell::from(entry.name),
+                        Cell::from(entry.package),
+                        Cell::from(entry.version.unwrap_or_else(|| String::from("-"))),
                         Cell::from(entry.kind.map_or("-", Kind::as_str)),
                         Cell::from(entry.origin.as_str()),
                         Cell::from(entry.path.unwrap_or_else(|| String::from("-"))),
@@ -1456,8 +1461,9 @@ async fn run_command(
                 });
 
                 let table = Table::new()
-                    .column("package")
                     .column("name")
+                    .column("package")
+                    .column("version")
                     .column("kind")
                     .column("origin")
                     .column("path");
@@ -1472,8 +1478,9 @@ async fn run_command(
 
                 Ok(true)
             }
-            EntryCommand::Rm { package, name, .. } => {
+            EntryCommand::Rm { name, package, .. } => {
                 let _lock = app.lock(scope).await?;
+                let package = app.entry_package(&name, package.as_deref()).await?;
                 app.remove_entrypoint(scope, &package, &name).await?;
                 Ok(true)
             }
@@ -2041,7 +2048,7 @@ fn tell_default(scope: &Scope, wines: &Wines) {
             if let Some(other) = other {
                 hint!(
                     scope,
-                    "run something with another one by using `stuva entry edit <package> <name> --wine {}`",
+                    "run something with another one by using `stuva entry edit <name> --wine {}`",
                     argument(&other.name)
                 );
             } else if used.is_none() {

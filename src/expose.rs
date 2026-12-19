@@ -785,8 +785,7 @@ fn wine(
     let graphical = if graphical { "yes" } else { "no" };
 
     let edit = quote_shell(&format!(
-        "stuva entry edit {} {} --wine {RUNNERS}",
-        argument(name),
+        "stuva entry edit {} --wine {RUNNERS}",
         argument(with.command)
     ));
 
@@ -1729,7 +1728,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             assert_eq!(code, Some(127));
 
             let expected = format!(
-                ": {} was chosen to run this with, but {reason}; choose another one with `stuva entry edit a 'it'\\''s b' --wine <wine|proton|NAME|PATH>`\n",
+                ": {} was chosen to run this with, but {reason}; choose another one with `stuva entry edit 'it'\\''s b' --wine <wine|proton|NAME|PATH>`\n",
                 runner.as_str()
             );
             assert!(output.ends_with(&expected), "{output}");

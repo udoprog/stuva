@@ -46,7 +46,8 @@ Leave out the path to see what looks like a program:
 ```
 
 Then add what you want. The path is relative to the directory of the install,
-and the name is that of the file unless you use `--as`:
+and the name is that of the file without the directories that it is in, unless
+you use `--as`. Either way it is a single name, which no other package can have:
 
 ```text
 > stuva entry add workbench engine/workbench
@@ -154,32 +155,35 @@ vodka-launcher
   what you can do
 
     run another file
-      stuva entry edit vodka vodka-launcher --path <PATH>
+      stuva entry edit vodka-launcher --path <PATH>
     call it something else
-      stuva entry edit vodka vodka-launcher --as <NAME>
+      stuva entry edit vodka-launcher --as <NAME>
     choose whether it is linked to, or run by a script or with Wine
-      stuva entry edit vodka vodka-launcher --kind <link|script|wine|wine-script>
+      stuva entry edit vodka-launcher --kind <link|script|wine|wine-script>
     take it out of the menu of applications
-      stuva entry edit vodka vodka-launcher --no-desktop
+      stuva entry edit vodka-launcher --no-desktop
     change its title in the menu
-      stuva entry edit vodka vodka-launcher --title <TEXT>
+      stuva entry edit vodka-launcher --title <TEXT>
     change its description in the menu
-      stuva entry edit vodka vodka-launcher --description <TEXT>
+      stuva entry edit vodka-launcher --description <TEXT>
     change its icon in the menu
-      stuva entry edit vodka vodka-launcher --icon <PATH|NAME>
+      stuva entry edit vodka-launcher --icon <PATH|NAME>
     choose which Wine or Proton it is run with
-      stuva entry edit vodka vodka-launcher --wine <wine|proton|NAME|PATH>
+      stuva entry edit vodka-launcher --wine <wine|proton|NAME|PATH>
     choose where it keeps its files, which is its Wine prefix
-      stuva entry edit vodka vodka-launcher --prefix <DIR>
+      stuva entry edit vodka-launcher --prefix <DIR>
     set an environment variable when running it
-      stuva entry edit vodka vodka-launcher --env <NAME=VALUE>
+      stuva entry edit vodka-launcher --env <NAME=VALUE>
     remove it, but not the package
-      stuva entry remove vodka vodka-launcher
+      stuva entry remove vodka-launcher
 ```
 
-The name is enough, unless several packages have something by that name. You are
-then told which ones, and can put the package first: `stuva entry info vodka
-vodka-launcher`.
+The name is enough, since no two packages can have something by the same name.
+That also goes for what is not exposed, like what you have named in a package that
+is only stowed. If several of them still do, which only happens when one of them
+is not exposed when another one gets it, you are told which ones and can use
+`--package` to say which one you mean: `stuva entry info vodka-launcher --package
+vodka`.
 
 ## Changing how something is run
 
@@ -187,7 +191,7 @@ vodka-launcher`.
 `--path` for what to run. Only what you name is changed:
 
 ```text
-> stuva entry edit workbench viewer --title "Workbench Viewer"
+> stuva entry edit viewer --title "Workbench Viewer"
     note Changed viewer in workbench 1.0, which uses Wine to run windows/viewer.exe and is in the menu as Workbench Viewer
            title of viewer: default -> Workbench Viewer
            changed desktop entry /home/you/.local/share/applications/viewer.desktop
@@ -202,7 +206,7 @@ vodka-launcher`.
                Path=/home/you/.local/share/stuva/packages/workbench/current/windows
 ✓   0.0s stuva changing viewer in workbench
 
-> stuva entry edit workbench workbench-export --as wb-export
+> stuva entry edit workbench-export --as wb-export
     note Changed workbench-export to wb-export in workbench 1.0, which runs scripts/export.sh
            name of workbench-export: workbench-export -> wb-export
            created script /home/you/.local/bin/wb-export
@@ -218,7 +222,7 @@ are text.
 This also works for what stuva came up with on its own:
 
 ```text
-> stuva entry edit nvim nvim --as vi --title "Text editor"
+> stuva entry edit nvim --as vi --title "Text editor"
     note Changed nvim to vi in nvim 0.13.0, which links to bin/nvim and is in the menu as Text editor
            name of nvim: nvim -> vi
            title of vi: default -> Text editor
@@ -248,8 +252,8 @@ This also works for what stuva came up with on its own:
 
 > stuva entry list nvim
 Hint: use `stuva entry info <name>` to see how to change one of them
-PACKAGE  NAME  KIND  ORIGIN    PATH
-nvim     vi    link  modified  bin/nvim
+NAME  PACKAGE  VERSION  KIND  ORIGIN    PATH
+vi    nvim     0.13.0   link  modified  bin/nvim
 ```
 
 It is then listed as modified. Only what you changed is remembered, and the rest
@@ -282,7 +286,7 @@ next version, `vi` runs it from there, unless you have changed the path as well.
 Windows](#icons-in-programs-for-windows), to show in the menu of applications:
 
 ```text
-> stuva -q entry edit nvim nvim --icon ~/Pictures/editor.svg
+> stuva -q entry edit nvim --icon ~/Pictures/editor.svg
     note Changed nvim in nvim 0.13.0, which links to bin/nvim and is in the menu
 ✓   0.0s stuva changing nvim in nvim
 ```
@@ -348,7 +352,7 @@ installed:
 Put the same thing after the path to use that icon:
 
 ```sh
-stuva entry edit wtools taskmgr --icon taskmgr.exe#137
+stuva entry edit taskmgr --icon taskmgr.exe#137
 ```
 
 Without a `#` it is the main icon of the program, which is the one that Windows
@@ -368,9 +372,9 @@ be used by its name:
 > stuva asset add ~/Pictures/logo.png
     note Added stuva://asset/icon/logo
 ✓   0.0s stuva adding /home/you/Pictures/logo.png
-Hint: use it with `stuva entry edit <package> <name> --icon logo`
+Hint: use it with `stuva entry edit <name> --icon logo`
 
-> stuva -q entry edit nvim nvim --icon logo
+> stuva -q entry edit nvim --icon logo
     note Changed nvim in nvim 0.13.0, which links to bin/nvim and is in the menu
 ✓   0.0s stuva changing nvim in nvim
 ```
@@ -438,7 +442,7 @@ ask in, you are told which command to use instead.
 For any other program, choose them yourself with a comma in between:
 
 ```sh
-stuva entry edit tool tool --capabilities cap_net_raw,cap_sys_nice
+stuva entry edit tool --capabilities cap_net_raw,cap_sys_nice
 ```
 
 `--no-capabilities` takes them away, and also stops stuva from recommending any.
@@ -467,25 +471,26 @@ that is its name and path with none of the other options. Anything that you
 change at the same time is kept:
 
 ```text
-> stuva -q entry edit nvim vi --reset
+> stuva -q entry edit vi --reset
     note Reset vi to nvim in nvim 0.13.0, which links to bin/nvim
 ✓   0.0s stuva changing vi in nvim
 ```
 
 ## Listing and removing
 
-`stuva entry list` shows what everything is run by, or only what a package is if
-you name one. `stuva info` has it as well:
+`stuva entry list` shows what everything is run by, along with the package and the
+version in use that each one belongs to, or only what a package is run by if you
+name one. `stuva info` has it as well:
 
 ```text
 > stuva entry list
 Hint: use `stuva entry info <name>` to see how to change one of them
-PACKAGE    NAME              KIND    ORIGIN    PATH
-workbench  viewer            wine    explicit  windows/viewer.exe
-workbench  workbench         link    explicit  engine/workbench
-workbench  workbench-export  script  explicit  scripts/export.sh
+NAME              PACKAGE    VERSION  KIND    ORIGIN    PATH
+viewer            workbench  1.0      wine    explicit  windows/viewer.exe
+workbench         workbench  1.0      link    explicit  engine/workbench
+workbench-export  workbench  1.0      script  explicit  scripts/export.sh
 
-> stuva entry remove workbench viewer
+> stuva entry remove viewer
     note Removed viewer from workbench
            entrypoint viewer: windows/viewer.exe -> none
            removed script /home/you/.local/bin/viewer

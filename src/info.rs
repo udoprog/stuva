@@ -249,14 +249,14 @@ pub async fn describe(app: &App, scope: &Scope, env: &Env, installs: &[Install])
         // There has to be a version in use to change it in.
         if let Some(in_use) = &in_use {
             hints.reset_classes(name, &entrypoints.classified);
-            hints.reset_wine(name, &programs, "a program");
+            hints.reset_wine(&programs, "a program");
 
             for program in &allowed {
-                hints.allowed(name, program, "a program");
+                hints.allowed(program, "a program");
             }
 
             in_use.programs(app, &mut hints, in_menu).await?;
-            hints.wine(name, &programs, "a program");
+            hints.wine(&programs, "a program");
         }
 
         let switch = match active {
@@ -319,14 +319,13 @@ impl InUse<'_> {
 
     /// Add how to go back on what has been chosen about what is exposed.
     fn undo(&self, app: &App, hints: &mut Hints) {
-        let package = argument(&self.install.name);
         let removed = self.entrypoints.removed.iter().map(String::as_str);
 
         hints.each(
             "bring back a program that you removed",
             removed,
             "<NAME>",
-            |entry| format!("stuva entry edit {package} {entry} --reset"),
+            |entry| format!("stuva entry edit {entry} --reset"),
         );
 
         if self.policy.stow {
@@ -353,7 +352,7 @@ impl InUse<'_> {
             "see and change how a program is run",
             programs.iter().copied(),
             "<NAME>",
-            |entry| format!("stuva entry info {package} {entry}"),
+            |entry| format!("stuva entry info {entry}"),
         );
 
         let option = menu_option(in_menu);
@@ -363,7 +362,7 @@ impl InUse<'_> {
             hints.add(menu_hint(in_menu, "its programs"), command);
         } else if !programs.is_empty() {
             let entry = hint::only(programs);
-            let command = format!("stuva entry edit {package} {entry} {option}");
+            let command = format!("stuva entry edit {entry} {option}");
             hints.add(menu_hint(in_menu, "a program"), command);
         }
 
@@ -557,45 +556,24 @@ async fn wine(
 
 /// Find what is run by `name`, in the package `spec` if there is one.
 async fn find_entry(app: &App, scope: &Scope, spec: Option<&str>, name: &str) -> Result<Listed> {
-    let mut found = app.list_entrypoints(scope, spec).await?;
+    let package = app.entry_package(name, spec).await?;
+    let mut found = app.list_entrypoints(scope, Some(&package)).await?;
     found.retain(|listed| listed.name == name);
-
-    if found.len() > 1 {
-        fail!(Message::SeveralEntrypoints {
-            name: name.to_owned(),
-            packages: found.into_iter().map(|listed| listed.package).collect()
-        });
-    }
 
     if let Some(listed) = found.pop() {
         return Ok(listed);
     }
 
-    let Some(spec) = spec else {
-        let of = match app.find(name).await {
-            Ok(installs) => installs.first().map(|i| i.name.clone()),
-            Err(..) => None,
-        };
-
-        fail!(Message::NoEntrypoint {
-            name: name.to_owned(),
-            of
-        });
-    };
-
-    let installs = app.package(spec).await?;
-    let package = installs.first().map_or(spec, |i| i.name.as_str());
-
-    if app.db.entrypoints(package).await?.removed.contains(name) {
+    if app.db.entrypoints(&package).await?.removed.contains(name) {
         fail!(Message::EntrypointRemoved {
             name: name.to_owned(),
-            package: package.to_owned()
+            package
         });
     }
 
     fail!(Message::NotAnEntrypoint {
         name: name.to_owned(),
-        package: package.to_owned()
+        package
     });
 }
 
@@ -802,7 +780,7 @@ pub async fn describe_entry(
             format!("stuva use {package}@{version}")
         });
     } else {
-        let edit = |option: &str| format!("stuva entry edit {package} {entry} {option}");
+        let edit = |option: &str| format!("stuva entry edit {entry} {option}");
         hints.add("run another file", edit("--path <PATH>"));
 
         // Nothing else can be changed until there is something to run.
@@ -822,11 +800,11 @@ pub async fn describe_entry(
                 edit("--description <TEXT>"),
             );
             hints.add("change its icon in the menu", edit("--icon <PATH|NAME>"));
-            hints.wine(of, program, "it");
-            hints.reset_wine(of, program, "it");
+            hints.wine(program, "it");
+            hints.reset_wine(program, "it");
 
             if let Some(allowed) = allowed {
-                hints.allowed(of, allowed, "it");
+                hints.allowed(allowed, "it");
             }
 
             hints.add(
@@ -853,7 +831,7 @@ pub async fn describe_entry(
 
         hints.add(
             "remove it, but not the package",
-            format!("stuva entry remove {package} {entry}"),
+            format!("stuva entry remove {entry}"),
         );
     }
 

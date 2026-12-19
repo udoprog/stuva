@@ -175,7 +175,7 @@ impl App {
 
                 hint!(
                     scope,
-                    "use it with `stuva entry edit <package> <name> --icon {}`",
+                    "use it with `stuva entry edit <name> --icon {}`",
                     argument(&asset.address.name)
                 );
                 Ok(())

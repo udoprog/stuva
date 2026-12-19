@@ -96,7 +96,7 @@ impl Hints {
 
     /// Add how to choose what a program is allowed to do, if there is anything to
     /// tell about that. The program is called `it` in what is written.
-    pub fn allowed(&mut self, package: &str, program: &Capable, it: &str) {
+    pub fn allowed(&mut self, program: &Capable, it: &str) {
         if program.describe().is_none() {
             return;
         }
@@ -111,7 +111,7 @@ impl Hints {
 
             self.add(
                 format!("give {it} the special permissions (capabilities) {why}"),
-                choose(package, &program.name, &format!("--capabilities {choice}")),
+                choose(&program.name, &format!("--capabilities {choice}")),
             );
         }
 
@@ -123,41 +123,37 @@ impl Hints {
                 false => format!("have {it} do without special permissions (capabilities)"),
             };
 
-            self.add(what, choose(package, &program.name, "--no-capabilities"));
+            self.add(what, choose(&program.name, "--no-capabilities"));
         }
     }
 
     /// Add how to choose what programs of a package are run with, which are those
     /// that use Wine in some way. One of them is called `it` in what is written.
-    pub fn wine(&mut self, package: &str, programs: &[Program<'_>], it: &str) {
+    pub fn wine(&mut self, programs: &[Program<'_>], it: &str) {
         // Scripts choose on their own.
         self.edit(
             format!("choose which Wine or Proton {it} is run with"),
-            package,
             programs.iter().filter(|p| p.1 == LinkKind::Wine),
             &format!("--wine {RUNNERS}"),
         );
 
         self.edit(
             format!("choose where {it} keeps its files, which is its Wine prefix"),
-            package,
             programs,
             "--prefix <DIR>",
         );
     }
 
     /// Add how to go back on what has been chosen to run programs with.
-    pub fn reset_wine(&mut self, package: &str, programs: &[Program<'_>], it: &str) {
+    pub fn reset_wine(&mut self, programs: &[Program<'_>], it: &str) {
         self.edit(
             format!("stop running {it} with the Wine or Proton that you chose"),
-            package,
             programs.iter().filter(|p| p.2.wine.is_some()),
             "--no-wine",
         );
 
         self.edit(
             format!("stop using the Wine prefix that you chose for {it}"),
-            package,
             programs.iter().filter(|p| p.2.prefix.is_some()),
             "--no-prefix",
         );
@@ -167,7 +163,6 @@ impl Hints {
     fn edit<'a>(
         &mut self,
         what: String,
-        package: &str,
         programs: impl IntoIterator<Item = &'a Program<'a>>,
         option: &str,
     ) {
@@ -175,8 +170,7 @@ impl Hints {
 
         if let Some(first) = names.next() {
             let name = only(iter::once(first).chain(names));
-            let package = argument(package);
-            self.add(what, format!("stuva entry edit {package} {name} {option}"));
+            self.add(what, format!("stuva entry edit {name} {option}"));
         }
     }
 

@@ -152,8 +152,7 @@ async fn chosen_by_the_user() {
     env.put(env.path("mine.svg"), SVG);
     env.ok(&["entry", "add", "ed", "lib/worker", "--as", "work"])
         .await;
-    env.ok(&["entry", "edit", "ed", "ed", "--icon", "mine.svg"])
-        .await;
+    env.ok(&["entry", "edit", "ed", "--icon", "mine.svg"]).await;
 
     let classes = env.classes(&["ed"]).await;
     let chosen = "* entry 200 lib/worker for work, chosen by you";
@@ -162,7 +161,7 @@ async fn chosen_by_the_user() {
     let icon = |line: &&String| line.starts_with("* icon");
     assert_eq!(classes.iter().find(icon), None, "{classes:#?}");
 
-    env.ok(&["entry", "remove", "ed", "ed"]).await;
+    env.ok(&["entry", "remove", "ed"]).await;
     let classes = env.classes(&["ed"]).await;
     assert!(
         classes.contains(&EDITOR[0].replace("* ", "")),

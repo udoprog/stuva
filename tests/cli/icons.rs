@@ -151,8 +151,7 @@ async fn default_for_what_has_none() {
     assert!(env.text(ART).contains("\nIcon=art\n"));
     assert_eq!(env.fs.list(env.path("share/stuva/icons")).len(), 1);
 
-    env.ok(&["entry", "edit", "apps", "tool", "--desktop"])
-        .await;
+    env.ok(&["entry", "edit", "tool", "--desktop"]).await;
     env.shows_default("share/applications/tool.desktop", "tool");
     env.verifies().await;
 
@@ -164,7 +163,7 @@ async fn default_for_what_has_none() {
     let expected = format!("  replaced {}\n", path.display());
     assert!(output.stdout.contains(&expected), "{output:#?}");
     env.fails_hinting(
-        &["entry", "edit", "apps", "tool", "--title", "x"],
+        &["entry", "edit", "tool", "--title", "x"],
         "exists",
         &["use --force to replace what exists"],
     )
@@ -227,7 +226,7 @@ async fn chosen_ones_belong_to_the_package() {
     // Relative to where stuva is run, and only needed this once.
     env.put(env.path("pictures/mine.txt"), SVG);
     let edit = |args: &[&'static str]| {
-        let name = ["entry", "edit", "vodka", "vodka-launcher"];
+        let name = ["entry", "edit", "vodka-launcher"];
         [&name[..], args].concat()
     };
     let args = edit(&["--icon", "pictures/mine.txt"]);
@@ -303,7 +302,7 @@ async fn chosen_ones_belong_to_the_package() {
     assert!(env.sizes("vodka-launcher").is_empty());
     assert_eq!(env.assets(), both);
 
-    env.ok(&["entry", "edit", "vodka", "v", "--reset"]).await;
+    env.ok(&["entry", "edit", "v", "--reset"]).await;
     let bundled = env.shown(DESKTOP, env.path(ICON));
     let bundled = ico::IconImage::read_png(Cursor::new(bundled)).unwrap();
     assert_eq!(bundled.rgba_data(), icon(2).0);
@@ -314,8 +313,7 @@ async fn chosen_ones_belong_to_the_package() {
     env.remove(env.path("mine"));
     env.ok(&edit(&["--icon", "mine-2"])).await;
     env.shows_chosen(DESKTOP, "vodka-launcher", &png);
-    env.ok(&["entry", "remove", "vodka", "vodka-launcher"])
-        .await;
+    env.ok(&["entry", "remove", "vodka-launcher"]).await;
     env.has_none_chosen();
     assert_eq!(env.assets(), both);
 
@@ -343,8 +341,7 @@ async fn chosen_for_what_is_in_the_archive() {
     let path = env.asset("apps", SVG.as_bytes(), "svg");
 
     for (name, entry) in [("art", ART), ("app", PLAIN)] {
-        env.ok(&["entry", "edit", "apps", name, "--icon", "a.svg"])
-            .await;
+        env.ok(&["entry", "edit", name, "--icon", "a.svg"]).await;
         env.shows_chosen(entry, name, SVG.as_bytes());
         env.verifies().await;
     }
@@ -354,7 +351,7 @@ async fn chosen_for_what_is_in_the_archive() {
     // Both of them have the same one, which stays even if neither does.
     for name in ["art", "app"] {
         assert_eq!(env.assets(), std::slice::from_ref(&path));
-        env.ok(&["entry", "edit", "apps", name, "--reset"]).await;
+        env.ok(&["entry", "edit", name, "--reset"]).await;
     }
 
     assert_eq!(env.text(ART), before);
@@ -377,7 +374,7 @@ async fn chosen_for_what_is_in_the_archive() {
     assert_eq!(env.assets(), std::slice::from_ref(&path));
     env.verifies().await;
     env.remove(env.path("a.svg"));
-    env.ok(&["entry", "edit", "apps", "t", "--desktop"]).await;
+    env.ok(&["entry", "edit", "t", "--desktop"]).await;
     env.shows_chosen("share/applications/t.desktop", "t", SVG.as_bytes());
 }
 
@@ -391,7 +388,7 @@ async fn gone_or_damaged() {
     env.put(env.path("a.svg"), SVG);
     let path = env.asset("apps", SVG.as_bytes(), "svg");
 
-    let choose = |name| ["entry", "edit", "apps", name, "--icon", "a.svg"];
+    let choose = |name| ["entry", "edit", name, "--icon", "a.svg"];
     env.ok(&choose("art")).await;
     env.ok(&choose("app")).await;
 
@@ -455,8 +452,7 @@ async fn leaves_other_files_alone() {
     env.apps("1.0");
     env.ok(&["install", "owner/apps"]).await;
     env.put(env.path("a.svg"), SVG);
-    env.ok(&["entry", "edit", "apps", "art", "--icon", "a.svg"])
-        .await;
+    env.ok(&["entry", "edit", "art", "--icon", "a.svg"]).await;
 
     let other = env.path("share/stuva/assets/apps/mine.svg");
     env.put(&other, SVG);
@@ -484,10 +480,10 @@ async fn what_can_not_be_used() {
         ("page.svg", "it is XML, but not an SVG"),
     ] {
         for args in [
-            ["entry", "edit", "apps", "app", "--icon", path],
-            ["entry", "add", "apps", "bin/tool", "--icon", path],
+            &["entry", "edit", "app", "--icon", path][..],
+            &["entry", "add", "apps", "bin/tool", "--icon", path],
         ] {
-            env.fails(&args, expected).await;
+            env.fails(args, expected).await;
         }
 
         assert_eq!(env.text(PLAIN), before);
@@ -521,13 +517,12 @@ async fn from_a_program() {
         ("pictures/#1 game.exe#main", 1),
         ("pictures/#1 game.exe#40", 3),
     ] {
-        env.ok(&["entry", "edit", "apps", "app", "--icon", icon])
-            .await;
+        env.ok(&["entry", "edit", "app", "--icon", icon]).await;
         shows(PLAIN, "app", color);
     }
 
     // As it is written when inspecting the package.
-    let edit = ["entry", "edit", "game", "game", "--icon"];
+    let edit = ["entry", "edit", "game", "--icon"];
     env.ok(&[&edit[..], &["game.exe#2"]].concat()).await;
     shows("share/applications/game.desktop", "game", 2);
     env.verifies().await;
@@ -616,8 +611,7 @@ async fn themed_in_the_package() {
     env.ok(&["install", "owner/editor"]).await;
     assert!(!env.exists(env.path(ED)));
 
-    env.ok(&["entry", "edit", "editor", "ed", "--desktop"])
-        .await;
+    env.ok(&["entry", "edit", "ed", "--desktop"]).await;
     env.shows_packaged(THEMED, "png", &png);
     env.tells("share/stuva/icons/ed.png", &format!("links to {THEMED}"))
         .await;
@@ -634,7 +628,7 @@ async fn themed_in_the_package() {
 
     // What the user has chosen goes first.
     env.put(env.path("a.svg"), SVG);
-    let edit = ["entry", "edit", "editor", "ed"];
+    let edit = ["entry", "edit", "ed"];
     env.ok(&[&edit[..], &["--icon", "a.svg"]].concat()).await;
     env.shows_chosen(ED, "ed", SVG.as_bytes());
     assert!(env.fs.list(env.path("share/stuva/icons")).is_empty());
@@ -655,10 +649,10 @@ async fn loose_in_the_package() {
     // While installing, after which it is added to the menu.
     env.ok(&["install", "owner/editor", "--stow", "--entry", "e=bin/ed"])
         .await;
-    env.ok(&["entry", "edit", "editor", "e", "--desktop"]).await;
+    env.ok(&["entry", "edit", "e", "--desktop"]).await;
     let path = env.path("share/stuva/icons/e.png");
     assert_eq!(env.shown("share/applications/e.desktop", path), png);
-    env.ok(&["entry", "remove", "editor", "e"]).await;
+    env.ok(&["entry", "remove", "e"]).await;
 
     env.ok(&["entry", "add", "editor", "bin/ed", "--desktop"])
         .await;
@@ -683,8 +677,7 @@ async fn best_in_the_package() {
         ],
     );
     env.ok(&["install", "owner/editor", "--no-desktop"]).await;
-    env.ok(&["entry", "edit", "editor", "ed", "--desktop"])
-        .await;
+    env.ok(&["entry", "edit", "ed", "--desktop"]).await;
     // The best one can't be used, since it is damaged.
     env.shows_packaged(THEMED, "png", &b);
 
@@ -701,8 +694,7 @@ async fn none_in_the_package() {
     let files = ["images/open.png", "vendor/ed.png", "ed-screenshot.png"];
     env.editor("1.0", &files.map(|path| (path, png.as_slice())));
     env.ok(&["install", "owner/editor"]).await;
-    env.ok(&["entry", "edit", "editor", "ed", "--desktop"])
-        .await;
+    env.ok(&["entry", "edit", "ed", "--desktop"]).await;
     env.shows_default(ED, "ed");
     env.tells("share/stuva/icons/ed.svg", "is the icon of bin/ed")
         .await;
@@ -716,8 +708,7 @@ async fn moves_in_the_package() {
     let [(_, a), (_, b)] = [icon(1), icon(2)];
     env.editor("1.0", &[(THEMED, &a)]);
     env.ok(&["install", "owner/editor"]).await;
-    env.ok(&["entry", "edit", "editor", "ed", "--desktop"])
-        .await;
+    env.ok(&["entry", "edit", "ed", "--desktop"]).await;
     env.shows_packaged(THEMED, "png", &a);
 
     env.editor("2.0", &[("ed.png", &b)]);
@@ -753,7 +744,7 @@ async fn ico_in_the_package() {
 
     env.editor("1.0", &[("ed.ico", &data)]);
     env.ok(&["install", "owner/editor"]).await;
-    let edit = ["entry", "edit", "editor", "ed"];
+    let edit = ["entry", "edit", "ed"];
     env.ok(&[&edit[..], &["--desktop"]].concat()).await;
     let shown = env.shown(ED, env.path("share/stuva/icons/ed.png"));
     let shown = ico::IconImage::read_png(Cursor::new(shown)).unwrap();
@@ -788,8 +779,7 @@ async fn failing(args: &[&str]) {
         env.ok(&["install", "owner/apps"]).await;
         env.put(env.path("a.svg"), SVG);
         env.put(env.path("b.png"), icon(1).1);
-        env.ok(&["entry", "edit", "apps", "art", "--icon", "a.svg"])
-            .await;
+        env.ok(&["entry", "edit", "art", "--icon", "a.svg"]).await;
         env.apps("2.0");
 
         let state = || {
@@ -827,18 +817,18 @@ async fn failing(args: &[&str]) {
 
 #[tokio::test]
 async fn failing_to_change_is_undone() {
-    failing(&["entry", "edit", "apps", "art", "--icon", "b.png"]).await;
-    failing(&["entry", "edit", "apps", "app", "--icon", "b.png"]).await;
+    failing(&["entry", "edit", "art", "--icon", "b.png"]).await;
+    failing(&["entry", "edit", "app", "--icon", "b.png"]).await;
 }
 
 #[tokio::test]
 async fn failing_to_reset_is_undone() {
-    failing(&["entry", "edit", "apps", "art", "--reset"]).await;
+    failing(&["entry", "edit", "art", "--reset"]).await;
 }
 
 #[tokio::test]
 async fn failing_to_remove_is_undone() {
-    failing(&["entry", "remove", "apps", "art"]).await;
+    failing(&["entry", "remove", "art"]).await;
 }
 
 #[tokio::test]
@@ -862,9 +852,7 @@ async fn failing_puts_back_what_was_there() {
         env.remove(&icon);
 
         let _ = env.fs.fail(after, 1);
-        let output = env
-            .run(&["entry", "edit", "apps", "app", "--title", "x"])
-            .await;
+        let output = env.run(&["entry", "edit", "app", "--title", "x"]).await;
         let failed = env.fs.fail(0, 0);
 
         if output.ok {

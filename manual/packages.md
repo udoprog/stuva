@@ -200,7 +200,7 @@ Every command that changes something takes `--dry-run`. It shows what would be
 changed, the same way as when it is, and leaves everything as it was:
 
 ```text
-> stuva entry edit ripgrep rg --as grep --dry-run
+> stuva entry edit rg --as grep --dry-run
     note Dry run: Changed rg to grep in ripgrep 16.0.0, which links to rg
            name of rg: rg -> grep
            created link /home/you/.local/bin/grep
@@ -263,10 +263,10 @@ ripgrep
   what you can do
 
     see and change how a program is run
-      stuva entry info ripgrep rg
+      stuva entry info rg
 
     put a program in the menu of applications
-      stuva entry edit ripgrep rg --desktop
+      stuva entry edit rg --desktop
 
     switch to another version that is installed
       stuva use ripgrep@14.1.0

@@ -161,7 +161,6 @@ async fn windows_prefixes_desktop_icons_and_assets() {
     env.ok(&[
         "entry",
         "edit",
-        "game",
         "app",
         "--icon",
         custom_icon.to_str().unwrap(),
@@ -204,10 +203,7 @@ async fn windows_prefixes_desktop_icons_and_assets() {
     );
     assert!(script.contains("prefixes/adventure/wine"), "{script}");
     assert!(script.contains("prefixes/adventure/proton"), "{script}");
-    assert!(
-        script.contains("stuva entry edit adventure app --wine"),
-        "{script}"
-    );
+    assert!(script.contains("stuva entry edit app --wine"), "{script}");
 
     let desktop = env.text("share/applications/app.desktop");
     assert!(
@@ -297,8 +293,7 @@ async fn downstream_dependent_package_using_wine_is_regenerated() {
     );
     env.ok(&["install", "owner/game", "--platform", "windows"])
         .await;
-    env.ok(&["entry", "edit", "game", "game", "--wine", "custom"])
-        .await;
+    env.ok(&["entry", "edit", "game", "--wine", "custom"]).await;
 
     assert!(
         env.text("bin/game")
@@ -324,7 +319,7 @@ async fn downstream_dependent_package_using_wine_is_regenerated() {
         "{wines}"
     );
 
-    let entry_info = env.ok(&["entry", "info", "game", "game"]).await.stdout;
+    let entry_info = env.ok(&["entry", "info", "game"]).await.stdout;
     assert!(entry_info.contains("custom"), "{entry_info}");
 
     env.verifies().await;
@@ -509,7 +504,6 @@ async fn failing_restores_everything() {
         env.ok(&[
             "entry",
             "edit",
-            "old",
             "app",
             "--icon",
             custom_icon.to_str().unwrap(),
@@ -529,8 +523,7 @@ async fn failing_restores_everything() {
         );
         env.ok(&["install", "owner/dep", "--platform", "windows"])
             .await;
-        env.ok(&["entry", "edit", "dep", "dep", "--wine", "w"])
-            .await;
+        env.ok(&["entry", "edit", "dep", "--wine", "w"]).await;
 
         let list_before = env.ok(&["list"]).await.stdout;
         let wines_before = env.ok(&["wine", "list"]).await.stdout;
@@ -610,18 +603,9 @@ async fn tells_what_is_not_in_the_menu() {
         vec![Asset::new(&archive, tar_gz(&items))],
     );
     env.ok(&["install", "owner/tool"]).await;
-    env.ok(&["entry", "edit", "tool", "tool", "--as", "t"])
+    env.ok(&["entry", "edit", "tool", "--as", "t"]).await;
+    env.ok(&["entry", "edit", "other", "--as", "tool", "--desktop"])
         .await;
-    env.ok(&[
-        "entry",
-        "edit",
-        "tool",
-        "other",
-        "--as",
-        "tool",
-        "--desktop",
-    ])
-    .await;
 
     let output = env.ok(&["rename", "tool", "mytool"]).await;
     let expected = "tool is not in the menu of applications, since something else";

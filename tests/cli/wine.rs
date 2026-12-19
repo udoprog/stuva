@@ -86,7 +86,7 @@ async fn lists_each_once() {
    proton-hotfix               proton  found  /root/share/Steam/steamapps/common/Proton Hotfix/proton
 "
     );
-    let hint = "`stuva entry edit <package> <name> --wine proton-experimental-fa7047`";
+    let hint = "`stuva entry edit <name> --wine proton-experimental-fa7047`";
     let last = output.hints().last().copied();
     assert!(last.is_some_and(|last| last.ends_with(hint)), "{output:#?}");
     let before = env.wines().await;
@@ -153,7 +153,7 @@ async fn remembers_what_is_added() {
     let output = env.ok(&["wine", "add", "./opt/wine-11/bin/wine"]).await;
     let expected = format!("Added {wine} as wine-11\n");
     assert!(output.told(&expected), "{output:#?}");
-    let expected = "by using `stuva entry edit <package> <name> --wine wine-11`";
+    let expected = "by using `stuva entry edit <name> --wine wine-11`";
     let last = output.hints().last().copied();
     assert!(
         last.is_some_and(|last| last.ends_with(expected)),

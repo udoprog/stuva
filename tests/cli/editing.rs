@@ -44,10 +44,7 @@ impl Env {
 
 /// Change something, and return what was said about it.
 async fn edit(env: &Env, name: &str, args: &[&str]) -> Output {
-    let (package, name) = name.split_once(' ').unwrap();
-    let output = env
-        .ok(&[&["entry", "edit", package, name], args].concat())
-        .await;
+    let output = env.ok(&[&["entry", "edit", name], args].concat()).await;
     env.verifies().await;
     output
 }
@@ -59,30 +56,30 @@ async fn explicit_ones() {
     env.ok(&["install", "owner/kit", "--stow"]).await;
     env.ok(&["entry", "add", "kit", "tools/run"]).await;
 
-    let output = edit(&env, "kit run", &["--as", "go", "--path", "tools/go.sh"]).await;
+    let output = edit(&env, "run", &["--as", "go", "--path", "tools/go.sh"]).await;
     let expected = "Changed run to go in kit 1.0, which runs tools/go.sh\n";
     assert!(output.told(expected), "{output:#?}");
     assert_eq!(env.commands(), ["go"]);
 
     let args = ["--path", "extra/app.exe", "--desktop", "--title", "My app"];
-    let output = edit(&env, "kit go", &args).await;
+    let output = edit(&env, "go", &args).await;
     let expected = "which uses Wine to run extra/app.exe and is in the menu as My app\n";
     assert!(output.says(expected), "{output:#?}");
     assert_eq!(
         env.entries().await,
-        "kit  go  wine  explicit  extra/app.exe\n"
+        "go  kit  1.0  wine  explicit  extra/app.exe\n"
     );
     assert!(env.entry("go").contains("\nName=My app\n"));
     assert!(env.exists(env.path("share/stuva/icons/go.png")));
 
     // Along with everything that is generated for it.
-    edit(&env, "kit go", &["--as", "app"]).await;
+    edit(&env, "go", &["--as", "app"]).await;
     assert_eq!(env.menu(), ["app.desktop"]);
     assert!(env.entry("app").contains("\nName=My app\n"));
     assert!(env.exists(env.path("share/stuva/icons/app.png")));
     assert!(!env.exists(env.path("share/stuva/icons/go.png")));
 
-    let output = edit(&env, "kit app", &["--title", "My app"]).await;
+    let output = edit(&env, "app", &["--title", "My app"]).await;
     assert!(output.says("already is like that"), "{output:#?}");
 
     env.kit("2.0", &["extra/app.exe"]);
@@ -91,14 +88,14 @@ async fn explicit_ones() {
     assert!(env.entry("app").contains("kit/2.0/extra\n"));
 
     // What it is called and runs is what makes it what it is.
-    let output = edit(&env, "kit app", &["--reset"]).await;
+    let output = edit(&env, "app", &["--reset"]).await;
     let expected = "Reset app in kit 2.0, which uses Wine to run extra/app.exe\n";
     assert!(output.told(expected), "{output:#?}");
     assert!(env.menu().is_empty());
 
     // Nothing is unpacked again.
     env.put(env.package("kit/2.0/mine"), b"mine");
-    env.ok(&["entry", "edit", "kit", "app", "--as", "b"]).await;
+    env.ok(&["entry", "edit", "app", "--as", "b"]).await;
     assert_eq!(env.commands(), ["b"]);
     assert!(env.exists(env.package("kit/2.0/mine")));
 }
@@ -119,10 +116,16 @@ async fn what_can_not_be_done() {
         (
             "x",
             &["--as", "y"],
+            "there is no entrypoint called x",
+            &["see `stuva entry list` for what there is"],
+        ),
+        ("x", &["--reset"], "there is no entrypoint called x", &[]),
+        (
+            "x",
+            &["--package", "kit", "--as", "y"],
             "x is not an entrypoint of kit, which only has kit, run",
             &[],
         ),
-        ("x", &["--reset"], "x is not an entrypoint of kit", &[]),
         (
             "kit",
             &["--as", "../x"],
@@ -141,7 +144,12 @@ async fn what_can_not_be_done() {
             "kit already is an entrypoint of kit",
             &[],
         ),
-        ("kit", &["--as", "tool", "--force"], "belongs to tool", &[]),
+        (
+            "kit",
+            &["--as", "tool", "--force"],
+            "tool already is an entrypoint of tool",
+            &["use --as to run it by another name"],
+        ),
         (
             "kit",
             &["--as", "mine"],
@@ -173,19 +181,19 @@ async fn what_can_not_be_done() {
             &["use --path"],
         ),
     ] {
-        let args = [&["entry", "edit", "kit", name], args].concat();
+        let args = [&["entry", "edit", name], args].concat();
         env.fails_hinting(&args, expected, hints).await;
         assert_eq!((env.bin(), env.entries().await), before, "{args:?}");
     }
 
     assert_eq!(env.read(env.path("bin/mine")), b"mine");
-    env.ok(&["entry", "edit", "kit", "kit", "--as", "mine", "--force"])
+    env.ok(&["entry", "edit", "kit", "--as", "mine", "--force"])
         .await;
     assert_eq!(env.commands(), ["mine", "run", "tool"]);
 
     for option in ["--title", "--description"] {
         for text in ["", " \n"] {
-            let args = ["stuva", "entry", "edit", "a", "b", option, text];
+            let args = ["stuva", "entry", "edit", "b", option, text];
             assert!(<stuva::Opts as clap::Parser>::try_parse_from(args).is_err());
         }
     }
@@ -197,7 +205,7 @@ async fn automatic_ones_follow_the_rest() {
     env.tool("1.0", &["bin/tool", "bin/other"]);
     env.ok(&["install", "owner/tool"]).await;
 
-    let output = edit(&env, "tool tool", &["--as", "t"]).await;
+    let output = edit(&env, "tool", &["--as", "t"]).await;
     let expected = "Changed tool to t in tool 1.0, which links to bin/tool\n";
     assert!(output.told(expected), "{output:#?}");
     let bin = |version: &str, dir: &str| {
@@ -209,7 +217,7 @@ async fn automatic_ones_follow_the_rest() {
     assert_eq!(env.bin(), bin("1.0", "bin/"));
     assert_eq!(
         env.entries().await,
-        "tool  other  link  automatic  bin/other\ntool  t      link  modified   bin/tool\n"
+        "other  tool  1.0  link  automatic  bin/other\nt      tool  1.0  link  modified   bin/tool\n"
     );
     let output = env.ok(&["info", "tool"]).await;
     assert!(
@@ -228,13 +236,13 @@ async fn automatic_ones_follow_the_rest() {
     env.ok(&["use", "tool@2.0"]).await;
 
     // The name is free for something else, until it is wanted back.
-    edit(&env, "tool other", &["--as", "tool"]).await;
+    edit(&env, "other", &["--as", "tool"]).await;
     assert_eq!(
         env.bin(),
         pairs(&[("t", "tool/2.0/tool"), ("tool", "tool/2.0/other")])
     );
     env.fails(
-        &["entry", "edit", "tool", "t", "--reset"],
+        &["entry", "edit", "t", "--reset"],
         "tool already is an entrypoint of tool",
     )
     .await;
@@ -244,10 +252,11 @@ async fn automatic_ones_follow_the_rest() {
     )
     .await;
 
-    let output = edit(&env, "tool tool", &["--reset"]).await;
+    let output = edit(&env, "tool", &["--reset"]).await;
     assert!(output.told("Reset tool to other in"), "{output:#?}");
-    edit(&env, "tool t", &["--as", "tool"]).await;
-    let automatic = "tool  other  link  automatic  other\ntool  tool   link  automatic  tool\n";
+    edit(&env, "t", &["--as", "tool"]).await;
+    let automatic =
+        "other  tool  2.0  link  automatic  other\ntool   tool  2.0  link  automatic  tool\n";
     assert_eq!(env.entries().await, automatic);
 }
 
@@ -256,8 +265,8 @@ async fn updates_do_not_lose_changes() {
     let env = Env::new().await;
     env.tool("1.0", &["bin/tool", "bin/other", "bin/third"]);
     env.ok(&["install", "owner/tool"]).await;
-    edit(&env, "tool other", &["--as", "o"]).await;
-    edit(&env, "tool tool", &["--path", "bin/third"]).await;
+    edit(&env, "other", &["--as", "o"]).await;
+    edit(&env, "tool", &["--path", "bin/third"]).await;
     assert_eq!(env.read(env.path("bin/tool")), program("1.0"));
     let before = (env.bin(), env.entries().await);
 
@@ -313,20 +322,20 @@ async fn removing_and_resetting() {
     env.ok(&["install", "owner/tool"]).await;
     let before = (env.bin(), env.entries().await);
 
-    edit(&env, "tool tool", &["--as", "t", "--title", "T"]).await;
-    env.ok(&["entry", "remove", "tool", "t"]).await;
+    edit(&env, "tool", &["--as", "t", "--title", "T"]).await;
+    env.ok(&["entry", "remove", "t"]).await;
     assert_eq!(env.commands(), ["other"]);
     env.tool("2.0", &["tool", "other"]);
     env.ok(&["update"]).await;
     env.ok(&["use", "tool@1.0"]).await;
     assert_eq!(env.commands(), ["other"]);
 
-    edit(&env, "tool tool", &["--reset"]).await;
+    edit(&env, "tool", &["--reset"]).await;
     assert_eq!((env.bin(), env.entries().await), before);
 
     // What is changed at the same time is kept.
-    edit(&env, "tool tool", &["--as", "t", "--kind", "script"]).await;
-    let output = edit(&env, "tool t", &["--reset", "--as", "u"]).await;
+    edit(&env, "tool", &["--as", "t", "--kind", "script"]).await;
+    let output = edit(&env, "t", &["--reset", "--as", "u"]).await;
     assert!(output.told("Reset t to u in"), "{output:#?}");
     assert!(env.bin().contains(&pairs(&[("u", "tool/1.0/tool")])[0]));
 
@@ -341,13 +350,13 @@ async fn stowing_leaves_changes_for_later() {
     let env = Env::new().await;
     env.tool("1.0", &["tool", "other"]);
     env.ok(&["install", "owner/tool"]).await;
-    edit(&env, "tool tool", &["--as", "t"]).await;
+    edit(&env, "tool", &["--as", "t"]).await;
 
     env.ok(&["install", "owner/tool", "--stow"]).await;
     assert!(env.bin().is_empty());
-    let listed = "tool  t  -  modified  tool\n";
+    let listed = "t  tool  1.0  -  modified  tool\n";
     assert_eq!(env.entries().await, listed);
-    let output = edit(&env, "tool t", &["--as", "u"]).await;
+    let output = edit(&env, "t", &["--as", "u"]).await;
     assert!(
         output.says("is not exposed while it is only stowed"),
         "{output:#?}"
@@ -370,7 +379,7 @@ async fn menu_for_any_program() {
     env.tool("1.0", &["tool"]);
     env.ok(&["install", "owner/tool"]).await;
 
-    let output = edit(&env, "tool tool", &["--title", "x"]).await;
+    let output = edit(&env, "tool", &["--title", "x"]).await;
     let hints = output.hints();
     assert!(
         hints.iter().any(|h| h.starts_with("use --desktop to add")),
@@ -387,7 +396,7 @@ async fn menu_for_any_program() {
             r"a\nExec=b\r\n# stuva-package: c",
         ),
     ] {
-        edit(&env, "tool tool", &["--desktop", "--title", title]).await;
+        edit(&env, "tool", &["--desktop", "--title", title]).await;
         assert_eq!(
             env.entry("tool"),
             format!(
@@ -422,7 +431,7 @@ async fn descriptions() {
     env.ok(&["install", "owner/tool"]).await;
 
     let option = ["--description", "Does things"];
-    let output = edit(&env, "tool tool", &option).await;
+    let output = edit(&env, "tool", &option).await;
     let expected = "which is where its description is used\n";
     assert!(output.says(expected), "{output:#?}");
     let hints = output.hints();
@@ -441,7 +450,7 @@ async fn descriptions() {
         "{info}"
     );
 
-    edit(&env, "tool tool", &["--desktop"]).await;
+    edit(&env, "tool", &["--desktop"]).await;
     assert!(
         env.entry("tool")
             .contains("\nName=tool\nComment=Does things\n")
@@ -451,7 +460,7 @@ async fn descriptions() {
     env.tool("2.0", &["tool"]);
     env.ok(&["update"]).await;
     assert!(env.entry("tool").contains("\nComment=Does things\n"));
-    edit(&env, "tool tool", &["--reset", "--desktop"]).await;
+    edit(&env, "tool", &["--reset", "--desktop"]).await;
     assert!(!env.entry("tool").contains("Comment"));
 
     let args = ["entry", "add", "tool", "tool", "--as", "b", "--desktop"];
@@ -468,7 +477,7 @@ async fn menu_goes_before_the_package() {
     assert!(output.ok, "{output:#?}");
     assert!(env.menu().is_empty());
 
-    let name = "vodka vodka-launcher";
+    let name = "vodka-launcher";
     edit(&env, name, &["--title", "Drink"]).await;
     assert!(env.menu().is_empty());
 
@@ -526,11 +535,11 @@ async fn desktop_entries_in_the_archive_are_adapted() {
     };
 
     // It already is in the menu, so there is no need for another one.
-    edit(&env, "tool tool", &["--desktop"]).await;
+    edit(&env, "tool", &["--desktop"]).await;
     assert_eq!(env.entry(name), before);
 
     let args = ["--as", "t", "--title", "My \"50%\" \\ tool\n"];
-    let output = edit(&env, "tool tool", &args).await;
+    let output = edit(&env, "tool", &args).await;
     assert!(output.says("and is in the menu as My"), "{output:#?}");
     assert_eq!(env.menu(), only);
     let changed = expected("t", r#"My "50%" \\ tool"#);
@@ -540,16 +549,16 @@ async fn desktop_entries_in_the_archive_are_adapted() {
     env.ok(&["update"]).await;
     assert_eq!(env.entry(name), changed);
 
-    edit(&env, "tool t", &["--no-desktop"]).await;
+    edit(&env, "t", &["--no-desktop"]).await;
     assert!(env.menu().is_empty());
-    edit(&env, "tool t", &["--reset"]).await;
+    edit(&env, "t", &["--reset"]).await;
     assert_eq!(env.entry(name), before);
 
     // It is for something else.
-    edit(&env, "tool other", &["--desktop"]).await;
+    edit(&env, "other", &["--desktop"]).await;
     let both = ["org.example.Tool.desktop", "other.desktop"];
     assert_eq!(env.menu(), both);
-    edit(&env, "tool other", &["--no-desktop"]).await;
+    edit(&env, "other", &["--no-desktop"]).await;
     assert_eq!(env.entry(name), before);
 
     // The same program is recognized by what it runs, if it is in there.
@@ -558,7 +567,7 @@ async fn desktop_entries_in_the_archive_are_adapted() {
     env.ok(&["entry", "add", "tool", "bin/tool", "--as", "s"])
         .await;
     assert!(env.menu().is_empty());
-    edit(&env, "tool s", &["--desktop", "--title", "S"]).await;
+    edit(&env, "s", &["--desktop", "--title", "S"]).await;
     assert_eq!(env.menu(), only);
     assert_eq!(env.entry(name), expected("s", "S"));
 
@@ -586,8 +595,8 @@ async fn one_thing_in_each_place_in_the_menu() {
     env.ok(&["install", "owner/tool"]).await;
 
     // The one in the archive still is for the program that it came with.
-    edit(&env, "tool tool", &["--as", "t"]).await;
-    let output = edit(&env, "tool other", &["--as", "tool", "--desktop"]).await;
+    edit(&env, "tool", &["--as", "t"]).await;
+    let output = edit(&env, "other", &["--as", "tool", "--desktop"]).await;
     let warnings = output.warnings();
     let expected = "tool is not in the menu of applications, since something else";
     assert!(
@@ -609,8 +618,8 @@ async fn failing(args: &[&str]) {
         env.tool("1.0", &["bin/tool", "bin/other", ENTRY]);
         env.ok(&["install", "owner/tool"]).await;
         let change = ["--as", "t", "--title", "T", "--desktop"];
-        edit(&env, "tool tool", &change).await;
-        edit(&env, "tool other", &["--title", "O", "--desktop"]).await;
+        edit(&env, "tool", &change).await;
+        edit(&env, "other", &["--title", "O", "--desktop"]).await;
         env.tool("2.0", &["bin/tool", ENTRY]);
 
         let state = || {
@@ -648,12 +657,12 @@ async fn failing(args: &[&str]) {
 
 #[tokio::test]
 async fn failing_to_change_is_undone() {
-    failing(&["entry", "edit", "tool", "t", "--as", "u", "--title", "U"]).await;
+    failing(&["entry", "edit", "t", "--as", "u", "--title", "U"]).await;
 }
 
 #[tokio::test]
 async fn failing_to_reset_is_undone() {
-    failing(&["entry", "edit", "tool", "t", "--reset"]).await;
+    failing(&["entry", "edit", "t", "--reset"]).await;
 }
 
 #[tokio::test]
