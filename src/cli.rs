@@ -436,7 +436,11 @@ impl Command {
             | Self::Prune { dry, .. }
             | Self::Verify { dry, .. }
             | Self::Wine {
-                command: WineCommand::Add { dry, .. } | WineCommand::Rm { dry, .. },
+                command:
+                    WineCommand::Add { dry, .. }
+                    | WineCommand::Rm { dry, .. }
+                    | WineCommand::Install { dry, .. }
+                    | WineCommand::Update { dry, .. },
             }
             | Self::Asset {
                 command:
@@ -835,6 +839,21 @@ fn description(text: &str) -> Result<String, &'static str> {
 
 #[derive(Subcommand)]
 enum WineCommand {
+    /// Install a managed GE-Proton runtime.
+    Install {
+        #[arg(value_parser = ["proton"])]
+        runtime: String,
+        /// Release tag to install; defaults to the latest release.
+        #[arg(long)]
+        version: Option<String>,
+        #[command(flatten)]
+        dry: DryRunArgs,
+    },
+    /// Update the managed Proton runtime.
+    Update {
+        #[command(flatten)]
+        dry: DryRunArgs,
+    },
     /// List every Wine and Proton, with the one that is used marked by a `*`.
     #[command(visible_alias = "list")]
     Ls,
@@ -1710,6 +1729,44 @@ async fn run_command(
             Ok(ok && results.iter().all(Option::is_some))
         }
         Command::Wine { command } => match command {
+            WineCommand::Install { version, .. } => {
+                let _lock = app.lock(scope).await?;
+                let source = Source::Github {
+                    repo: String::from("GloriousEggroll/proton-ge-custom"),
+                    tag: version,
+                    asset: None,
+                };
+                let options = Options {
+                    name: Some(String::from("stuva-proton")),
+                    asset: Some(String::from("*.tar.gz")),
+                    stow: Some(true),
+                    ..Options::default()
+                };
+                let results = app
+                    .install(scope, vec![(String::from("proton"), source)], options)
+                    .await?;
+                if results.iter().any(Option::is_none) {
+                    return Ok(false);
+                }
+                app.add_wine(
+                    scope,
+                    env,
+                    &app.dirs.current("stuva-proton").join("proton"),
+                    Some(String::from("managed-proton")),
+                )
+                .await?;
+                Ok(true)
+            }
+            WineCommand::Update { .. } => {
+                let _lock = app.lock(scope).await?;
+                let installs = app.find("stuva-proton").await?;
+                let updates = app.outdated(scope, installs, false).await;
+                let ok = updates.iter().all(Option::is_some);
+                let results = app
+                    .update(scope, updates.into_iter().flatten().collect(), &[])
+                    .await;
+                Ok(ok && results.iter().all(Option::is_some))
+            }
             WineCommand::Ls => {
                 let wines = app.wines(env).await?;
 

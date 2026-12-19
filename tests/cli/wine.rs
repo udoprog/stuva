@@ -294,3 +294,31 @@ async fn adds_what_is_called_the_same() {
     let found = listed.iter().filter(|w| w.starts_with("ge-proton10-4-"));
     assert_eq!(found.count(), 1, "{listed:#?}");
 }
+
+#[tokio::test]
+async fn managed_proton_updates() {
+    use crate::fixtures::{Item, tar_gz};
+    use crate::server::Asset;
+    let env = Env::new().await;
+    for version in ["1", "2"] {
+        env.server.release(
+            "GloriousEggroll/proton-ge-custom",
+            version,
+            vec![Asset::new(
+                "GE-Proton.tar.gz",
+                tar_gz(&[
+                    Item::Script("GE-Proton/proton", b"#!/bin/sh\n"),
+                    Item::File("GE-Proton/version", version.as_bytes()),
+                ]),
+            )],
+        );
+        if version == "1" {
+            env.ok(&["wine", "install", "proton"]).await;
+        } else {
+            env.ok(&["wine", "update"]).await;
+        }
+        let output = env.ok(&["wine", "ls"]).await;
+        assert!(output.stdout.contains("managed-proton"), "{output:?}");
+        assert!(!output.stdout.contains("missing"), "{output:?}");
+    }
+}
