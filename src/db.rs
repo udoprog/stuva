@@ -359,6 +359,10 @@ struct Read {
     retained: TypedStatement<(i64,), (String,)>,
     #[sql = "SELECT name, path FROM wines ORDER BY name"]
     wines: TypedStatement<(), (String, String)>,
+    #[sql = "SELECT json_group_object(key, json(value)) FROM config"]
+    config: TypedStatement<(), (String,)>,
+    #[sql = "SELECT key, value FROM config ORDER BY key"]
+    config_rows: TypedStatement<(), (String, String)>,
     #[sql = "SELECT id, package, kind, name, file FROM assets ORDER BY package IS NOT NULL, package, kind, name"]
     assets: TypedStatement<(), AssetRow>,
     #[sql = "PRAGMA user_version"]
@@ -476,6 +480,10 @@ struct Write {
     update_wine: TypedStatement<(String, String), ()>,
     #[sql = "DELETE FROM wines WHERE name = ?"]
     delete_wine: TypedStatement<(String,), ()>,
+    #[sql = "INSERT OR REPLACE INTO config (key, value) VALUES (?, ?)"]
+    put_config: TypedStatement<(String, String), ()>,
+    #[sql = "DELETE FROM config WHERE key = ?"]
+    delete_config: TypedStatement<(String,), ()>,
     #[sql = "INSERT INTO assets (id, package, kind, name, file) VALUES (?, ?, ?, ?, ?)"]
     insert_asset: TypedStatement<(AssetId, Option<String>, String, String, String), ()>,
     #[sql = "UPDATE assets SET name = ?, file = ? WHERE id = ?"]
@@ -1626,6 +1634,62 @@ impl Db {
     }
 
     /// Forget about a Wine or Proton.
+    /// What is chosen for stuva as a whole.
+    async fn config(&self) -> Result<Config> {
+        let (config,) = self
+            .read(|r| r.config.query()?.next().transpose())
+            .await?
+            .context(Message::ReadingStuvaConfig)?;
+
+        Config::parse("stuva", &config)
+    }
+
+    /// Everything that is chosen for stuva as a whole, as it is stored: by its
+    /// key, with its value as JSON.
+    pub(crate) async fn config_rows(&self) -> Result<Vec<(String, String)>> {
+        self.read(|r| r.config_rows.query()?.collect::<Result<Vec<_>, _>>())
+            .await
+    }
+
+    /// Change what is chosen for stuva as a whole.
+    async fn configure(&self, settings: Vec<Setting>) -> Result<()> {
+        self.write(move |w| {
+            for Setting { key, value } in settings {
+                match value {
+                    Some(value) => w.put_config.execute((key, value))?,
+                    None => w.delete_config.execute((key,))?,
+                };
+            }
+
+            Ok(())
+        })
+        .await
+    }
+
+    /// What to run programs for Windows with when nothing has been chosen for
+    /// them, if anything.
+    pub(crate) async fn default_wine(&self) -> Result<Option<Runner>> {
+        let wine = self.config().await?.get(config::DEFAULT_WINE)?;
+
+        wine.map(|wine| match wine {
+            Runner::Path(path) => Ok(Runner::Path(self.paths.load(path)?)),
+            other => Ok(other),
+        })
+        .transpose()
+    }
+
+    /// Choose what to run programs for Windows with when nothing has been
+    /// chosen for them, or go back to what is found with `None`.
+    pub(crate) async fn set_default_wine(&self, wine: Option<Runner>) -> Result<()> {
+        let wine = match wine {
+            Some(Runner::Path(path)) => Some(Runner::Path(self.paths.store(&path)?)),
+            other => other,
+        };
+
+        self.configure(vec![config::DEFAULT_WINE.set(wine.as_ref())])
+            .await
+    }
+
     pub(crate) async fn delete_wine(&self, name: String) -> Result<()> {
         self.write(move |w| w.delete_wine.execute((name,)).map(drop))
             .await

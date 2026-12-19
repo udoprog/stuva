@@ -761,6 +761,10 @@ pub(crate) enum Message {
     BadNewAssetName { name: String },
     #[message("{package} could not be changed along with {asset}")]
     AlongWith { package: String, asset: String },
+    #[message("{package} still runs what it did before, since it could not be changed")]
+    NotDefaultWine { package: String },
+    #[message("could not read what is chosen for stuva")]
+    ReadingStuvaConfig,
     #[message("there is no asset or file called {name}")]
     NoAssetOrFile { name: String },
     #[message("{path} is not from stuva, but that is where the version of {name} in use has to be")]

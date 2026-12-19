@@ -326,7 +326,8 @@ pub struct Unpacked<'a> {
 /// told about that.
 ///
 /// Which icons there are follows from what is in the menu, so those in `links`
-/// are not used.
+/// are not used. Programs for Windows which nothing has been chosen for are run
+/// with `default_wine`, if the user has chosen one.
 pub fn prepare(
     fs: &Filesystem,
     dirs: &Dirs,
@@ -334,6 +335,7 @@ pub fn prepare(
     from: &Unpacked<'_>,
     links: &[Link],
     names: &Names,
+    default_wine: Option<&Runner>,
 ) -> Result<(Vec<Ready>, Told)> {
     let Unpacked { dir, install, .. } = *from;
 
@@ -427,6 +429,7 @@ pub fn prepare(
                 let with = With {
                     command,
                     chosen: names.wine(command),
+                    default: default_wine,
                     prefix: &prefix,
                     env,
                 };
@@ -757,6 +760,8 @@ struct With<'a> {
     command: &'a str,
     /// What the user has chosen, or else it is up to what is found.
     chosen: Option<&'a Runner>,
+    /// What the user has chosen for everything which nothing is chosen for.
+    default: Option<&'a Runner>,
     prefix: &'a Prefix,
     /// Environment variables to set when running it.
     env: &'a BTreeMap<String, String>,
@@ -774,7 +779,19 @@ fn wine(
     finder.set("wine_prefix", &with.prefix.wine)?;
     finder.set("proton_prefix", &with.prefix.proton)?;
 
-    match with.chosen {
+    // Which is changed in another way if it is the default.
+    let (chosen, edit) = match (with.chosen, with.default) {
+        (None, Some(default)) => (Some(default), format!("stuva wine default {RUNNERS}")),
+        (chosen, _) => (
+            chosen,
+            format!(
+                "stuva entry edit {} --wine {RUNNERS}",
+                argument(with.command)
+            ),
+        ),
+    };
+
+    match chosen {
         Some(Runner::Path(path)) => finder.set("chosen", Path::new(path))?,
         chosen => {
             let chosen = quote_shell(chosen.map_or("", Runner::as_str));
@@ -783,11 +800,7 @@ fn wine(
     }
 
     let graphical = if graphical { "yes" } else { "no" };
-
-    let edit = quote_shell(&format!(
-        "stuva entry edit {} --wine {RUNNERS}",
-        argument(with.command)
-    ));
+    let edit = quote_shell(&edit);
 
     finder.line(&format!("graphical={graphical}"));
     finder.line(&format!("edit={edit}"));
@@ -1346,6 +1359,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             let with = With {
                 command: "it's b",
                 chosen,
+                default: None,
                 prefix,
                 env: &empty,
             };
@@ -1543,7 +1557,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             let mut dirs = Dirs::new(&env, &Config::default()).unwrap();
             dirs.system_steam = scripts.path("system");
 
-            let wines = Wines::find(&Real.into(), &env, &dirs, vec![]);
+            let wines = Wines::find(&Real.into(), &env, &dirs, vec![], None);
 
             let listed = wines.list.iter().map(|wine| {
                 assert!(!wine.missing);
@@ -2108,6 +2122,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             let with = With {
                 command: "app",
                 chosen: Some(&chosen),
+                default: None,
                 prefix: &prefix,
                 env: &env,
             };

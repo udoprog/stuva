@@ -111,8 +111,9 @@ by stuva. They are still checked by `stuva verify` and removed by
 
 ## What they are run with
 
-Unless you have [chosen something](#choosing-another-one), this is determined
-every time a program is started. It does not matter if you install Wine later, or
+Unless you have [chosen something](#choosing-another-one), for that program or
+[for all of them](#choosing-one-for-everything), this is determined every time a
+program is started. It does not matter if you install Wine later, or
 if Steam updates Proton. The first of these is used:
 
 1. `wine` in your `PATH`.
@@ -171,9 +172,37 @@ start without your saves. It tells you how to choose another one instead:
 If a program does not start from the menu, run it from a terminal to see if this
 is why. `stuva entry info vodka` shows it as well.
 
+### Choosing one for everything
+
+`stuva wine default` chooses what every program is run with that nothing has
+been chosen for, instead of the first one that is found. It takes the same as
+`--wine`, and everything that is exposed is changed to use it:
+
+```text
+> stuva wine default proton-ge-latest
+    note proton-ge-latest is the default for programs for Windows
+           changed script /home/you/.local/bin/vodka
+             @@ -27,7 +27,7 @@
+               program=$stuva_dir/'.local/share/stuva/packages/vodka/current/vodka.exe'
+               wine_prefix=$stuva_dir/'.local/share/stuva/prefixes/vodka/wine'
+               proton_prefix=$stuva_dir/'.local/share/stuva/prefixes/vodka/proton'
+             - chosen=''
+             + chosen='/home/you/.steam/root/compatibilitytools.d/Proton-GE Latest/proton'
+               graphical=no
+             - edit='stuva entry edit vodka --wine <wine|proton|NAME|PATH>'
+             + edit='stuva wine default <wine|proton|NAME|PATH>'
+✓   0.0s stuva choosing what programs for Windows are run with
+```
+
+What you have chosen for a program goes before it. Like that, nothing else is
+used if it is gone, and the program tells you to choose another default instead.
+`stuva wine default` without a name shows which one it is, and `--reset` goes
+back to what is found. It is kept with the rest of what is chosen for stuva as a
+whole, which [`stuva config`](configuration.md#what-is-stored) lists.
+
 ### Trying something once
 
-`STUVA_WINE` goes before what you have chosen. It can be `wine`, `proton` or the
+`STUVA_WINE` goes before what you have chosen, and before the default. It can be `wine`, `proton` or the
 path of either one, but not a name:
 
 ```sh
@@ -189,6 +218,7 @@ you have not chosen anything for them:
 
 ```text
 > stuva wine list
+Hint: use `stuva wine default proton-experimental-6870ed` to run everything that nothing is chosen for with another one
 Hint: run something with another one by using `stuva entry edit <name> --wine proton-experimental-6870ed`
    NAME                        KIND    STATE  PATH
 *  wine                        wine    found  /usr/bin/wine
@@ -203,8 +233,9 @@ knows of it, and its path. Those that are called the same, like the ones in two
 Steam libraries above, have something added to their names that tells them apart.
 It comes from where they are, so it stays the same.
 
-If `STUVA_WINE` is set when you run this, the `*` is at what it leads to. That is
-listed as `chosen` if it would not have been found otherwise.
+If you have chosen a default, the `*` is at that one, and if `STUVA_WINE` is set
+when you run this, the `*` is at what it leads to. Either is listed as `chosen` if
+it would not have been found otherwise.
 
 ### Adding others
 
@@ -224,7 +255,7 @@ path. Adding one does not change what programs are run with.
 
 `stuva wine remove wine-11` forgets about it, and leaves its files alone. Programs
 that you have chosen it for are still run with it, and you are told which ones
-those are.
+those are. So is everything else if it is the default.
 
 ## Where they keep their files
 

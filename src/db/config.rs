@@ -37,6 +37,11 @@ const fn key<T>(text: &'static str) -> ConfigKey<T> {
     }
 }
 
+/// What to run programs for Windows with when nothing has been chosen for them.
+/// This is in the `config` table, along with everything else that is about
+/// stuva as a whole.
+pub const DEFAULT_WINE: ConfigKey<Runner> = key("wine");
+
 /// The platform to install a package for, unless it is the one stuva runs on.
 pub const PLATFORM: ConfigKey<Platform> = key("platform");
 /// Whether to add something to the menu of applications. For a package this is

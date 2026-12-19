@@ -3264,6 +3264,7 @@ impl App {
         (links, names): (Vec<Link>, Names),
     ) -> Result<(Arc<[Ready]>, Told)> {
         let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
+        let default_wine = self.db.default_wine().await?;
         let name = name.to_owned();
         let (dir, install) = (dir.to_owned(), install.to_owned());
 
@@ -3280,7 +3281,8 @@ impl App {
                 images: &images,
             };
 
-            expose::prepare(&fs, &dirs, &name, &from, &links, &names)
+            let default_wine = default_wine.as_ref();
+            expose::prepare(&fs, &dirs, &name, &from, &links, &names, default_wine)
         })
         .await
         .map(|(ready, told)| (Arc::from(ready), told))

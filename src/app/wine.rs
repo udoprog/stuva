@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
+use because::Context;
 use fanfare::Scope;
 
 use super::{App, path_text};
@@ -15,14 +16,16 @@ use crate::hint::hint;
 use crate::report;
 use crate::strategy::{Link, LinkKind};
 use crate::system::Env;
-use crate::wine::{self, Kind, Origin, RUNNERS, Runner, Used, Wine, Wines};
+use crate::tell;
+use crate::wine::{self, Kind, Origin, RUNNERS, Runner, Used, VARIABLE, Wine, Wines};
 
 impl App {
     /// Every Wine and Proton there is.
     pub async fn wines(&self, env: &Env) -> Result<Wines> {
         let added = self.db.wines().await?;
+        let configured = self.db.default_wine().await?;
         let (fs, dirs, env) = (self.fs.clone(), self.dirs.clone(), env.clone());
-        run_blocking(move || Ok(Wines::find(&fs, &env, &dirs, added))).await
+        run_blocking(move || Ok(Wines::find(&fs, &env, &dirs, added, configured))).await
     }
 
     /// Work out what the user means by what to run something with.
@@ -232,6 +235,102 @@ impl App {
             .await
     }
 
+    /// Choose what to run programs for Windows with when nothing has been chosen
+    /// for them, or with `None` go back to what is found. Everything which runs
+    /// one is made again with it, and one package failing does not stop the
+    /// others.
+    pub async fn set_default_wine(
+        &self,
+        scope: &Scope,
+        env: &Env,
+        text: Option<String>,
+    ) -> Result<()> {
+        let _guard = self.commit.lock().await;
+
+        scope
+            .step("choosing what programs for Windows are run with")
+            .run_async(|scope| async move {
+                let scope = &scope;
+
+                let wine = match text {
+                    Some(text) => Some(self.choose_wine(env, text).await?),
+                    None => None,
+                };
+
+                let before = self.db.default_wine().await?;
+
+                if wine == before {
+                    let text = match self.default_label(env).await? {
+                        Some(label) => format!("{label} already is the default"),
+                        None => String::from("Nothing has been chosen as the default"),
+                    };
+
+                    self.done(scope, text);
+                    return Ok(());
+                }
+
+                self.db.set_default_wine(wine).await?;
+                let packages = self.wine_packages().await?;
+                let (edits, errors) = self.expose_all(scope, packages).await;
+
+                let text = match self.default_label(env).await? {
+                    Some(label) => format!("{label} is the default for programs for Windows"),
+                    None => String::from("Programs for Windows are run with what is found"),
+                };
+
+                let details = edits.iter().flat_map(|edits| edits.describe()).collect();
+                self.done_with(scope, text, details);
+
+                if self.wines(env).await?.variable.is_some() {
+                    scope.warning(format_args!(
+                        "{VARIABLE} is set, which goes before the default"
+                    ));
+                }
+
+                let mut errors = errors.into_iter();
+
+                let Some((package, error)) = errors.next() else {
+                    return Ok(());
+                };
+
+                for (package, e) in errors {
+                    tell::warn(
+                        scope,
+                        format_args!("{package} still runs what it did before: {e:#}"),
+                        &e,
+                    );
+                }
+
+                Err(error).with_context(|| Message::NotDefaultWine { package })
+            })
+            .await
+    }
+
+    /// What the default is called, if there is one.
+    async fn default_label(&self, env: &Env) -> Result<Option<String>> {
+        let used = self.used(env, vec![None]).await?;
+        let used = used.into_iter().next().filter(|used| used.default);
+        Ok(used.and_then(|used| used.label().map(str::to_owned)))
+    }
+
+    /// The packages that run something with Wine in the version that is in use.
+    async fn wine_packages(&self) -> Result<BTreeSet<String>> {
+        let mut packages = BTreeSet::new();
+
+        for install in self.db.installs().await?.into_iter().filter(|i| i.active) {
+            let exposed = self.db.exposed(install.id).await?;
+
+            if exposed
+                .iter()
+                .any(|placed| placed.link.kind == LinkKind::Wine)
+            {
+                packages.insert(install.name);
+            }
+        }
+
+        Ok(packages)
+    }
+
     /// Forget about a Wine or Proton that has been added.
     pub async fn remove_wine(&self, scope: &Scope, env: &Env, name: &str) -> Result<()> {
         scope
@@ -256,6 +355,24 @@ impl App {
                     scope,
                     format!("Removed {}, which leaves {path} as it is", wine.name),
                 );
+
+                let is_default = match self.db.default_wine().await? {
+                    Some(Runner::Path(path)) => {
+                        let (fs, wine) = (self.fs.clone(), wine.clone());
+                        run_blocking(move || Ok(wine.is_at(&fs, Path::new(&path)))).await?
+                    }
+                    _ => false,
+                };
+
+                if is_default {
+                    scope.note(format_args!(
+                        "It still is the default for programs for Windows, which is {path}"
+                    ));
+                    hint!(
+                        scope,
+                        "use `stuva wine default {RUNNERS}` to choose another one, or --reset to go back to what is found"
+                    );
+                }
 
                 for (package, name) in users {
                     scope.note(format_args!("{name} in {package} still is run with {path}"));

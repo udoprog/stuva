@@ -319,7 +319,7 @@ impl App {
 
     /// Expose what is in use of some packages again, since something that they
     /// use has changed. One of them failing does not stop the others.
-    async fn expose_all(
+    pub(super) async fn expose_all(
         &self,
         scope: &Scope,
         packages: BTreeSet<String>,

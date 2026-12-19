@@ -7,7 +7,7 @@
 --
 -- A column is for what a query looks up, joins or orders by, or that a
 -- constraint is about. Everything else is in the `*_config` table of what it
--- belongs to, as JSON by a key. Those are in src/db/config.rs, and adding one
+-- belongs to, or in `config` if it is about stuva as a whole, as JSON by a key. Those are in src/db/config.rs, and adding one
 -- takes no migration. What has not been chosen has no row.
 --
 -- Paths are written as the URIs in src/uri.rs, such as stuva://bin/fd, and only
@@ -21,6 +21,12 @@
 -- An `id` is 64 random bits that are picked in src/db/id.rs. Nothing can be told
 -- from one, so what has an order also has a column for that. Tables do not have
 -- a rowid, so that leaving out the identifier is an error.
+
+-- What is chosen for stuva as a whole, rather than for any package.
+CREATE TABLE config (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL CHECK (json_valid(value))
+) STRICT, WITHOUT ROWID;
 
 -- Packages, each of which is there for as long as there is any install of it.
 CREATE TABLE packages (

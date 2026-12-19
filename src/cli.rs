@@ -32,7 +32,7 @@ use crate::system::{Env, System};
 use crate::tell::{self, Telling};
 use crate::ui::{self, sanitize};
 use crate::uri::Uri;
-use crate::wine::{Origin, VARIABLE, Wines};
+use crate::wine::{Origin, RUNNERS, VARIABLE, Wines};
 
 /// Install prebuilt release archives into your home directory, and keep track
 /// of them.
@@ -358,9 +358,9 @@ enum Command {
     /// Show what there is to run programs for Windows with, and add to it.
     ///
     /// Wine is found in your PATH and Proton in Steam. Programs look for them
-    /// each time that they start, and use the first one. `stuva entry edit
-    /// --wine` chooses another one for a program, and STUVA_WINE goes before
-    /// that.
+    /// each time that they start, and use the first one unless `stuva wine
+    /// default` has chosen another one. `stuva entry edit --wine` chooses one for
+    /// a program, and STUVA_WINE goes before both.
     Wine {
         #[command(subcommand)]
         command: WineCommand,
@@ -380,6 +380,12 @@ enum Command {
     },
     /// List what `stuva://` URIs stand for.
     Paths,
+    /// List everything that is chosen for stuva as a whole, as it is stored:
+    /// by its key, with its value as JSON.
+    ///
+    /// What has not been chosen is not listed. The configuration file is not in
+    /// here, which is `~/.config/stuva/config.toml`.
+    Config,
     /// Log in to GitHub to raise API rate limits when checking releases.
     ///
     /// Guides you through creating a read-only fine-grained personal access
@@ -451,6 +457,7 @@ impl Command {
                 command:
                     WineCommand::Add { dry, .. }
                     | WineCommand::Rm { dry, .. }
+                    | WineCommand::Default { dry, .. }
                     | WineCommand::Install { dry, .. }
                     | WineCommand::Update { dry, .. },
             }
@@ -881,6 +888,22 @@ enum WineCommand {
         /// What to call it, instead of something made up from the path.
         #[arg(long = "as", value_name = "NAME")]
         name: Option<String>,
+        #[command(flatten)]
+        dry: DryRunArgs,
+    },
+    /// Choose what programs for Windows are run with when nothing has been
+    /// chosen for them, instead of the first one that is found.
+    ///
+    /// Everything that is exposed is changed to use it. Leave out the name to
+    /// see which one it is.
+    Default {
+        /// `wine` or `proton` for the first one of those that is found, or the
+        /// name or path of one, like with `stuva entry edit --wine`.
+        #[arg(value_name = "wine|proton|NAME|PATH", conflicts_with = "reset")]
+        name: Option<String>,
+        /// Go back to running them with the first one that is found.
+        #[arg(long)]
+        reset: bool,
         #[command(flatten)]
         dry: DryRunArgs,
     },
@@ -1851,6 +1874,30 @@ async fn run_command(
                 app.remove_wine(scope, env, &name).await?;
                 Ok(true)
             }
+            WineCommand::Default {
+                name: None,
+                reset: false,
+                ..
+            } => {
+                let used = app.used(env, vec![None]).await?;
+
+                match used.first().filter(|used| used.default) {
+                    Some(used) => scope.print(Data::new(format!("{}\n", used.describe()))),
+                    None => {
+                        scope.note(
+                            "Nothing has been chosen, so the first one that is found is used",
+                        );
+                        hint!(scope, "use `stuva wine default {RUNNERS}` to choose one");
+                    }
+                }
+
+                Ok(true)
+            }
+            WineCommand::Default { name, .. } => {
+                let _lock = app.lock(scope).await?;
+                app.set_default_wine(scope, env, name).await?;
+                Ok(true)
+            }
         },
         Command::Cache { command } => match command {
             CacheCommand::Ls => {
@@ -1898,6 +1945,14 @@ async fn run_command(
             Ok(true)
         }
         // Dealt with above, since they need none of the rest.
+        Command::Config => {
+            let rows = app.db.config_rows().await?;
+            let rows = rows
+                .into_iter()
+                .map(|(key, value)| [Cell::from(key), Cell::from(value)]);
+            print_table(scope, Table::new().column("key").column("value"), rows);
+            Ok(true)
+        }
         Command::Path { .. } | Command::Paths | Command::SelfUpdate { .. } => Ok(true),
     }
 }
@@ -2042,10 +2097,26 @@ fn tell_default(scope: &Scope, wines: &Wines) {
             used.name,
             value.display()
         )),
-        (None, _) => {
+        (None, used) => {
+            match (&wines.configured, used) {
+                (Some(_), Some(used)) if !used.missing => scope.note(format_args!(
+                    "{} is used since it is the default",
+                    used.name
+                )),
+                (Some(_), _) => drop(scope.warning(
+                    "The default can't be found, so programs for Windows can't be run unless another one is chosen for them",
+                )),
+                (None, _) => {}
+            }
+
             let other = wines.list.iter().find(|w| !w.default && !w.missing);
 
             if let Some(other) = other {
+                hint!(
+                    scope,
+                    "use `stuva wine default {}` to run everything that nothing is chosen for with another one",
+                    argument(&other.name)
+                );
                 hint!(
                     scope,
                     "run something with another one by using `stuva entry edit <name> --wine {}`",

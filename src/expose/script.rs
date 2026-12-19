@@ -280,6 +280,7 @@ mod tests {
             let with = With {
                 command: "a",
                 chosen: Some(&runner),
+                default: None,
                 prefix,
                 env: &empty,
             };

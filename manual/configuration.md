@@ -126,6 +126,23 @@ What you have changed yourself is left as it is, and listed by `stuva verify` as
 `replaced`. stuva does not change what programs have saved either, and some of
 them save the path of your home directory.
 
+## What is stored
+
+What you choose with stuva itself, rather than in the file above, is in its
+database. That is everything about packages, and for stuva as a whole, what
+[programs for Windows are run with](windows.md#choosing-one-for-everything) by
+default. `stuva config` lists the latter as it is stored, by its key and with
+its value as JSON. What has not been chosen is not listed:
+
+```text
+> stuva config
+KEY   VALUE
+wine  "stuva://home/.steam/root/compatibilitytools.d/Proton-GE Latest/proton"
+```
+
+Paths are written as the [URIs above](#paths-that-work-for-everyone) where they
+can be.
+
 ## The cache
 
 Archives are kept in the cache by their URL, and are only downloaded again if
@@ -153,7 +170,8 @@ stuva cache clear
 * `STUVA_WINE` is what to run [programs for
   Windows](windows.md#trying-something-once) with: `wine`, `proton`, or the path
   of either. It goes before what you have [chosen for
-  them](windows.md#choosing-another-one).
+  them](windows.md#choosing-another-one), and before [the
+  default](windows.md#choosing-one-for-everything).
 * `STUVA_PREFIX` is the Wine prefix to run them with, and goes before the one
   that you have [chosen](windows.md#using-another-prefix) as well.
 * `RUST_LOG` changes what is logged, such as `RUST_LOG=stuva=debug`. This takes

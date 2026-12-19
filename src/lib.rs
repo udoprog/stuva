@@ -101,7 +101,8 @@
 //!   stuva offers to install that and run it through Wine, or Proton from Steam. It
 //!   can add it to your menu of applications, and remembers what you decided.
 //!   `stuva wine list` shows every Wine and Proton that you have, and you can
-//!   choose which one to run each program with, and where it keeps its saves.
+//!   choose which one to run them with by default or for each program, and where
+//!   it keeps its saves.
 //! * **Programs don't have to run as root.** If one needs to do some of what only
 //!   root can, such as capturing network traffic, stuva can give it the
 //!   [capabilities] for that. It asks you first.

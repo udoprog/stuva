@@ -447,3 +447,83 @@ async fn scripts_only_have_a_prefix() {
     assert!(!output.contains("--wine"), "{output}");
     assert!(output.contains("--no-prefix"), "{output}");
 }
+
+/// What nothing has been chosen for is run with the default, which is kept with
+/// everything else that is chosen for stuva as a whole.
+#[tokio::test]
+async fn default_goes_after_what_is_chosen() {
+    let env = with_vodka().await;
+    let [wine, proton] = own();
+    env.edit("vodka-launcher", &["--wine", "wine"]).await;
+    assert_eq!(env.ok(&["config"]).await.stdout, "");
+
+    let output = env.ok(&["wine", "default"]).await;
+    assert_eq!(output.stdout, "", "{output:#?}");
+    assert!(
+        output.stderr.contains("Nothing has been chosen"),
+        "{output:#?}"
+    );
+
+    let output = env.ok(&["wine", "default", "Proton-Hotfix"]).await;
+    let expected = "proton-hotfix is the default for programs for Windows\n";
+    assert!(output.told(expected), "{output:#?}");
+    let chosen = [wine.clone(), proton.clone(), HOTFIX.to_owned()];
+    assert_eq!(env.runs_with("vodka"), chosen);
+    let edit = "stuva wine default <wine|proton|NAME|PATH>";
+    assert_eq!(env.finds("bin/vodka", "edit"), edit);
+    assert_eq!(env.runs_with("vodka-launcher")[2], "wine");
+    env.verifies().await;
+    env.shows("vodka", "  wine      proton-hotfix, as the default (")
+        .await;
+
+    let config = env.ok(&["config"]).await.stdout;
+    // Where paths are like everywhere else in the database.
+    let expected = "wine  \"stuva://data/Steam/steamapps/common/Proton Hotfix/proton\"\n";
+    assert_eq!(config, expected);
+
+    let listed = env.ok(&["wine", "list"]).await;
+    let default = listed.stdout.lines().filter(|line| line.starts_with('*'));
+    let default = default.collect::<Vec<_>>();
+    assert!(
+        matches!(default[..], [line] if line.starts_with("*  proton-hotfix ")),
+        "{listed:#?}"
+    );
+    assert!(
+        listed
+            .stderr
+            .contains("proton-hotfix is used since it is the default")
+    );
+
+    let output = env.ok(&["wine", "default"]).await;
+    assert!(output.stdout.starts_with("proton-hotfix, as the default ("));
+    let output = env.ok(&["wine", "default", "proton-hotfix"]).await;
+    assert!(
+        output.told("proton-hotfix already is the default\n"),
+        "{output:#?}"
+    );
+
+    // Whatever happens to its versions.
+    release_vodka(&env, "0.7.0", 2);
+    env.ok(&["update"]).await;
+    assert_eq!(env.runs_with("vodka"), chosen);
+
+    // Not even the variable changes what is in the scripts.
+    let mut env = env;
+    env.vars = vec![("STUVA_WINE", String::from("wine"))];
+    let output = env.ok(&["wine", "default", "proton"]).await;
+    assert!(
+        output
+            .stderr
+            .contains("STUVA_WINE is set, which goes before the default")
+    );
+    assert_eq!(env.runs_with("vodka")[2], "proton");
+    env.vars = Vec::new();
+
+    let output = env.ok(&["wine", "default", "--reset"]).await;
+    let expected = "Programs for Windows are run with what is found\n";
+    assert!(output.told(expected), "{output:#?}");
+    assert_eq!(env.runs_with("vodka"), [wine, proton, String::new()]);
+    assert_eq!(env.ok(&["config"]).await.stdout, "");
+    assert_eq!(env.runs_with("vodka-launcher")[2], "wine");
+    env.verifies().await;
+}

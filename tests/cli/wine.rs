@@ -320,3 +320,26 @@ async fn managed_proton_updates() {
         assert!(!output.stdout.contains("missing"), "{output:?}");
     }
 }
+
+/// What is forgotten is still used if it is the default, like it is by what it
+/// was chosen for.
+#[tokio::test]
+async fn removing_the_default() {
+    let env = Env::new().await;
+    let wine = env.runnable(env.path("opt/wine-11/bin/wine"));
+    env.ok(&["wine", "add", &wine]).await;
+    env.ok(&["wine", "default", "wine-11"]).await;
+    assert_eq!(env.wines().await, ["* wine-11 wine added"]);
+
+    let output = env.ok(&["wine", "rm", "wine-11"]).await;
+    let expected = format!("It still is the default for programs for Windows, which is {wine}");
+    assert!(output.stderr.contains(&expected), "{output:#?}");
+    assert_eq!(env.wines().await, ["* wine-11 wine chosen"]);
+
+    env.remove(&wine);
+    let output = env.ok(&["wine", "list"]).await;
+    assert!(
+        output.stderr.contains("The default can't be found"),
+        "{output:#?}"
+    );
+}

@@ -104,6 +104,8 @@ impl Runner {
 pub struct Used {
     /// What the user has chosen, which otherwise is up to what is found.
     pub chosen: Option<Runner>,
+    /// Whether what was chosen is the default, rather than for this program.
+    pub default: bool,
     /// `None` if nothing was chosen or found.
     pub kind: Option<Kind>,
     /// What it is listed as.
@@ -144,12 +146,18 @@ impl Used {
             );
         };
 
+        let how = if self.default {
+            "as the default"
+        } else {
+            "as chosen"
+        };
+
         if let Some(missing) = self.missing() {
             return match (&self.chosen, &self.name) {
                 (Some(Runner::Path(..)), None) => {
-                    format!("{label}, as chosen, but there is nothing there that can be run")
+                    format!("{label}, {how}, but there is nothing there that can be run")
                 }
-                _ => format!("{label}, as chosen, but {missing}"),
+                _ => format!("{label}, {how}, but {missing}"),
             };
         }
 
@@ -158,10 +166,10 @@ impl Used {
         match (&self.chosen, &self.name) {
             (None, _) => format!("{label}, as found ({path})"),
             (Some(Runner::Proton), Some(name)) => {
-                format!("{label}, as chosen, which finds {name} ({path})")
+                format!("{label}, {how}, which finds {name} ({path})")
             }
-            (Some(Runner::Path(..)), None) => format!("{label}, as chosen"),
-            (Some(..), _) => format!("{label}, as chosen ({path})"),
+            (Some(Runner::Path(..)), None) => format!("{label}, {how}"),
+            (Some(..), _) => format!("{label}, {how} ({path})"),
         }
     }
 }
@@ -254,14 +262,23 @@ pub struct Wines {
     pub list: Vec<Wine>,
     /// What [`VARIABLE`] is set to.
     pub variable: Option<OsString>,
+    /// What the user has chosen to run programs with when nothing has been
+    /// chosen for them, which [`VARIABLE`] goes before.
+    pub configured: Option<Runner>,
     /// How many of them are found.
     found: usize,
 }
 
 impl Wines {
     /// Look for them. `added` has the names and paths of those that the user
-    /// has added.
-    pub fn find(fs: &Filesystem, env: &Env, dirs: &Dirs, added: Vec<(String, String)>) -> Self {
+    /// has added, and `configured` is the default that the user has chosen.
+    pub fn find(
+        fs: &Filesystem,
+        env: &Env,
+        dirs: &Dirs,
+        added: Vec<(String, String)>,
+        configured: Option<Runner>,
+    ) -> Self {
         let wine = in_path(fs, env, OsStr::new("wine"));
         let variable = env.var(VARIABLE).map(OsStr::to_owned);
 
@@ -284,14 +301,14 @@ impl Wines {
 
         let found = list.len();
 
-        let default = match &variable {
-            None => list.first().cloned(),
-            Some(name) if name == "proton" => list.iter().find(|w| w.kind == Kind::Proton).cloned(),
-            Some(name) if name.as_bytes().contains(&b'/') => {
-                let path = absolute(env, Path::new(name));
-                is_file(fs, &path).then(|| Wine::new(fs, path, Origin::Chosen))
+        let default = match (&variable, &configured) {
+            (None, None) => list.first().cloned(),
+            (None, Some(Runner::Wine)) => list.iter().find(|w| w.kind == Kind::Wine).cloned(),
+            (None, Some(Runner::Proton)) => list.iter().find(|w| w.kind == Kind::Proton).cloned(),
+            (None, Some(Runner::Path(path))) => {
+                Some(Wine::new(fs, PathBuf::from(path), Origin::Chosen))
             }
-            Some(name) => in_path(fs, env, name).map(|path| Wine::new(fs, path, Origin::Chosen)),
+            (Some(name), _) => Self::variable(fs, env, &list, name),
         };
 
         if let Some(default) = default {
@@ -344,13 +361,31 @@ impl Wines {
         Self {
             list,
             variable,
+            configured,
             found,
         }
     }
 
+    /// What programs are run with since [`VARIABLE`] is set to `name`.
+    fn variable(fs: &Filesystem, env: &Env, list: &[Wine], name: &OsStr) -> Option<Wine> {
+        if name == "proton" {
+            return list.iter().find(|w| w.kind == Kind::Proton).cloned();
+        }
+
+        if name.as_bytes().contains(&b'/') {
+            let path = absolute(env, Path::new(name));
+            return is_file(fs, &path).then(|| Wine::new(fs, path, Origin::Chosen));
+        }
+
+        in_path(fs, env, name).map(|path| Wine::new(fs, path, Origin::Chosen))
+    }
+
     /// What a program is run with if this is what was chosen for it, and
-    /// [`VARIABLE`] is not set.
+    /// [`VARIABLE`] is not set. Without anything chosen for it, that is the
+    /// default if there is one.
     pub fn used(&self, fs: &Filesystem, chosen: Option<Runner>) -> Used {
+        let default = chosen.is_none() && self.configured.is_some();
+        let chosen = chosen.or_else(|| self.configured.clone());
         let found = self.list.iter().take(self.found);
         let first = |kind| found.clone().find(|wine| wine.kind == kind);
 
@@ -371,6 +406,7 @@ impl Wines {
                         .map(|wine| wine.name.clone()),
                     path: there.then(|| path.to_owned()),
                     chosen,
+                    default,
                 };
             }
         };
@@ -380,6 +416,7 @@ impl Wines {
             name: wine.map(|wine| wine.name.clone()),
             path: wine.map(|wine| wine.path.clone()),
             chosen,
+            default,
         }
     }
 
