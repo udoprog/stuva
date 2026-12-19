@@ -279,6 +279,15 @@ impl<'a> From<&'a Install> for Origin<'a> {
     }
 }
 
+/// What to install something from again. Where it was is not remembered if it
+/// was on this computer, since it is often not there anymore.
+pub fn source(url: &str) -> String {
+    match source::local_name(url) {
+        Some(_) => String::from("<PATH>"),
+        None => argument(url),
+    }
+}
+
 /// The command which installs the same thing again, for options to be added to.
 /// With `same_file`, it is sure to be from the same file of a release.
 pub fn install<'a>(install: impl Into<Origin<'a>>, host: &Host, same_file: bool) -> String {
@@ -289,6 +298,11 @@ pub fn install<'a>(install: impl Into<Origin<'a>>, host: &Host, same_file: bool)
         .unwrap_or_default();
 
     let last = segments.pop().unwrap_or_default();
+
+    // Where it was is not known, so it says nothing about what it is.
+    if source::local_name(install.url).is_some() {
+        segments.clear();
+    }
     let file = install.asset.unwrap_or(&last);
 
     let package = Archive::split_name(file).is_some_and(|(_, archive)| archive.is_package());
@@ -298,13 +312,11 @@ pub fn install<'a>(install: impl Into<Origin<'a>>, host: &Host, same_file: bool)
         .iter()
         .any(|host| github::is_for(file, host));
 
-    let source = match (install.repo, install.tag) {
-        _ if package && same_file && !picked => install.url.to_owned(),
-        (Some(repo), Some(tag)) => format!("{repo}@{tag}"),
-        _ => install.url.to_owned(),
+    let mut out = match (install.repo, install.tag) {
+        _ if package && same_file && !picked => format!("stuva install {}", source(install.url)),
+        (Some(repo), Some(tag)) => format!("stuva install {}", argument(&format!("{repo}@{tag}"))),
+        _ => format!("stuva install {}", source(install.url)),
     };
-
-    let mut out = format!("stuva install {}", argument(&source));
     let stem = Archive::split_name(file).map_or(file, |(stem, _)| stem);
     let parsed = identify::parse(stem);
 

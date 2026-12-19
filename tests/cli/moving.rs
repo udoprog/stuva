@@ -27,7 +27,7 @@ fn rows(c: &Connection, sql: &str) -> Vec<String> {
 
 impl Env {
     /// Every text in the database.
-    fn stored(&self) -> Vec<String> {
+    pub(crate) fn stored(&self) -> Vec<String> {
         let c = OpenOptions::new()
             .uri()
             .read_only()
@@ -119,7 +119,6 @@ async fn to_another_home() {
     for expected in [
         "stuva://bin/tool",
         "stuva://data/man/man1/tool.1",
-        "stuva://home/my files/tool-1.0.tar.gz",
         "stuva://home/wines/a b/bin/wine",
         "\"stuva://home/wines/a b/bin/wine\"",
         "\"stuva://home/saves/game\"",
@@ -127,6 +126,13 @@ async fn to_another_home() {
     ] {
         assert!(stored.iter().any(|text| text == expected), "{stored:#?}");
     }
+
+    // Where something was installed from is not remembered, so it does not have
+    // to be moved.
+    assert!(
+        !stored.iter().any(|text| text.contains("my files")),
+        "{stored:#?}"
+    );
 
     let shown = async |env: &Env| {
         let mut out = String::new();
@@ -146,7 +152,7 @@ async fn to_another_home() {
     };
 
     let before = shown(&env).await;
-    assert!(before.contains("file:///root/my%20files/tool-2.0.tar.gz"));
+    assert!(before.contains("tool-2.0.tar.gz (local)"), "{before}");
     assert!(before.contains("/root/wines/a b/bin/wine"), "{before}");
     assert!(before.contains("/root/saves/game"), "{before}");
 

@@ -245,3 +245,37 @@ async fn local_rar_with_directories() {
         "{installed:?}"
     );
 }
+
+/// Where something was installed from is not remembered, since that is often
+/// somewhere it does not stay, like where downloads go.
+#[tokio::test]
+async fn where_it_was_is_forgotten() {
+    let env = Env::new().await;
+    env.runnable(env.path("Downloads/tool/bin/tool"));
+    env.ok(&["install", "/root/Downloads/tool", "--as", "tool@1"])
+        .await;
+    env.remove(env.path("Downloads/tool/bin/tool"));
+
+    let stored = env.stored();
+    let mentions = |text: &str| text.contains("Downloads");
+    assert!(!stored.iter().any(|text| mentions(text)), "{stored:#?}");
+
+    for args in [&["ls"][..], &["info", "tool"], &["cache", "ls"]] {
+        let output = env.ok(args).await;
+        assert!(!mentions(&output.stdout), "{output:#?}");
+    }
+
+    let output = env.ok(&["info", "tool"]).await.stdout;
+    assert!(output.contains("    from      tool (local)\n"), "{output}");
+    env.verifies().await;
+
+    // From somewhere else, it is the same thing.
+    env.runnable(env.path("elsewhere/tool/bin/tool"));
+    let output = env
+        .ok(&["install", "/root/elsewhere/tool", "--as", "tool@1"])
+        .await;
+    assert!(
+        output.stderr.contains("is already installed"),
+        "{output:#?}"
+    );
+}

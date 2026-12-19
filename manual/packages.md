@@ -28,6 +28,12 @@ determined from what is in them rather than what they are called. A `.deb`,
 `.rpm`, `.msi`, `.msix` or `.msixbundle` works as well, see [Packages for other
 systems](#packages-for-other-systems).
 
+What is on your computer already is copied, so you can remove it afterwards.
+Only what it was called and what was in it is remembered, not where it was,
+since that is often somewhere like your downloads. `stuva info` shows it as
+`tool-1.0.zip (local)`, and the commands it suggests for installing it again
+have `<PATH>` where it goes.
+
 For releases, stuva picks the file that is for your platform. If there are
 several which could be, it lists them and lets you tell which one with
 `--asset`, which is part of the name of the file:

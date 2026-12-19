@@ -518,6 +518,18 @@ struct Write {
     convert_chosen: TypedStatement<(String, String), ()>,
     #[sql = "SELECT install_id, value FROM install_config WHERE key = 'seen'"]
     all_seen: TypedStatement<(), (InstallId, String)>,
+    #[sql = "SELECT id, package, version, url, sha256 FROM installs"]
+    install_urls: TypedStatement<(), (InstallId, String, String, String, Sha256)>,
+    #[sql = "SELECT url, sha256 FROM archives ORDER BY url"]
+    archive_urls: TypedStatement<(), (String, Sha256)>,
+    #[sql = "SELECT id, package, version, url FROM history"]
+    history_urls: TypedStatement<(), (HistoryId, String, String, String)>,
+    #[sql = "UPDATE installs SET url = ? WHERE id = ?"]
+    set_install_url: TypedStatement<(String, InstallId), ()>,
+    #[sql = "UPDATE history SET url = ? WHERE id = ?"]
+    set_history_url: TypedStatement<(String, HistoryId), ()>,
+    #[sql = "UPDATE OR IGNORE archives SET url = ?1, final_url = ?1 WHERE url = ?2"]
+    set_archive_url: TypedStatement<(String, String), ()>,
 }
 
 impl Write {
@@ -632,6 +644,8 @@ impl Write {
             return Ok(());
         }
 
+        self.forget_local()?;
+
         let urls = self.urls.query()?.collect::<Result<Vec<_>, _>>()?;
 
         for (from,) in &urls {
@@ -684,6 +698,47 @@ impl Write {
         }
 
         self.converted.execute(())?;
+        Ok(())
+    }
+
+    /// Forget where what was installed from this computer was, which stuva 0.0.6
+    /// and earlier remembered.
+    fn forget_local(&mut self) -> Result<(), Error> {
+        let installs = self.install_urls.query()?.collect::<Result<Vec<_>, _>>()?;
+        let archives = self.archive_urls.query()?.collect::<Result<Vec<_>, _>>()?;
+        let history = self.history_urls.query()?.collect::<Result<Vec<_>, _>>()?;
+
+        let local = |url: &str, sha256: &Sha256| {
+            paths::local_name(url).map(|name| crate::source::local_url(sha256, &name))
+        };
+
+        // History has no digest, so it goes by what it was installed as.
+        for (id, package, version, url) in &history {
+            let archive = archives.iter().find(|(u, _)| u == url).map(|(_, sha)| sha);
+            let install = installs
+                .iter()
+                .find(|(_, p, v, u, _)| (p, v, u) == (package, version, url));
+            let sha256 = archive.or(install.map(|(.., sha)| sha));
+
+            if let Some(to) = sha256.and_then(|sha256| local(url, sha256)) {
+                self.set_history_url.execute((to, *id))?;
+            }
+        }
+
+        for (id, _, _, url, sha256) in &installs {
+            if let Some(to) = local(url, sha256) {
+                self.set_install_url.execute((to, *id))?;
+            }
+        }
+
+        // The same file from two places is the same archive now. The one which is
+        // left is no longer used, so it is removed when the cache is pruned.
+        for (url, sha256) in &archives {
+            if let Some(to) = local(url, sha256) {
+                self.set_archive_url.execute((to, url.clone()))?;
+            }
+        }
+
         Ok(())
     }
 
@@ -2794,10 +2849,21 @@ mod tests {
         c
     }
 
+    /// What something from this computer is recorded as, in the tests above,
+    /// where every digest is zeros.
+    macro_rules! local {
+        ($name:literal) => {
+            concat!(
+                "local:///0000000000000000000000000000000000000000000000000000000000000000/",
+                $name
+            )
+        };
+    }
+
     #[tokio::test]
     async fn converts_paths() {
         const EXPECTED: [&str; 23] = [
-            "archive file:///h/my%20files/a.zip file:///h/my%20files/a.zip",
+            concat!("archive ", local!("a.zip"), " ", local!("a.zip")),
             "chosen /h/.local/share/stuva/prefixes/a/wine",
             "chosen /h/saves",
             "chosen /h/wine \"11\"/bin/wine",
@@ -2808,15 +2874,15 @@ mod tests {
             "exposed a /h/.local/share/man/man1/å_%.1",
             "exposed b /old/bin/b",
             "exposed c /h/.local/bin/b",
-            "install file:///h/my%20files/a.zip",
-            "install file:///mnt/c.zip",
             "install https://example.com/h/b.zip",
+            concat!("install ", local!("a.zip")),
+            concat!("install ", local!("c.zip")),
             "link ../y",
             "link /h/x",
             "retained file:///h/%FF.zip",
-            "retained file:///h/my%20files/a.zip",
-            "retained file:///mnt/c.zip",
             "retained https://example.com/h/b.zip",
+            concat!("retained ", local!("a.zip")),
+            concat!("retained ", local!("c.zip")),
             "wine /h/.local/share/Steam/proton",
             "wine /h/wine \"11\"/bin/wine",
             "wine /opt/wine",
@@ -2834,7 +2900,7 @@ mod tests {
 
         let c = Connection::open(&path).unwrap();
         let stored = [
-            "archive stuva://home/my files/a.zip stuva://home/my files/a.zip",
+            concat!("archive ", local!("a.zip"), " ", local!("a.zip")),
             // These could be in either place.
             "exposed a /elsewhere/ba",
             "exposed a stuva://bin/a",
@@ -2842,10 +2908,10 @@ mod tests {
             "exposed b /old/bin/b",
             "exposed c /h/.local/bin/b",
             "history file:///h/%FF.zip",
-            "history stuva://home/my files/a.zip",
-            "install file:///mnt/c.zip",
+            concat!("history ", local!("a.zip")),
             "install https://example.com/h/b.zip",
-            "install stuva://home/my files/a.zip",
+            concat!("install ", local!("a.zip")),
+            concat!("install ", local!("c.zip")),
             r#"prefix "/mnt/saves""#,
             r#"prefix "stuva://home/saves""#,
             r#"prefix "stuva://prefix/a/wine""#,
@@ -2881,6 +2947,84 @@ mod tests {
             .unwrap();
         drop(Db::open(&path).await.unwrap().within(&home).await.unwrap());
         assert!(paths(&c).contains(&String::from("wine /h/later")));
+    }
+
+    /// What was installed from this computer is not remembered by where it was,
+    /// whether that was converted already or not.
+    #[tokio::test]
+    async fn forgets_where_local_archives_were() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+
+        let schema = Schema::load().unwrap();
+        let before = schema
+            .migrations
+            .iter()
+            .position(|(id, _)| id.contains("local"))
+            .unwrap();
+
+        // Digests which are all the same byte, as hex.
+        let d = |byte: u8| crate::hex::encode(&[byte; 32]);
+        let local = |byte: u8, name: &str| crate::source::local_url(&[byte; 32], name);
+
+        let c = earlier(&path, before);
+        c.execute(format!(
+            r#"INSERT INTO packages (name) VALUES ('a'), ('b'), ('c');
+               INSERT INTO installs (id, package, version, active, sequence, url, sha256, installed_at)
+               VALUES (1, 'a', '1', 1, 1, 'stuva://home/Downloads/a b.zip', x'{a}', 0),
+                      (2, 'b', '1', 1, 2, 'file:///tmp/b%25.tar.gz', x'{b}', 0),
+                      (3, 'c', '1', 1, 3, 'https://example.com/c.zip', x'{c}', 0);
+               INSERT INTO history (id, sequence, package, version, url, installed_at)
+               VALUES (1, 1, 'a', '1', 'stuva://home/Downloads/a b.zip', 0),
+                      (2, 2, 'd', '1', 'file:///gone/d.zip', 0),
+                      (3, 3, 'e', '1', 'file:///tmp/e.zip', 0);
+               INSERT INTO archives (url, file, name, final_url, size, sha256)
+               VALUES ('stuva://home/Downloads/a b.zip', 'f1', 'a b.zip', 'stuva://home/Downloads/a b.zip', 1, x'{a}'),
+                      ('file:///elsewhere/a%20b.zip', 'f2', 'a b.zip', 'file:///elsewhere/a%20b.zip', 1, x'{a}'),
+                      ('file:///tmp/e.zip', 'f3', 'e.zip', 'file:///tmp/e.zip', 1, x'{e}');"#,
+            a = d(1),
+            b = d(2),
+            c = d(3),
+            e = d(5),
+        ))
+        .unwrap();
+
+        let db = Db::open(&path).await.unwrap();
+        let db = db.within(&dirs("/h", &[])).await.unwrap();
+
+        let urls = db.installs().await.unwrap().into_iter().map(|i| i.url);
+        let urls = urls.map(|url| crate::source::describe(&url));
+        assert_eq!(
+            urls.collect::<Vec<_>>(),
+            [
+                "a b.zip (local)",
+                "b%.tar.gz (local)",
+                "https://example.com/c.zip"
+            ]
+        );
+
+        // The same file from two places is one archive, and the other is left to
+        // be pruned.
+        let c = Connection::open(&path).unwrap();
+        let archives = rows(
+            &c,
+            "SELECT url || ' ' || final_url || ' ' || file FROM archives ORDER BY file",
+        );
+        let a = local(1, "a b.zip");
+        let e = local(5, "e.zip");
+        let left = "stuva://home/Downloads/a b.zip";
+        assert_eq!(
+            archives,
+            [
+                format!("{left} {left} f1"),
+                format!("{a} {a} f2"),
+                format!("{e} {e} f3")
+            ]
+        );
+
+        // What is not known about is left as it is.
+        let history = rows(&c, "SELECT url FROM history ORDER BY sequence");
+        assert_eq!(history, [a, String::from("file:///gone/d.zip"), e]);
     }
 
     /// Nothing that is in the way is to make a database unusable.

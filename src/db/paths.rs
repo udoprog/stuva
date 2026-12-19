@@ -192,3 +192,18 @@ fn file_path(url: &str) -> Option<PathBuf> {
 
     Url::parse(url).ok()?.to_file_path().ok()
 }
+
+/// What a path that something was installed from is called, whether it is a
+/// `file://` URL or was stored as a URI, which is not encoded.
+pub(super) fn local_name(url: &str) -> Option<String> {
+    let name = if url.starts_with("file:") {
+        let url = Url::parse(url).ok()?;
+        crate::source::segments(&url).pop()?
+    } else if Uri::is_uri(url) {
+        url.rsplit('/').next()?.to_owned()
+    } else {
+        return None;
+    };
+
+    (!name.is_empty()).then_some(name)
+}

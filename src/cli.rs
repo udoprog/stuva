@@ -1357,7 +1357,7 @@ async fn run_command(
             let rows = installs.iter().map(|i| {
                 let source = match &i.repo {
                     Some(repo) => format!("github.com/{repo}"),
-                    None => i.url.clone(),
+                    None => crate::source::describe(&i.url),
                 };
 
                 let active = if i.active { "*" } else { "" };
@@ -1907,7 +1907,7 @@ async fn run_command(
                     [
                         Cell::bytes(u64::try_from(a.size).unwrap_or_default()),
                         Cell::from(a.name.as_str()),
-                        Cell::from(a.url.as_str()),
+                        Cell::from(crate::source::describe(&a.url)),
                     ]
                 });
 

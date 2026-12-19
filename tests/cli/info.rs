@@ -126,9 +126,11 @@ async fn from_a_file() {
     let args = ["install", path.to_str().unwrap(), "--platform", "windows"];
     env.ok(&args).await;
 
+    // Where it was is not remembered, since it often is not there for long.
     let output = env.ok(&["info", "vodka"]).await;
-    let from = format!("    from      file://{}\n", path.display());
-    assert!(output.stdout.contains(&from), "{output:#?}");
+    let from = "    from      vodka-0.6.1.zip (local)\n";
+    assert!(output.stdout.contains(from), "{output:#?}");
+    assert!(!output.stdout.contains("file:"), "{output:#?}");
     assert!(!output.stdout.contains(" tag "), "{output:#?}");
 }
 
@@ -330,7 +332,6 @@ async fn installs_the_same_thing_again() {
     let path = path.to_str().unwrap();
 
     let current = " --current <hardlink|copy|symlink>";
-    let url = "file:///root/my%20tool-2.0.tar.gz";
 
     for (args, name, expected) in [
         (
@@ -349,7 +350,7 @@ async fn installs_the_same_thing_again() {
         (
             vec![path, "--as", "file@3"],
             "file",
-            format!("stuva install '{url}' --as file@3"),
+            String::from("stuva install <PATH> --as file@3"),
         ),
     ] {
         env.ok(&[&["install"], &args[..]].concat()).await;
@@ -359,6 +360,7 @@ async fn installs_the_same_thing_again() {
         assert_eq!(*command, format!("{expected}{current}"));
 
         let command = command.replace(current, " --current copy");
+        let command = command.replace("<PATH>", &format!("'{path}'"));
         let args = split(&command);
         env.ok(&args.iter().map(String::as_str).collect::<Vec<_>>())
             .await;

@@ -150,7 +150,9 @@ There are no promises of it being stable.
 
 Install a directory by assigning its name and version. Stuva snapshots its
 contents, preserving executable files and symbolic links; subsequent edits to
-the source directory do not change the installation:
+the source directory do not change the installation. Only the name and contents
+of what is installed from this computer are recorded, not where it was, so it
+can be removed afterwards:
 
 ```sh
 stuva install ./my-tool --as my-tool@1.0

@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use because::Context;
-use percent_encoding::percent_decode_str;
+use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 use reqwest::Url;
 use terrarium::{Filesystem, Kind};
 
@@ -137,6 +137,43 @@ impl Source {
     }
 }
 
+/// What something is installed from is recorded as, if it was on this computer:
+/// what was in it and what it was called, but not where it was. That is often
+/// somewhere it does not stay, like where downloads go.
+pub fn local_url(sha256: &[u8; 32], name: &str) -> String {
+    // What a segment of the path of a URL can't have as it is.
+    const SEGMENT: &AsciiSet = &CONTROLS
+        .add(b' ')
+        .add(b'"')
+        .add(b'#')
+        .add(b'%')
+        .add(b'/')
+        .add(b'<')
+        .add(b'>')
+        .add(b'?')
+        .add(b'`')
+        .add(b'{')
+        .add(b'}');
+
+    let name = utf8_percent_encode(name, SEGMENT);
+    format!("local:///{}/{name}", crate::hex::encode(sha256))
+}
+
+/// What something that was installed from this computer was called, if that is
+/// where it came from.
+pub fn local_name(url: &str) -> Option<String> {
+    let url = Url::parse(url).ok().filter(|url| url.scheme() == "local")?;
+    Some(segments(&url).pop().unwrap_or_default())
+}
+
+/// How to show where something came from.
+pub fn describe(url: &str) -> String {
+    match local_name(url) {
+        Some(name) => format!("{name} (local)"),
+        None => url.to_owned(),
+    }
+}
+
 /// The segments of the path of a URL, decoded.
 pub fn segments(url: &Url) -> Vec<String> {
     url.path_segments()
@@ -186,6 +223,18 @@ mod tests {
             tag: tag.map(str::to_owned),
             asset: asset.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn local_urls_keep_names() {
+        for name in ["tool-1.0.zip", "a b.zip", "100%.tar.gz", "å #?.zip", "a/b"] {
+            let url = super::local_url(&[0xab; 32], name);
+            assert!(reqwest::Url::parse(&url).is_ok(), "{url}");
+            assert_eq!(super::local_name(&url).as_deref(), Some(name), "{url}");
+        }
+
+        assert_eq!(super::local_name("file:///a.zip"), None);
+        assert_eq!(super::describe("local:///ab/a%20b.zip"), "a b.zip (local)");
     }
 
     #[test]

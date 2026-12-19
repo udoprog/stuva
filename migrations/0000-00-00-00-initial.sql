@@ -7,8 +7,9 @@
 --
 -- A column is for what a query looks up, joins or orders by, or that a
 -- constraint is about. Everything else is in the `*_config` table of what it
--- belongs to, or in `config` if it is about stuva as a whole, as JSON by a key. Those are in src/db/config.rs, and adding one
--- takes no migration. What has not been chosen has no row.
+-- belongs to, or in `config` if it is about stuva as a whole, as JSON by a key.
+-- Those are in src/db/config.rs, and adding one takes no migration. What has
+-- not been chosen has no row.
 --
 -- Paths are written as the URIs in src/uri.rs, such as stuva://bin/fd, and only
 -- are absolute if they are not in any of the directories of the user. Those of
@@ -54,7 +55,9 @@ CREATE TABLE installs (
     activated INTEGER NOT NULL DEFAULT 0,
     -- The order in which they were installed, which is what they are listed by.
     sequence INTEGER NOT NULL UNIQUE,
-    -- Where the archive comes from, and what it contained.
+    -- Where the archive comes from, and what it contained. One from this
+    -- computer is `local:///<sha256>/<name>`, since where it was is often not
+    -- where it stays.
     url TEXT NOT NULL,
     sha256 BLOB NOT NULL,
     -- Seconds since the Unix epoch. Several can have the same, so this is not

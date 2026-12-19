@@ -1203,6 +1203,6 @@ async fn hints_install_the_same_package() {
     let env = Env::new().await;
     env.install_package("setup_9.deb", tool_deb("1.0")).await;
     let output = env.ok(&["info", "tool"]).await;
-    let expected = "setup_9.deb --as tool@1.0 --current";
+    let expected = "stuva install <PATH> --as tool@1.0 --current";
     assert!(output.stdout.contains(expected), "{output:#?}");
 }

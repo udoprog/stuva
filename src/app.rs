@@ -681,7 +681,7 @@ impl App {
             }
             _ => match (&resolved.repo, &resolved.tag) {
                 (Some(repo), Some(tag)) => install_release(repo, tag),
-                _ => format!("stuva install {}", argument(&cached.row.url)),
+                _ => format!("stuva install {}", hint::source(&cached.row.url)),
             },
         };
 
@@ -2351,7 +2351,7 @@ impl App {
         // The name of the archive itself is dealt with separately.
         for url in [&cached.row.final_url, &cached.row.url] {
             if let Ok(url) = Url::parse(url)
-                && url.scheme() != "file"
+                && !matches!(url.scheme(), "file" | "local")
             {
                 let mut parts = source::segments(&url);
                 parts.pop();

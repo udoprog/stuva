@@ -1134,7 +1134,7 @@ fn version(
                 put("file", asset)?;
             }
         }
-        None => put("from", &install.url)?,
+        None => put("from", &crate::source::describe(&install.url))?,
     }
 
     let dir = app.dirs.install(&install.name, &install.version);

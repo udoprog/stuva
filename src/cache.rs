@@ -387,11 +387,11 @@ impl Cache {
 
     /// Copy a local archive into the cache.
     pub async fn import(&self, path: &Path, _scope: &Scope) -> Result<Cached> {
-        let url = Url::from_file_path(path).map_err(|()| {
-            Error::from(Message::NotAbsolute {
+        if !path.is_absolute() {
+            fail!(Message::NotAbsolute {
                 path: path.to_owned(),
-            })
-        })?;
+            });
+        }
 
         let name = path
             .file_name()
@@ -425,15 +425,18 @@ impl Cache {
         })
         .await?;
 
-        let cached = self.lookup(url.as_str()).await?;
+        // Where it was is not remembered, since that often is only for now.
+        let sha256 = partial.digests().sha256;
+        let url = crate::source::local_url(&sha256, &name);
+        let cached = self.lookup(&url).await?;
 
         let row = ArchiveRow {
-            url: url.as_str().to_owned(),
-            file: cache_name(url.as_str(), &name),
+            file: cache_name(&url, &name),
             size: row_size(&name, partial.size)?,
             name,
-            final_url: url.as_str().to_owned(),
-            sha256: partial.digests().sha256,
+            final_url: url.clone(),
+            url,
+            sha256,
             etag: None,
             last_modified: None,
         };
