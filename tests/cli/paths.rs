@@ -85,3 +85,35 @@ stuva://asset/<name>              /root/share/stuva/assets/<name>
     assert_eq!(output.stdout, format!("{home}{rest}"));
     assert!(!env.exists(env.path("share")));
 }
+
+#[tokio::test]
+async fn lists_every_setting() {
+    let mut env = Env::new().await;
+    env.put(env.path("config/stuva/config.toml"), "");
+
+    let output = env.ok(&["config"]).await;
+    let expected = "\
+bin_dir        \"/root/bin\"               default
+github_api     \"https://api.github.com\"  default
+keep_archives  5                         default
+keep_versions  2                         default
+parallel       4                         default
+wine           -                         default
+";
+    assert_eq!(output.stdout, expected);
+    let expected = "The configuration file is /root/config/stuva/config.toml";
+    assert!(output.stderr.contains(expected), "{output:#?}");
+
+    // Something is from the file even if it is the same as the default.
+    env.configure("bin_dir = \"~/programs\"\nkeep_versions = 2\nparallel = 8\n");
+    assert_eq!(env.setting("bin_dir").await, "\"/root/programs\"  file");
+    assert_eq!(env.setting("keep_versions").await, "2  file");
+    assert_eq!(env.setting("parallel").await, "8  file");
+    assert_eq!(env.setting("keep_archives").await, "5  default");
+
+    env.vars = vec![("XDG_BIN_HOME", String::from("/root/other"))];
+    assert_eq!(
+        env.setting("bin_dir").await,
+        "\"/root/other\"  XDG_BIN_HOME"
+    );
+}

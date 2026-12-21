@@ -122,7 +122,7 @@ impl Prefix {
 impl Env {
     /// A directory set through a variable. Those which are not absolute have
     /// to be ignored.
-    fn base(&self, name: &str) -> Option<PathBuf> {
+    pub(crate) fn base(&self, name: &str) -> Option<PathBuf> {
         self.var(name)
             .map(PathBuf::from)
             .filter(|dir| dir.is_absolute())

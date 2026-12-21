@@ -4,6 +4,7 @@ mod config;
 mod id;
 mod paths;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1688,7 +1689,6 @@ impl Db {
         .await
     }
 
-    /// Forget about a Wine or Proton.
     /// What is chosen for stuva as a whole.
     async fn config(&self) -> Result<Config> {
         let (config,) = self
@@ -1699,11 +1699,19 @@ impl Db {
         Config::parse("stuva", &config)
     }
 
-    /// Everything that is chosen for stuva as a whole, as it is stored: by its
-    /// key, with its value as JSON.
-    pub(crate) async fn config_rows(&self) -> Result<Vec<(String, String)>> {
-        self.read(|r| r.config_rows.query()?.collect::<Result<Vec<_>, _>>())
-            .await
+    /// Everything that can be chosen for stuva as a whole, as it is stored: by
+    /// its key, with its value as JSON if it has been.
+    pub(crate) async fn config_rows(&self) -> Result<BTreeMap<String, Option<String>>> {
+        let chosen = self
+            .read(|r| r.config_rows.query()?.collect::<Result<Vec<_>, _>>())
+            .await?;
+
+        let mut rows = config::STUVA
+            .iter()
+            .map(|key| ((*key).to_owned(), None))
+            .collect::<BTreeMap<_, _>>();
+        rows.extend(chosen.into_iter().map(|(key, value)| (key, Some(value))));
+        Ok(rows)
     }
 
     /// Change what is chosen for stuva as a whole.
@@ -1745,6 +1753,7 @@ impl Db {
             .await
     }
 
+    /// Forget about a Wine or Proton.
     pub(crate) async fn delete_wine(&self, name: String) -> Result<()> {
         self.write(move |w| w.delete_wine.execute((name,)).map(drop))
             .await

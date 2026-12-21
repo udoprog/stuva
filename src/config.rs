@@ -1,16 +1,18 @@
 //! The configuration file, `~/.config/stuva/config.toml`.
 
+use std::collections::BTreeSet;
 use std::io::ErrorKind;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 
 use because::Context;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value as Json};
 use terrarium::Filesystem;
 
 use crate::error::{Message, Result};
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     /// How many installs of each package to keep when old ones are removed,
@@ -26,6 +28,9 @@ pub struct Config {
     pub bin_dir: Option<PathBuf>,
     /// Where to find the GitHub API.
     pub github_api: String,
+    /// Which of these are in the file.
+    #[serde(skip)]
+    pub written: BTreeSet<String>,
 }
 
 impl Default for Config {
@@ -36,6 +41,7 @@ impl Default for Config {
             parallel: const { NonZeroUsize::new(4).unwrap() },
             bin_dir: None,
             github_api: String::from("https://api.github.com"),
+            written: BTreeSet::new(),
         }
     }
 }
@@ -53,7 +59,19 @@ impl Config {
             Err(e) => return Err(e).with_context(context),
         };
 
-        toml::from_str(&text).with_context(context)
+        let mut config = toml::from_str::<Self>(&text).with_context(context)?;
+        let table = toml::from_str::<toml::Table>(&text).with_context(context)?;
+        config.written = table.into_iter().map(|(key, _)| key).collect();
+        Ok(config)
+    }
+
+    /// Every setting by its key, whether or not it is in the file.
+    pub fn settings(&self) -> Map<String, Json> {
+        match serde_json::to_value(self) {
+            Ok(Json::Object(settings)) => settings,
+            // There is nothing in it that can fail.
+            _ => Map::new(),
+        }
     }
 }
 
@@ -77,5 +95,20 @@ mod tests {
         ] {
             assert!(toml::from_str::<Config>(invalid).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn has_every_setting() {
+        let settings = Config::default().settings();
+        let keys = settings.keys().map(String::as_str).collect::<Vec<_>>();
+
+        let expected = [
+            "bin_dir",
+            "github_api",
+            "keep_archives",
+            "keep_versions",
+            "parallel",
+        ];
+        assert_eq!(keys, expected);
     }
 }

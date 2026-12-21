@@ -341,6 +341,18 @@ impl Env {
         self.put(self.path("config/stuva/config.toml"), text);
     }
 
+    /// The value of a setting, and where it is from.
+    async fn setting(&self, key: &str) -> String {
+        let output = self.ok(&["config"]).await.stdout;
+        let mut lines = output.lines();
+
+        let line = lines
+            .find_map(|line| line.strip_prefix(key)?.strip_prefix(' '))
+            .unwrap_or_else(|| panic!("{key} is not in {output}"));
+        let (value, from) = line.rsplit_once("  ").unwrap();
+        format!("{}  {from}", value.trim())
+    }
+
     fn path(&self, path: &str) -> PathBuf {
         self.root.join(path)
     }

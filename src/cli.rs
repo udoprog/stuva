@@ -8,6 +8,7 @@ use std::sync::Arc;
 use clap::builder::{NonEmptyStringValueParser, TypedValueParser};
 use clap::{ArgAction, Args, Parser, Subcommand};
 use fanfare::{Cell, Data, Scope, Table};
+use serde_json::Value as Json;
 use terrarium::Capabilities;
 
 use crate::app::capabilities::Recommend;
@@ -380,11 +381,12 @@ enum Command {
     },
     /// List what `stuva://` URIs stand for.
     Paths,
-    /// List everything that is chosen for stuva as a whole, as it is stored:
-    /// by its key, with its value as JSON.
+    /// List every setting of stuva as a whole, with the value that is used and
+    /// where that is from.
     ///
-    /// What has not been chosen is not listed. The configuration file is not in
-    /// here, which is `~/.config/stuva/config.toml`.
+    /// Values are written as JSON. They are from `~/.config/stuva/config.toml`
+    /// (`file`), from what has been chosen with stuva itself (`chosen`), from
+    /// the environment variable that is named, or otherwise the default.
     Config,
     /// Log in to GitHub to raise API rate limits when checking releases.
     ///
@@ -1970,15 +1972,61 @@ async fn run_command(
         }
         // Dealt with above, since they need none of the rest.
         Command::Config => {
-            let rows = app.db.config_rows().await?;
-            let rows = rows
-                .into_iter()
-                .map(|(key, value)| [Cell::from(key), Cell::from(value)]);
-            print_table(scope, Table::new().column("key").column("value"), rows);
+            list_config(&app, env, scope).await?;
             Ok(true)
         }
         Command::Path { .. } | Command::Paths | Command::SelfUpdate { .. } => Ok(true),
     }
+}
+
+/// List every setting of stuva as a whole, and where its value is from.
+async fn list_config(app: &App, env: &Env, scope: &Scope) -> Result<()> {
+    let mut rows = Vec::new();
+
+    for (key, value) in app.config.settings() {
+        let (value, from) = match key.as_str() {
+            "bin_dir" => {
+                let from = env.base("XDG_BIN_HOME").map(|_| "XDG_BIN_HOME");
+                (Json::from(app.dirs.bin.display().to_string()), from)
+            }
+            _ => (value, None),
+        };
+
+        let from = from.unwrap_or(match app.config.written.contains(&key) {
+            true => "file",
+            false => "default",
+        });
+
+        rows.push([key, value.to_string(), from.to_owned()]);
+    }
+
+    for (key, chosen) in app.db.config_rows().await? {
+        let variable = match key.as_str() {
+            "wine" => env.var(VARIABLE),
+            _ => None,
+        };
+
+        let (value, from) = match (variable, chosen) {
+            (Some(value), _) => (Json::from(value.to_string_lossy()).to_string(), VARIABLE),
+            (None, Some(value)) => (value, "chosen"),
+            (None, None) => (String::from("-"), "default"),
+        };
+
+        rows.push([key, value, from.to_owned()]);
+    }
+
+    let table = Table::new().column("key").column("value").column("from");
+    print_table(
+        scope,
+        table,
+        rows.into_iter().map(|row| row.map(Cell::from)),
+    );
+
+    scope.note(format_args!(
+        "The configuration file is {}",
+        env.config_file()?.display()
+    ));
+    Ok(())
 }
 
 /// Run one of the commands for what the user has added.

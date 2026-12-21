@@ -21,6 +21,28 @@ bin_dir = "~/bin"
 `github_api` sets another URL for the GitHub API, which is
 `https://api.github.com` by default.
 
+`stuva config` lists every setting with the value that is used, and where that is
+from:
+
+```text
+> stuva config
+KEY            VALUE                     FROM
+bin_dir        "/home/you/bin"           file
+github_api     "https://api.github.com"  default
+keep_archives  5                         default
+keep_versions  2                         default
+parallel       4                         default
+wine           -                         default
+    note The configuration file is /home/you/.config/stuva/config.toml
+```
+
+| From | What it means |
+|-|-|
+| `default` | It has not been set anywhere |
+| `file` | It is in the configuration file |
+| `chosen` | It was [chosen with stuva itself](#what-is-stored) |
+| `XDG_BIN_HOME` or `STUVA_WINE` | That environment variable is set, which goes before the others |
+
 ## Directories
 
 stuva follows the [XDG base directory
@@ -131,17 +153,15 @@ them save the path of your home directory.
 What you choose with stuva itself, rather than in the file above, is in its
 database. That is everything about packages, and for stuva as a whole, what
 [programs for Windows are run with](windows.md#choosing-one-for-everything) by
-default. `stuva config` lists the latter as it is stored, by its key and with
-its value as JSON. What has not been chosen is not listed:
+default. `stuva config` lists the latter along with what is in the file, as it is
+stored. Its paths are written as the [URIs above](#paths-that-work-for-everyone)
+where they can be:
 
 ```text
-> stuva config
-KEY   VALUE
-wine  "stuva://home/.steam/root/compatibilitytools.d/Proton-GE Latest/proton"
+wine  "stuva://home/.steam/root/compatibilitytools.d/Proton-GE Latest/proton"  chosen
 ```
 
-Paths are written as the [URIs above](#paths-that-work-for-everyone) where they
-can be.
+It is `-` if nothing has been chosen, and what is found is used.
 
 ## The cache
 

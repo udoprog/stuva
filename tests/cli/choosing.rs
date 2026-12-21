@@ -455,7 +455,7 @@ async fn default_goes_after_what_is_chosen() {
     let env = with_vodka().await;
     let [wine, proton] = own();
     env.edit("vodka-launcher", &["--wine", "wine"]).await;
-    assert_eq!(env.ok(&["config"]).await.stdout, "");
+    assert_eq!(env.setting("wine").await, "-  default");
 
     let output = env.ok(&["wine", "default"]).await;
     assert_eq!(output.stdout, "", "{output:#?}");
@@ -476,10 +476,9 @@ async fn default_goes_after_what_is_chosen() {
     env.shows("vodka", "  wine      proton-hotfix, as the default (")
         .await;
 
-    let config = env.ok(&["config"]).await.stdout;
     // Where paths are like everywhere else in the database.
-    let expected = "wine  \"stuva://data/Steam/steamapps/common/Proton Hotfix/proton\"\n";
-    assert_eq!(config, expected);
+    let expected = "\"stuva://data/Steam/steamapps/common/Proton Hotfix/proton\"  chosen";
+    assert_eq!(env.setting("wine").await, expected);
 
     let listed = env.ok(&["wine", "list"]).await;
     let default = listed.stdout.lines().filter(|line| line.starts_with('*'));
@@ -517,13 +516,14 @@ async fn default_goes_after_what_is_chosen() {
             .contains("STUVA_WINE is set, which goes before the default")
     );
     assert_eq!(env.runs_with("vodka")[2], "proton");
+    assert_eq!(env.setting("wine").await, "\"wine\"  STUVA_WINE");
     env.vars = Vec::new();
 
     let output = env.ok(&["wine", "default", "--reset"]).await;
     let expected = "Programs for Windows are run with what is found\n";
     assert!(output.told(expected), "{output:#?}");
     assert_eq!(env.runs_with("vodka"), [wine, proton, String::new()]);
-    assert_eq!(env.ok(&["config"]).await.stdout, "");
+    assert_eq!(env.setting("wine").await, "-  default");
     assert_eq!(env.runs_with("vodka-launcher")[2], "wine");
     env.verifies().await;
 }

@@ -41,6 +41,8 @@ const fn key<T>(text: &'static str) -> ConfigKey<T> {
 /// This is in the `config` table, along with everything else that is about
 /// stuva as a whole.
 pub const DEFAULT_WINE: ConfigKey<Runner> = key("wine");
+/// Everything that can be in the `config` table.
+pub const STUVA: &[&str] = &[DEFAULT_WINE.text];
 
 /// The platform to install a package for, unless it is the one stuva runs on.
 pub const PLATFORM: ConfigKey<Platform> = key("platform");
