@@ -201,6 +201,21 @@ Hint: run it by another name with `stuva entry add other bin/tool --as <NAME>`
 remembered, so it is run by its name once nothing else is, the next time that the
 package is updated or changed.
 
+The same goes for a file which is in the way and does not belong to any package:
+
+```text
+> stuva install ./blender-5.2.1-linux-x64.tar.xz
+!   warn blender: blender is not run by blender, since /home/you/.local/bin/blender exists
+    note Installed blender 5.2.1
+✓   0.0s stuva install ./blender-5.2.1-linux-x64.tar.xz
+Hint: run it by another name with `stuva entry add blender blender --as <NAME>`
+Hint: use --force to replace what exists
+```
+
+`stuva use blender@5.2.1 --force` also replaces it, without installing it again.
+`stuva inspect` does not look for files that are in the way, but `--dry-run`
+does.
+
 ## Changing how something is run
 
 `stuva entry edit` takes the same options as `stuva entry add`, along with

@@ -185,18 +185,18 @@ impl App {
                             self.dirs.install(&to, &active.version)
                         };
                         let files = self.db.files(active.id).await?;
-                        let ready = self
-                            .prepare(
+                        let (ready, _) = self
+                            .prepare_around(
                                 scope,
-                                &to,
+                                (&from, &to),
                                 &dir,
                                 &install,
                                 &files,
                                 (exposure.links, exposure.names),
+                                &force.into(),
                             )
                             .await?;
 
-                        self.check(&from, &ready, force.into()).await?;
                         let before = self.placed(&from).await?;
                         let file_edits = self.different(&from, &before, &ready).await?;
                         let exposing = if !file_edits.is_empty()
@@ -233,18 +233,18 @@ impl App {
                     let dir = self.live(&dep_active).await?;
                     let install = self.exposes(&dep_active).await?;
                     let files = self.db.files(dep_active.id).await?;
-                    let ready = self
-                        .prepare(
+                    let (ready, _) = self
+                        .prepare_around(
                             scope,
-                            &dep_active.name,
+                            (&dep_active.name, &dep_active.name),
                             &dir,
                             &install,
                             &files,
                             (exposure.links, exposure.names),
+                            &force.into(),
                         )
                         .await?;
 
-                    self.check(&dep_active.name, &ready, force.into()).await?;
                     let before = self.placed(&dep_active.name).await?;
                     let file_edits = self.different(&dep_active.name, &before, &ready).await?;
 

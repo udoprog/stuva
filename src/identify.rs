@@ -9,6 +9,9 @@ const NOISE: &[&str] = &[
     "bin", "binary", "dist", "portable", "prebuilt", "release", "static", "stable",
 ];
 
+/// Words for which build of the project it is, rather than which project.
+const CHANNELS: &[&str] = &["canary", "daily", "git", "latest", "nightly", "snapshot"];
+
 /// What could be read out of the name of an archive or a directory.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Parsed {
@@ -18,6 +21,47 @@ pub struct Parsed {
     /// Words which are neither, such as `baseline` or `debug`. They tell
     /// variants of the same release apart.
     pub extra: Vec<String>,
+}
+
+impl Parsed {
+    /// Leave only what the project is called in the name, without a version
+    /// that comes first or which build it is, like in `1.2-tool` and
+    /// `tool-nightly`.
+    ///
+    /// Those tell assets of a release apart, so it is not done for them.
+    fn without_channel(mut self) -> Self {
+        let Some(name) = self.name.take() else {
+            return self;
+        };
+
+        let tokens = tokenize(&name);
+        let mut start = 0;
+
+        if let Some(version) = version_at(&tokens, 0, false)
+            && version.variant.is_none()
+            && let Some(next) = tokens.get(version.tokens)
+        {
+            start = next.start;
+            self.version.get_or_insert(version.text);
+        }
+
+        // What it is called comes before that.
+        let end = tokens
+            .iter()
+            .filter(|token| token.start > start)
+            .find(|token| is_channel(token.text))
+            .map_or(name.len(), |token| token.start);
+
+        self.name = name.get(start..end).map(str::to_owned);
+        self
+    }
+}
+
+/// Test if a word is that of a channel, which can have more after a dot like
+/// `git.20261201`.
+fn is_channel(word: &str) -> bool {
+    let word = word.split_once('.').map_or(word, |(first, _)| first);
+    CHANNELS.iter().any(|c| word.eq_ignore_ascii_case(c))
 }
 
 /// Parse the name of a file, or `None` if it is not one that can be installed.
@@ -283,8 +327,8 @@ impl Identity {
 
     pub fn determine(e: &Evidence<'_>) -> Self {
         let stem = Archive::split_name(e.file).map_or(e.file, |(stem, _)| stem);
-        let file = parse(stem);
-        let root = e.root.map(parse).unwrap_or_default();
+        let file = parse(stem).without_channel();
+        let root = e.root.map(parse).unwrap_or_default().without_channel();
         let tag = e.tag.map(Tag::parse);
 
         let found = |value: Option<String>, from| {
@@ -696,6 +740,31 @@ mod tests {
             ),
             (
                 Evidence {
+                    file: "blender-git.20261201.abcdef-linux.x86_64-release.tar.gz",
+                    root: Some("blender-5.2.1-linux-x64"),
+                    ..Evidence::default()
+                },
+                Some(("blender", "the name of the archive")),
+                Some(("5.2.1", "the directory in the archive")),
+            ),
+            (
+                Evidence {
+                    file: "5.2.1-blender-nightly.tar.gz",
+                    ..Evidence::default()
+                },
+                Some(("blender", "the name of the archive")),
+                Some(("5.2.1", "the name of the archive")),
+            ),
+            (
+                Evidence {
+                    file: "git-lfs-3.6.0.tar.gz",
+                    ..Evidence::default()
+                },
+                Some(("git-lfs", "the name of the archive")),
+                Some(("3.6.0", "the name of the archive")),
+            ),
+            (
+                Evidence {
                     file: "v1.2.3.tar.gz",
                     given: (None, Some("2.0")),
                     ..Evidence::default()
@@ -993,6 +1062,13 @@ mod tests {
                 Some("1.1.1w"),
                 "unknown",
                 "",
+            ),
+            (
+                "blender-5.2.1-blahbha",
+                Some("blender"),
+                Some("5.2.1"),
+                "unknown",
+                "blahbha",
             ),
             ("", None, None, "unknown", ""),
         ] {

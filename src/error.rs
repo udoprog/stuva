@@ -97,7 +97,7 @@ pub(crate) enum Command {
 }
 
 impl Command {
-    fn with(&self, options: &str) -> String {
+    pub fn with(&self, options: &str) -> String {
         match self {
             Self::This => options.to_owned(),
             Self::Other(command) => format!("`{command} {options}`"),

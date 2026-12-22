@@ -873,6 +873,57 @@ async fn names_taken_by_others() {
     env.verifies().await;
 }
 
+/// What is left out since a file is in the way does not get in the way of
+/// anything else that is done.
+#[tokio::test]
+async fn left_out_for_files_in_the_way() {
+    let env = Env::new().await;
+    let items = [
+        Item::Program("blender-5.2.1/blender", program("5.2.1")),
+        Item::Program("blender-5.2.1/thumbnailer", program("5.2.1")),
+    ];
+    let path = env.path("blender-5.2.1-blahbha.tar.gz");
+    env.put(&path, tar_gz(&items));
+    let path = path.to_str().unwrap();
+    env.put(env.path("bin/blender"), b"mine");
+    let mine = || assert_eq!(env.read(env.path("bin/blender")), b"mine");
+
+    // It is only told about when trying it out.
+    let output = env.ok(&["install", path, "--dry-run"]).await;
+    assert!(output.stderr.contains("bin/blender exists"), "{output:#?}");
+    assert_eq!(env.ok(&["list"]).await.stdout, "");
+
+    env.ok(&["install", path]).await;
+    let list = env.ok(&["list"]).await.stdout;
+    assert!(list.contains("*  blender  5.2.1"), "{list}");
+    assert_eq!(env.commands(), ["blender", "thumbnailer"]);
+    mine();
+
+    // Asking for something that is in the way still fails.
+    env.put(env.path("bin/taken"), b"mine");
+    let args = ["entry", "add", "blender", "thumbnailer", "--as", "taken"];
+    env.fails_hinting(&args, "bin/taken exists", &["use --force to replace"])
+        .await;
+
+    env.ok(&["entry", "add", "blender", "thumbnailer", "--as", "thumbs"])
+        .await;
+    let args = ["entry", "add", "blender", "blender", "--as", "blender5"];
+    env.ok(&args).await;
+    assert_eq!(env.read(env.path("bin/blender5")), program("5.2.1"));
+
+    // There is nothing more to tell once it is run by another name.
+    let output = env.ok(&["use", "blender@5.2.1"]).await;
+    assert!(!output.stderr.contains("is not run by"), "{output:#?}");
+    env.ok(&["rename", "blender", "b3d"]).await;
+    mine();
+    env.verifies().await;
+
+    // It is replaced if that is asked for, and run by its name.
+    env.ok(&["use", "b3d@5.2.1", "--force"]).await;
+    assert_eq!(env.read(env.path("bin/blender")), program("5.2.1"));
+    env.verifies().await;
+}
+
 /// What something is run by can be changed on its own, and stays changed.
 #[tokio::test]
 async fn renaming() {

@@ -886,19 +886,29 @@ async fn leaves_others_alone() {
 
     env.put(env.path("bin/tool"), b"mine");
 
-    let output = env.fails(&["install", "owner/tool"], "exists").await;
-    assert_eq!(output.hints(), [REPLACE]);
+    // It is installed without what is in the way.
+    let output = env.ok(&["install", "owner/tool"]).await;
+    let warning = "tool: tool is not run by tool, since /root/bin/tool exists";
+    assert!(output.stderr.contains(warning), "{output:#?}");
+    let rename = "run it by another name with `stuva entry add tool tool --as <NAME>`";
+    assert_eq!(output.hints(), [rename, REPLACE]);
     assert_eq!(env.read(env.path("bin/tool")), b"mine");
-    assert_eq!(env.ok(&["list"]).await.stdout, "");
-    assert!(!env.exists(env.package("tool")));
-    assert!(!env.exists(env.path("share/man")));
+    assert!(env.ok(&["list"]).await.stdout.contains("*  tool  1.0"));
+    assert!(env.exists(env.path("share/man/man1/tool.1")));
+    env.verifies().await;
 
     env.ok(&["install", "owner/tool", "--force"]).await;
     assert_eq!(env.bin(), pairs(&[("tool", "tool/1.0/tool")]));
 
     // Not even --force takes something from another package.
     let args = ["install", "owner/tool", "--as", "other", "--force"];
-    env.fails(&args, "belongs to tool").await;
+    let output = env.ok(&args).await;
+    assert!(output.stderr.contains("belongs to tool"), "{output:#?}");
+    assert!(!output.hints().contains(&REPLACE), "{output:#?}");
+    assert_eq!(env.bin(), pairs(&[("tool", "tool/1.0/tool")]));
+    env.verifies().await;
+    env.ok(&["remove", "other"]).await;
+    assert!(env.exists(env.path("share/man/man1/tool.1")));
 
     // Replaced since it was installed.
     env.remove(env.path("bin/tool"));
@@ -2171,10 +2181,11 @@ async fn menu_entries_do_not_replace_others() {
         "windows",
         "--desktop",
     ];
-    env.fails_hinting(&args, "exists", &[REPLACE]).await;
+    let output = env.ok(&args).await;
+    assert!(output.hints().contains(&REPLACE), "{output:#?}");
     assert_eq!(env.text(DESKTOP), "mine");
-    assert!(env.bin().is_empty());
-    assert_eq!(env.ok(&["list"]).await.stdout, "");
+    assert_eq!(env.commands(), ["vodka", "vodka-launcher"]);
+    env.verifies().await;
 }
 
 #[tokio::test]

@@ -161,6 +161,30 @@ enum Force {
     Yes,
     /// What to run to have it replaced.
     No(Command),
+    /// Something is being installed, which it is regardless of what is in the
+    /// way. What can't be exposed because of that is left out.
+    Install {
+        /// Whether to replace what can be.
+        replace: bool,
+        /// What to run to have it replaced.
+        command: Command,
+    },
+}
+
+/// Something that is in the way of what is exposed.
+struct InTheWay {
+    link: Link,
+    path: PathBuf,
+    /// What it is about it that is a problem.
+    what: String,
+    /// Whether `--force` replaces it.
+    replaceable: bool,
+}
+
+impl InTheWay {
+    fn reason(&self) -> String {
+        format!("{} {}", self.path.display(), self.what)
+    }
 }
 
 impl Force {
@@ -172,6 +196,28 @@ impl Force {
         Self::No(Command::Other(
             format!("stuva use {}", argument(&spec)).into(),
         ))
+    }
+
+    /// The same for something that is being installed.
+    fn installing(self) -> Self {
+        match self {
+            Self::No(command) => Self::Install {
+                replace: false,
+                command,
+            },
+            force => force,
+        }
+    }
+
+    fn replaces(&self) -> bool {
+        matches!(self, Self::Yes | Self::Install { replace: true, .. })
+    }
+
+    fn command(&self) -> Option<&Command> {
+        match self {
+            Self::Yes => None,
+            Self::No(command) | Self::Install { command, .. } => Some(command),
+        }
     }
 }
 
@@ -914,6 +960,7 @@ impl App {
             };
 
             let allowed = &options.allow_missing;
+            let force = force.installing();
             let edits = self.switch(scope, same, force, allowed, allows).await?;
             self.done_with(
                 scope,
@@ -984,17 +1031,23 @@ impl App {
         })
         .await?;
 
-        let ready = trial
-            .prepare(scope, &name, &staging, &current, &files, (links, names))
-            .await?;
-
-        // Find out about conflicts before anything is changed.
-        let force = match options.force {
-            true => Force::Yes,
-            false => Force::No(command),
+        let force = Force::Install {
+            replace: options.force,
+            command,
         };
 
-        self.check(&name, &ready, force).await?;
+        // Find out about what is in the way before anything is changed.
+        let (ready, in_the_way) = trial
+            .prepare_around(
+                scope,
+                (&name, &name),
+                &staging,
+                &current,
+                &files,
+                (links, names),
+                &force,
+            )
+            .await?;
 
         let exposed_before = self.placed(&name).await?;
 
@@ -1151,6 +1204,9 @@ impl App {
         unused(scope, &name, &version, &automatic);
         not_in_menu(scope, &left_out);
         not_by_name(scope, &name, &taken);
+        let changes = Changes::default();
+        self.tell_left_out(scope, &name, &ready, &in_the_way, &changes, &force)
+            .await?;
 
         let from = options
             .previous
@@ -1180,7 +1236,7 @@ impl App {
             edits.describe(),
         );
 
-        if commands.is_empty() && options.previous.is_none() {
+        if commands.is_empty() && in_the_way.is_empty() && options.previous.is_none() {
             hint!(
                 scope,
                 "use `stuva entry add {name} <path>` to name something to run in it"
@@ -3098,14 +3154,18 @@ impl App {
             let exposes = self.exposes(install).await?;
             let files = self.db.files(install.id).await?;
 
-            let ready = self
-                .prepare(
+            let force = Force::with_use(install);
+
+            // What is left out already is not different.
+            let (ready, _) = self
+                .prepare_around(
                     scope,
-                    name,
+                    (name, name),
                     &dir,
                     &exposes,
                     &files,
                     (exposure.links.clone(), exposure.names.clone()),
+                    &force,
                 )
                 .await?;
 
@@ -3127,14 +3187,7 @@ impl App {
             }
 
             let edits = self
-                .change_entrypoints(
-                    scope,
-                    install,
-                    &exposure,
-                    Changes::default(),
-                    None,
-                    Force::with_use(install),
-                )
+                .change_entrypoints(scope, install, &exposure, Changes::default(), None, force)
                 .await?;
 
             Ok::<_, Error>(edits.files)
@@ -3248,23 +3301,6 @@ impl App {
         Ok(grouped(&found, &files))
     }
 
-    async fn prepare(
-        &self,
-        scope: &Scope,
-        name: &str,
-        dir: &Path,
-        install: &Path,
-        files: &[FileRow],
-        exposure: (Vec<Link>, Names),
-    ) -> Result<Arc<[Ready]>> {
-        let (ready, told) = self
-            .prepare_untold(name, dir, install, files, exposure)
-            .await?;
-        told.tell(scope);
-        Ok(ready)
-    }
-
-    /// Like `prepare`, but what there is to tell is left to the caller.
     async fn prepare_untold(
         &self,
         name: &str,
@@ -3306,75 +3342,238 @@ impl App {
         install: &Install,
         links: &[Link],
         names: &Names,
-        force: Force,
-    ) -> Result<(Arc<[Ready]>, Before)> {
+        force: &Force,
+    ) -> Result<(Arc<[Ready]>, Vec<InTheWay>, Before)> {
         let name = &install.name;
         let dir = self.live(install).await?;
         let current = self.dirs.current(name);
         let files = self.db.files(install.id).await?;
 
-        let ready = self
-            .prepare(
+        let (ready, left) = self
+            .prepare_around(
                 scope,
-                name,
+                (name, name),
                 &dir,
                 &current,
                 &files,
                 (links.to_vec(), names.clone()),
+                force,
             )
             .await?;
 
-        self.check(name, &ready, force).await?;
-        Ok((ready, self.placed(name).await?))
+        Ok((ready, left, self.placed(name).await?))
     }
 
-    /// Make sure that nothing is in the way.
-    async fn check(&self, name: &str, ready: &[Ready], force: Force) -> Result<()> {
+    /// Prepare to expose something with whatever is in the way dealt with. What
+    /// is left out because of it is returned, and is not a part of what is ready.
+    ///
+    /// What is there already is that of the package `owner`, which only is
+    /// something else than `name` while it is renamed.
+    #[allow(clippy::too_many_arguments)]
+    async fn prepare_around(
+        &self,
+        scope: &Scope,
+        (owner, name): (&str, &str),
+        dir: &Path,
+        install: &Path,
+        files: &[FileRow],
+        (mut links, names): (Vec<Link>, Names),
+        force: &Force,
+    ) -> Result<(Arc<[Ready]>, Vec<InTheWay>)> {
+        let mut left = Vec::<InTheWay>::new();
+        let mut known = None;
+
+        // What is left out can be what something else is for, such as an entry in
+        // the menu, so the rest is made again without it.
+        loop {
+            let exposure = (links.clone(), names.clone());
+
+            let (ready, told) = self
+                .prepare_untold(name, dir, install, files, exposure)
+                .await?;
+
+            let ready = ready
+                .iter()
+                .filter(|ready| !left.iter().any(|other| other.path == ready.path))
+                .cloned()
+                .collect::<Arc<[Ready]>>();
+
+            let found = self.in_the_way(owner, &ready, force).await?;
+
+            if found.is_empty() {
+                told.tell(scope);
+                return Ok((ready, left));
+            }
+
+            if !matches!(force, Force::Install { .. }) {
+                let known = match &mut known {
+                    Some(known) => known,
+                    None => known.insert(self.left_out(owner).await?),
+                };
+
+                let conflicts = found
+                    .iter()
+                    .filter(|other| !known.contains(&other.link))
+                    .collect::<Vec<_>>();
+
+                if !conflicts.is_empty() {
+                    let replaceable = conflicts.iter().any(|other| other.replaceable);
+
+                    fail!(Message::InConflict {
+                        name: owner.to_owned(),
+                        conflicts: conflicts.iter().map(|other| other.reason()).collect(),
+                        replaceable: force.command().filter(|_| replaceable).cloned(),
+                    });
+                }
+            }
+
+            links.retain(|link| !found.iter().any(|other| other.link == *link));
+            left.extend(found);
+        }
+    }
+
+    /// Find what is in the way of what is about to be exposed.
+    async fn in_the_way(
+        &self,
+        name: &str,
+        ready: &Arc<[Ready]>,
+        force: &Force,
+    ) -> Result<Vec<InTheWay>> {
         let occupants = {
             let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
-            let name = name.to_owned();
-            let paths = ready.iter().map(|r| r.path.clone()).collect::<Vec<_>>();
+            let (name, ready) = (name.to_owned(), ready.clone());
 
             run_blocking(move || {
-                paths
+                ready
                     .iter()
-                    .map(|path| expose::occupant(&fs, &dirs, &name, path))
+                    .map(|ready| expose::occupant(&fs, &dirs, &name, &ready.path))
                     .collect::<Result<Vec<_>>>()
             })
             .await?
         };
 
-        let mut conflicts = Vec::new();
-        let mut replaceable = None;
+        let mut found = Vec::new();
 
         for (ready, occupant) in ready.iter().zip(occupants) {
             let text = path_text(&ready.path)?;
 
-            if let Some((owner, _)) = self.db.owner(text.clone()).await?
-                && owner != name
-            {
-                conflicts.push(format!("{text} belongs to {owner}"));
+            let owner = self.db.owner(text).await?;
+            let owner = owner.map(|(owner, _)| owner).filter(|owner| owner != name);
+
+            let (what, replaceable) = match (owner, occupant) {
+                (Some(owner), _) => (format!("belongs to {owner}"), false),
+                (None, Occupant::Nothing | Occupant::Ours) => continue,
+                (None, Occupant::Directory) => (String::from("is a directory"), false),
+                (None, Occupant::Other) if force.replaces() => continue,
+                (None, Occupant::Other) => (String::from("exists"), true),
+            };
+
+            found.push(InTheWay {
+                link: ready.link.clone(),
+                path: ready.path.clone(),
+                what,
+                replaceable,
+            });
+        }
+
+        Ok(found)
+    }
+
+    /// What the install in use of a package would expose, if it was not for
+    /// something that was in the way.
+    async fn left_out(&self, name: &str) -> Result<Vec<Link>> {
+        let installs = self.db.installs_of(name).await?;
+
+        let Some(install) = installs.iter().find(|install| install.active) else {
+            return Ok(Vec::new());
+        };
+
+        let entrypoints = self.db.entrypoints(name).await?;
+        let Exposure { links, names, .. } = self.exposure(install, entrypoints).await?;
+        let dir = self.live(install).await?;
+        let exposes = self.exposes(install).await?;
+        let files = self.db.files(install.id).await?;
+
+        let (ready, _) = self
+            .prepare_untold(name, &dir, &exposes, &files, (links, names))
+            .await?;
+
+        let exposed = self.db.exposed(install.id).await?;
+
+        Ok(ready
+            .iter()
+            .filter(|ready| !exposed.iter().any(|p| Path::new(&p.path) == ready.path))
+            .map(|ready| ready.link.clone())
+            .collect())
+    }
+
+    /// Tell about what is left out since something is in the way, and what to do
+    /// about it.
+    async fn tell_left_out(
+        &self,
+        scope: &Scope,
+        package: &str,
+        ready: &[Ready],
+        left: &[InTheWay],
+        changes: &Changes,
+        force: &Force,
+    ) -> Result<()> {
+        let mut entrypoints = self.db.entrypoints(package).await?;
+        changes.apply(&mut entrypoints);
+        let mut replaceable = false;
+
+        for other in left {
+            let InTheWay { link, .. } = other;
+            let reason = other.reason();
+
+            if link.area != Area::Bin {
+                scope.warning(format_args!(
+                    "{package}: {} is left out, since {reason}",
+                    link.dest
+                ));
+                replaceable |= other.replaceable;
                 continue;
             }
 
-            match occupant {
-                Occupant::Nothing | Occupant::Ours => {}
-                Occupant::Directory => conflicts.push(format!("{text} is a directory")),
-                Occupant::Other => {
-                    if let Force::No(command) = &force {
-                        conflicts.push(format!("{text} exists"));
-                        replaceable = Some(command.clone());
-                    }
-                }
+            // It is already run by another name.
+            if ready
+                .iter()
+                .any(|r| r.link.area == Area::Bin && r.link.source == link.source)
+            {
+                continue;
+            }
+
+            let name = link.dest.as_str();
+            replaceable |= other.replaceable;
+
+            scope.warning(format_args!(
+                "{package}: {} is not run by {name}, since {reason}",
+                link.source
+            ));
+
+            let is_decided = entrypoints.explicit.iter().any(|entry| entry.name == name)
+                || entrypoints
+                    .modified
+                    .iter()
+                    .any(|entry| entry.name() == name);
+
+            if is_decided {
+                hint!(
+                    scope,
+                    "run it by another name with `stuva entry rename {} <NAME>`",
+                    argument(name)
+                );
+            } else {
+                run_by_another_name(scope, package, &link.source);
             }
         }
 
-        if !conflicts.is_empty() {
-            fail!(Message::InConflict {
-                name: name.to_owned(),
-                conflicts,
-                replaceable
-            });
+        if replaceable && let Some(command) = force.command() {
+            hint!(
+                scope,
+                "use {} to replace what exists",
+                command.with("--force")
+            );
         }
 
         Ok(())
@@ -3530,7 +3729,7 @@ impl App {
             exposure,
             changes: &install.changes,
             policy: &install.policy,
-            force: Force::No(command),
+            force: Force::No(command).installing(),
         };
 
         let Prepared {
@@ -5991,13 +6190,17 @@ fn not_by_name(scope: &Scope, package: &str, taken: &[entry::Taken]) {
         scope.warning(format_args!(
             "{package}: {path} is not run by {name}, since {by} runs something by that name"
         ));
-        hint!(
-            scope,
-            "run it by another name with `stuva entry add {} {} --as <NAME>`",
-            argument(package),
-            argument(path.as_str())
-        );
+        run_by_another_name(scope, package, path);
     }
+}
+
+fn run_by_another_name(scope: &Scope, package: &str, path: &RelativePath) {
+    hint!(
+        scope,
+        "run it by another name with `stuva entry add {} {} --as <NAME>`",
+        argument(package),
+        argument(path.as_str())
+    );
 }
 
 /// Warn about what is not in the menu of applications.

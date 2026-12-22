@@ -52,7 +52,7 @@ pub(super) struct Changing<'a> {
     pub force: Force,
 }
 
-/// What there is to apply, with nothing in conflict with it.
+/// What there is to apply, without what something is in the way of.
 pub(super) struct Prepared {
     pub ready: Arc<[Ready]>,
     pub before: Before,
@@ -137,8 +137,8 @@ impl App {
 
         let Exposure { links, names, .. } = exposure;
 
-        let (ready, before) = trial
-            .prepare_installed(scope, install, links, names, force)
+        let (ready, left, before) = trial
+            .prepare_installed(scope, install, links, names, &force)
             .await?;
 
         let decided = Decided {
@@ -150,6 +150,9 @@ impl App {
 
         let edits = trial.edits(name, &before, &ready, &decided).await?;
         let exposing = self.stage_exposed(staged, name, &ready, &before).await?;
+
+        self.tell_left_out(scope, name, &ready, &left, changes, &force)
+            .await?;
 
         Ok(Prepared {
             ready,

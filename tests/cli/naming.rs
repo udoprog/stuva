@@ -256,12 +256,22 @@ async fn does_not_take_what_belongs_to_others() {
     )
     .await;
     let args = [&install[..], &["mine=tools/run"]].concat();
-    env.fails_hinting(&args, "exists", &["use --force to replace what exists"])
-        .await;
-
+    // While what is not in a package does not keep it from being installed.
     assert_eq!(state(&env).await, before);
     assert!(!env.exists(env.package("kit")));
+    let output = env.ok(&args).await;
+    let hint = "run it by another name with `stuva entry rename mine <NAME>`";
+    assert!(output.hints().contains(&hint), "{output:#?}");
     assert_eq!(env.read(env.path("bin/mine")), b"mine");
+
+    // Which the hint does.
+    env.ok(&["entry", "rename", "mine", "other"]).await;
+    assert_eq!(env.read(env.path("bin/mine")), b"mine");
+    assert!(
+        env.bin()
+            .contains(&pairs(&[("other", "kit/1.0/tools/run")])[0])
+    );
+    env.verifies().await;
 }
 
 #[tokio::test]

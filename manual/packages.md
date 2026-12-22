@@ -97,8 +97,10 @@ downloaded again if it has been damaged.
 ### Names and versions
 
 The name and version of a package are determined from the name of the archive,
-the directory it is wrapped in, the release and the URL. If that is not
-possible, or you want something else, use `--as`:
+the directory it is wrapped in, the release and the URL. Anything else in the
+name is left out, so `blender-5.2.1-linux-x64.tar.xz` and
+`blender-nightly.tar.xz` both are `blender`. If that is not possible, or you want
+something else, use `--as`:
 
 ```sh
 stuva install ./build.tar.gz --as tool@1.0
@@ -180,12 +182,16 @@ release has for your platform, it is skipped until the archive is there as well.
 
 ### Conflicts
 
-stuva does not replace files that something else has put in the way, and tells
-you about them before anything is changed. Use `--force` to replace them, which
-is also how to reinstall a version that is already installed. Something that
-belongs to another package is never replaced. A program that is run by the same
-name as one in another package is [left out](entrypoints.md#when-a-name-is-taken)
-instead, and you are told how to run it by another name.
+stuva does not replace files that something else has put in the way. When you
+install or update something it is installed anyway, [without
+what](entrypoints.md#when-a-name-is-taken) can't be put in place. You are told
+what that is, and how to run it by another name. Use `--force` to replace what is
+in the way instead, which is also how to reinstall a version that is already
+installed. Something that belongs to another package is never replaced.
+
+Other commands which would put something in the way of a file, such as `stuva use`
+and `stuva entry add`, change nothing unless you use `--force`. What was left out
+already does not matter to them.
 
 ## What is changed
 

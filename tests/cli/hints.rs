@@ -132,7 +132,8 @@ async fn updating() {
         env.server.release("owner/tool", "v2.0", assets);
         env.put(env.path("bin/more"), "mine");
 
-        let output = env.fails(&["update"], "bin/more exists").await;
+        let output = env.ok(&["update"]).await;
+        assert!(output.stderr.contains("bin/more exists"), "{output:#?}");
         assert_eq!(env.text("bin/more"), "mine");
         env.follows(&output, expected).await;
         assert_eq!(env.read(env.path("bin/more")), program("2.0"));
@@ -150,8 +151,10 @@ async fn installing_again() {
     env.replace("bin/tool");
 
     let args = ["install", "owner/tool"];
-    env.fails_hinting(&args, "exists", &["use --force to replace what exists"])
-        .await;
+    let output = env.ok(&args).await;
+    let hint = "use --force to replace what exists";
+    assert!(output.hints().contains(&hint), "{output:#?}");
+    assert!(env.ok(&["list"]).await.stdout.contains("*  tool  2.0"));
     env.ok(&["install", "owner/tool", "--force"]).await;
     assert_eq!(env.bin(), pairs(&[("tool", "tool/2.0/tool")]));
 }
