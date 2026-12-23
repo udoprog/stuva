@@ -1,4 +1,4 @@
 kick = "1.0"
 
 [package]
-binaries = true
+binaries = { exclude = ["stuva-site"] }
