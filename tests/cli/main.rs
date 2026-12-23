@@ -1277,6 +1277,34 @@ fn release_in(env: &Env, repo: &str, name: &str, version: &str) {
         .release(repo, &format!("{name}-{version}"), vec![asset]);
 }
 
+/// The same version can be packaged again, which the names of files tell as
+/// well.
+#[tokio::test]
+async fn packaged_again() {
+    let env = Env::new().await;
+    let release = |version: &str| {
+        let name = format!("tool-{version}-{}.tar.gz", target());
+        let asset = Asset::new(&name, tar_gz(&[Item::Program("tool", program(version))]));
+        env.server
+            .release("owner/tool", &format!("v{version}"), vec![asset]);
+    };
+
+    release("14.2.1-1.1");
+    env.ok(&["install", "owner/tool"]).await;
+    assert_eq!(env.ok(&["outdated"]).await.stdout, "");
+
+    release("14.2.1-1.2");
+    let output = env.ok(&["outdated"]).await;
+    assert_eq!(output.stdout, "tool  14.2.1-1.1  14.2.1-1.2\n");
+
+    env.ok(&["update"]).await;
+    let program = env.package("tool/14.2.1-1.2/tool");
+    assert_eq!(env.read(program), crate::program("14.2.1-1.2"));
+    assert!(env.exists(env.package("tool/14.2.1-1.1")));
+    assert_eq!(env.ok(&["outdated"]).await.stdout, "");
+    env.verifies().await;
+}
+
 #[tokio::test]
 async fn repository_names() {
     let env = Env::new().await;

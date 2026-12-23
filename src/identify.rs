@@ -696,7 +696,7 @@ fn extend(version: &mut Version, tokens: &[Token<'_>], at: usize) {
 }
 
 /// Include what tells releases of the same version apart, like `hotfix.1`,
-/// `build-5` or `20240102`. Other words might just as well be variants, or
+/// `build-5`, `20240102` or the `1.2` in `14.2.1-1.2`. Other words might just as well be variants, or
 /// something else which is released along with it.
 fn extend_tag(version: &mut Version, tokens: &[Token<'_>], at: usize) {
     let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
@@ -713,7 +713,9 @@ fn extend_tag(version: &mut Version, tokens: &[Token<'_>], at: usize) {
             && platform_word(token.text).is_none()
             && REVISIONS.iter().any(|r| r.eq_ignore_ascii_case(word));
 
-        if !is_revision && !is_number(token.text) && !is_prerelease_word(token.text) {
+        let is_numbers = token.text.split('.').all(is_number);
+
+        if !is_revision && !is_numbers && !is_prerelease_word(token.text) {
             break;
         }
 
@@ -1372,6 +1374,10 @@ mod tests {
             ("v1.0.0-p1", "", "1.0.0-p1", true),
             ("v1.0.0-next.3", "", "1.0.0-next.3", true),
             ("v1.0.0-20240102", "", "1.0.0-20240102", true),
+            // How often it has been packaged.
+            ("v14.2.1-1.1", "", "14.2.1-1.1", true),
+            ("v14.2.1-1.1.2-rc.1", "", "14.2.1-1.1.2-rc.1", true),
+            ("v14.2.1-1.2-linux", "", "14.2.1-1.2", true),
             // Something else which is released along with it.
             ("v1.0.0-ui", "", "1.0.0", true),
             ("v1.0.0-cuda12", "", "1.0.0", true),
