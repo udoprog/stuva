@@ -230,12 +230,13 @@ impl App {
                     is_back = self.store_asset(&after, &image).await? && after.file == before.file;
                 }
 
-                if after == before && !is_back {
-                    self.done(scope, format!("{before} already is like that"));
-                    return Ok(());
-                }
+                let is_same = after == before && !is_back;
 
-                let result = self.db.update_asset(after.clone()).await;
+                let result = match is_same {
+                    true => Ok(()),
+                    false => self.db.update_asset(after.clone()).await,
+                };
+
                 let package = before.address.package.as_deref();
 
                 if let Err(e) = result {
@@ -243,7 +244,8 @@ impl App {
                     return Err(e);
                 }
 
-                let (edits, errors) = if after.file != before.file || is_back {
+                // Not everything might have been exposed the last time.
+                let (edits, errors) = if after.file != before.file || is_back || is_same {
                     let users = self.asset_users().await?;
                     let users = users.into_iter().filter(|(asset, ..)| asset.id == after.id);
                     self.expose_all(scope, users.map(|(_, package, _)| package).collect())
@@ -260,8 +262,13 @@ impl App {
                     format!(" to {after}")
                 };
 
+                let text = match is_same {
+                    true => format!("{before} already is like that"),
+                    false => format!("Changed {before}{renamed}"),
+                };
+
                 let details = edits.iter().flat_map(Edits::describe).collect();
-                self.done_with(scope, format!("Changed {before}{renamed}"), details);
+                self.done_with(scope, text, details);
                 failed(scope, &after, errors)
             })
             .await

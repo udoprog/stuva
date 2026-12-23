@@ -496,6 +496,8 @@ pub struct App {
     staged: Arc<AtomicU64>,
     /// The lock if it already is held, see [`Self::lock`].
     locked: Arc<Mutex<Option<Lock>>>,
+    /// What is about to be the default Wine instead of what is recorded.
+    next_default_wine: Option<crate::wine::Runner>,
 }
 
 impl App {
@@ -590,6 +592,7 @@ impl App {
             used: Arc::default(),
             staged: Arc::default(),
             locked: Arc::new(Mutex::new(locked)),
+            next_default_wine: None,
         })
     }
 
@@ -623,13 +626,16 @@ impl App {
         })
         .await?;
 
-        let mut broken = self.recover_switches(scope).await?;
+        let mut broken = self.recover_renames().await?;
+        broken.extend(self.recover_switches(scope).await?);
 
         let fs = self.fs.clone();
         let staging = self.dirs.packages.join(STAGING);
         run_blocking(move || remove_dir(&fs, &staging)).await?;
 
         broken.extend(self.rename_unpacked().await?);
+        broken.sort();
+        broken.dedup();
 
         for name in broken {
             self.repair(scope, &name).await;
@@ -3405,7 +3411,10 @@ impl App {
         (links, names): (Vec<Link>, Names),
     ) -> Result<(Arc<[Ready]>, Told)> {
         let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
-        let default_wine = self.db.default_wine().await?;
+        let default_wine = match &self.next_default_wine {
+            Some(wine) => Some(wine.clone()),
+            None => self.db.default_wine().await?,
+        };
         let name = name.to_owned();
         let (dir, install) = (dir.to_owned(), install.to_owned());
 

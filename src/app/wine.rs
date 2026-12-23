@@ -259,21 +259,19 @@ impl App {
 
                 let before = self.db.default_wine().await?;
 
-                if wine == before {
-                    let text = match self.default_label(env).await? {
-                        Some(label) => format!("{label} already is the default"),
-                        None => String::from("Nothing has been chosen as the default"),
-                    };
+                let is_same = wine == before;
 
-                    self.done(scope, text);
-                    return Ok(());
+                if !is_same {
+                    self.db.set_default_wine(wine).await?;
                 }
 
-                self.db.set_default_wine(wine).await?;
+                // Not everything might have been exposed the last time.
                 let packages = self.wine_packages().await?;
                 let (edits, errors) = self.expose_all(scope, packages).await;
 
                 let text = match self.default_label(env).await? {
+                    Some(label) if is_same => format!("{label} already is the default"),
+                    None if is_same => String::from("Nothing has been chosen as the default"),
                     Some(label) => format!("{label} is the default for programs for Windows"),
                     None => String::from("Programs for Windows are run with what is found"),
                 };
@@ -314,7 +312,7 @@ impl App {
     }
 
     /// The packages that run something with Wine in the version that is in use.
-    async fn wine_packages(&self) -> Result<BTreeSet<String>> {
+    pub(super) async fn wine_packages(&self) -> Result<BTreeSet<String>> {
         let mut packages = BTreeSet::new();
 
         for install in self.db.installs().await?.into_iter().filter(|i| i.active) {

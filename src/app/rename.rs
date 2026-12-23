@@ -1,6 +1,8 @@
 //! Renaming an installed package, along with everything that depends on it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,19 +11,22 @@ use fanfare::Scope;
 use terrarium::Filesystem;
 
 use super::staging::Exposing;
-use super::{App, Before, not_in_menu, path_text};
+use super::{App, Before, STAGING, not_in_menu, path_text};
 
 use crate::blocking::run_blocking;
 use crate::db::{Install, InstallId, PackageRename, RewrittenChoice};
 use crate::dirs::Dirs;
 use crate::edit::{Edits, Setting};
 use crate::entry::{Entrypoints, Missing};
-use crate::error::{Message, Result, fail};
-use crate::expose::Ready;
+use crate::error::{Error, Message, Result, fail};
+use crate::expose::{self, Occupant, Ready};
 use crate::fs::optional;
 use crate::identify;
 use crate::tell;
 use crate::wine::Runner;
+
+/// What is moved, from where and to where.
+type Moving = (&'static str, PathBuf, PathBuf);
 
 /// What has been prepared to re-expose for one install during a rename.
 struct PreparedExpose {
@@ -31,6 +36,14 @@ struct PreparedExpose {
     before: Before,
     exposing: Option<Exposing>,
 }
+
+/// The start of the name of the directory which tells what is being moved, as
+/// `renaming-<n>/<from>/<to>/<area>`.
+const RENAMING: &str = "renaming-";
+
+/// The file in that directory with the paths of what is exposed by the new name,
+/// between zeros.
+const EXPOSED: &str = "exposed";
 
 /// Rewrites paths that live inside a renamed package's directories.
 struct Rewriter {
@@ -128,6 +141,25 @@ impl App {
                     }
                 }
 
+                let default_wine = match self.db.default_wine().await? {
+                    Some(Runner::Path(path)) => rewriter
+                        .rewrite(Path::new(&path))
+                        .map(|path| path_text(&path).map(Runner::Path))
+                        .transpose()?,
+                    _ => None,
+                };
+
+                // Everything is exposed with what is going to be the default.
+                let next = Self {
+                    next_default_wine: default_wine.clone(),
+                    ..self.clone()
+                };
+
+                let runs_default = match default_wine {
+                    Some(..) => self.wine_packages().await?,
+                    None => BTreeSet::new(),
+                };
+
                 let mut by_package = BTreeMap::<String, Vec<Install>>::new();
 
                 for install in self.db.installs().await? {
@@ -153,7 +185,7 @@ impl App {
 
                     if pkg == from {
                         main_entrypoints = entrypoints;
-                    } else if changed
+                    } else if (changed || runs_default.contains(&pkg))
                         && let Some(dep_active) = pkg_installs.into_iter().find(|i| i.active)
                     {
                         dep_packages.push((dep_active, entrypoints));
@@ -185,7 +217,7 @@ impl App {
                             self.dirs.install(&to, &active.version)
                         };
                         let files = self.db.files(active.id).await?;
-                        let (ready, _) = self
+                        let (ready, _) = next
                             .prepare_around(
                                 scope,
                                 (&from, &to),
@@ -233,7 +265,7 @@ impl App {
                     let dir = self.live(&dep_active).await?;
                     let install = self.exposes(&dep_active).await?;
                     let files = self.db.files(dep_active.id).await?;
-                    let (ready, _) = self
+                    let (ready, _) = next
                         .prepare_around(
                             scope,
                             (&dep_active.name, &dep_active.name),
@@ -268,12 +300,19 @@ impl App {
 
                 edits.files.sort_by(|a, b| a.path.cmp(&b.path));
 
+                let exposed = match &main_prepared {
+                    Some(prepared) => prepared.ready.iter().map(|r| r.path.clone()).collect(),
+                    None => Vec::new(),
+                };
+
+                let marker = self.mark_rename(&from, &to, &dirs_to_move, exposed).await?;
+                let mut is_back = true;
                 let mut moved = Vec::new();
                 let mut exposed_main = false;
                 let mut exposed_deps = Vec::new();
 
                 let result = async {
-                    for (src, dst) in &dirs_to_move {
+                    for (_, src, dst) in &dirs_to_move {
                         let (fs, from_dir, to_dir) = (self.fs.clone(), src.clone(), dst.clone());
                         run_blocking(move || {
                             fs.rename(&from_dir, &to_dir)
@@ -314,6 +353,7 @@ impl App {
                             to: to.clone(),
                             active: main_placed,
                             wines: rewritten_wines,
+                            default_wine,
                             choices: rewritten_choices,
                             dependents: dep_placed,
                         })
@@ -331,6 +371,7 @@ impl App {
                         .await;
 
                         if let Err(undo_err) = undo {
+                            is_back = false;
                             let warning =
                                 format_args!("could not move directory back: {undo_err:#}");
                             tell::warn(scope, warning, &undo_err);
@@ -346,6 +387,7 @@ impl App {
                             .restore(scope, &dep.package, &dep.before, &dep.ready)
                             .await
                         {
+                            is_back = false;
                             let warning = format_args!(
                                 "could not restore what {} exposed before: {undo_err:#}",
                                 dep.package
@@ -360,14 +402,22 @@ impl App {
                             .restore(scope, &to, &prepared.before, &prepared.ready)
                             .await
                     {
+                        is_back = false;
                         let warning = format_args!(
                             "could not restore what {from} exposed before: {undo_err:#}"
                         );
                         tell::warn(scope, warning, &undo_err);
                     }
 
+                    // Otherwise it is tried again the next time.
+                    if is_back {
+                        self.unmark_rename(marker).await;
+                    }
+
                     return Err(e);
                 }
+
+                self.unmark_rename(marker).await;
 
                 for Missing { name, reason, .. } in &missing {
                     scope.warning(format_args!(
@@ -382,29 +432,164 @@ impl App {
             .await
     }
 
+    /// Leave what tells how to undo moving directories, for if this is
+    /// interrupted before the new name has been recorded.
+    async fn mark_rename(
+        &self,
+        from: &str,
+        to: &str,
+        moving: &[Moving],
+        exposed: Vec<PathBuf>,
+    ) -> Result<PathBuf> {
+        let marker = self.dirs.packages.join(STAGING);
+        let marker = marker.join(format!("{RENAMING}{}", self.stage()));
+        let dir = marker.join(from).join(to);
+        let areas = moving.iter().map(|(area, ..)| dir.join(area));
+        let areas = areas.collect::<Vec<_>>();
+        let fs = self.fs.clone();
+
+        run_blocking(move || {
+            for path in areas {
+                fs.create_dir_all(&path)
+                    .with_context(|| Message::Creating { path: path.clone() })?;
+            }
+
+            let exposed = exposed.iter().map(|path| path.as_os_str().as_bytes());
+            let exposed = exposed.collect::<Vec<_>>().join(&0);
+            let path = dir.join(EXPOSED);
+
+            crate::fs::write_new(&fs, &path, &exposed, false)
+                .with_context(|| Message::Creating { path })
+        })
+        .await?;
+
+        Ok(marker)
+    }
+
+    /// This is removed along with the rest of the staging area if it fails, and
+    /// it does nothing once the new name has been recorded.
+    async fn unmark_rename(&self, marker: PathBuf) {
+        let fs = self.fs.clone();
+
+        if let Err(e) = run_blocking(move || super::remove_dir(&fs, &marker)).await {
+            tracing::debug!("could not remove what tells about a rename: {e:#}");
+        }
+    }
+
+    /// Move directories back after a rename was interrupted before it was
+    /// recorded. Returns the packages that have to be exposed again.
+    pub(super) async fn recover_renames(&self) -> Result<Vec<String>> {
+        let staging = self.dirs.packages.join(STAGING);
+        let fs = self.fs.clone();
+
+        let found = run_blocking(move || {
+            let mut found = Vec::new();
+
+            for marker in names(&fs, &staging)? {
+                if !marker.starts_with(RENAMING) {
+                    continue;
+                }
+
+                let marker = staging.join(marker);
+
+                for from in names(&fs, &marker)? {
+                    for to in names(&fs, &marker.join(&from))? {
+                        let dir = marker.join(&from).join(&to);
+                        let areas = names(&fs, &dir)?;
+                        let path = dir.join(EXPOSED);
+                        let exposed = optional(fs.read(&path))
+                            .with_context(|| Message::Reading { path })?
+                            .unwrap_or_default();
+                        found.push((from.clone(), to, areas, exposed));
+                    }
+                }
+            }
+
+            Ok(found)
+        })
+        .await?;
+
+        let mut broken = BTreeSet::new();
+
+        for (from, to, areas, exposed) in found {
+            if self.db.installs_of(&from).await?.is_empty() {
+                continue;
+            }
+
+            let moved = self.areas(&from, &to);
+            let moved = moved
+                .into_iter()
+                .filter(|(area, ..)| areas.iter().any(|name| name == area));
+            let moved = moved.collect::<Vec<_>>();
+            let (fs, dirs) = (self.fs.clone(), self.dirs.clone());
+
+            run_blocking(move || {
+                for (_, src, dst) in moved {
+                    let is_there = |path: &Path| {
+                        let found = optional(fs.symlink_metadata(path));
+                        let found = found.with_context(|| Message::Reading {
+                            path: path.to_owned(),
+                        })?;
+                        Ok::<_, Error>(found.is_some())
+                    };
+
+                    if is_there(&dst)? && !is_there(&src)? {
+                        fs.rename(&dst, &src)
+                            .with_context(|| Message::MovingBack { path: src.clone() })?;
+                    }
+                }
+
+                // What is for the new name would be taken for that of something
+                // else once this is exposed again.
+                for path in exposed.split(|byte| *byte == 0) {
+                    let path = Path::new(OsStr::from_bytes(path));
+
+                    if matches!(expose::occupant(&fs, &dirs, &to, path), Ok(Occupant::Ours)) {
+                        fs.remove_file(path).with_context(|| Message::Removing {
+                            path: path.to_owned(),
+                        })?;
+                    }
+                }
+
+                Ok(())
+            })
+            .await?;
+
+            // What others are run with can have been in it.
+            broken.insert(from);
+            broken.extend(self.wine_packages().await?);
+        }
+
+        Ok(broken.into_iter().collect())
+    }
+
+    /// Where what belongs to a package is, by what each of those is called.
+    fn areas(&self, from: &str, to: &str) -> [Moving; 3] {
+        let Dirs {
+            packages, assets, ..
+        } = &self.dirs;
+
+        [
+            ("packages", packages.join(from), packages.join(to)),
+            (
+                "prefixes",
+                self.dirs.prefix(from).dir,
+                self.dirs.prefix(to).dir,
+            ),
+            ("assets", assets.join(from), assets.join(to)),
+        ]
+    }
+
     /// Directories belonging to `from` that exist on disk and must be moved to
     /// `to`, after making sure none of the destinations already exist.
-    async fn dirs_to_move(&self, from: &str, to: &str) -> Result<Vec<(PathBuf, PathBuf)>> {
-        let candidates = [
-            (
-                self.dirs.packages.join(from),
-                self.dirs.packages.join(to),
-                true,
-            ),
-            (self.dirs.prefix(from).dir, self.dirs.prefix(to).dir, false),
-            (
-                self.dirs.assets.join(from),
-                self.dirs.assets.join(to),
-                false,
-            ),
-        ];
-
+    async fn dirs_to_move(&self, from: &str, to: &str) -> Result<Vec<Moving>> {
+        let candidates = self.areas(from, to);
         let fs = self.fs.clone();
 
         run_blocking(move || {
             let mut out = Vec::new();
 
-            for (src, dst, always_check_dst) in candidates {
+            for (area, src, dst) in candidates {
                 let has_src = optional(fs.symlink_metadata(&src))
                     .with_context(|| Message::Reading { path: src.clone() })?
                     .is_some();
@@ -413,12 +598,12 @@ impl App {
                     .with_context(|| Message::Reading { path: dst.clone() })?
                     .is_some();
 
-                if has_dst && (has_src || always_check_dst) {
+                if has_dst && (has_src || area == "packages") {
                     fail!(Message::RenameExists { path: dst });
                 }
 
                 if has_src {
-                    out.push((src, dst));
+                    out.push((area, src, dst));
                 }
             }
 
@@ -426,6 +611,20 @@ impl App {
         })
         .await
     }
+}
+
+/// What is in a directory, by name.
+fn names(fs: &Filesystem, dir: &Path) -> Result<Vec<String>> {
+    let entries = optional(crate::fs::read_dir(fs, dir)).with_context(|| Message::Reading {
+        path: dir.to_owned(),
+    })?;
+
+    let names = entries
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|entry| Some(entry.path.file_name()?.to_str()?.to_owned()));
+
+    Ok(names.collect())
 }
 
 /// Rewrite any `wine` or `prefix` paths in `entrypoints` that point inside the

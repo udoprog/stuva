@@ -327,6 +327,8 @@ pub struct PackageRename {
     pub active: Option<(InstallId, Vec<Placed>)>,
     /// Added Wine or Proton entries whose paths changed, as `(name, path)`.
     pub wines: Vec<(String, String)>,
+    /// What programs for Windows are run with by default, if that changed.
+    pub default_wine: Option<Runner>,
     /// Entrypoints whose `wine` or `prefix` paths changed.
     pub choices: Vec<RewrittenChoice>,
     /// Other packages whose exposed files changed along with this rename.
@@ -1441,9 +1443,19 @@ impl Db {
             to,
             active,
             wines,
+            default_wine,
             choices,
             dependents,
         } = rename;
+
+        let default_wine = match default_wine {
+            Some(wine) => {
+                config::DEFAULT_WINE
+                    .set(Some(&self.store_runner(wine)?))
+                    .value
+            }
+            None => None,
+        };
 
         let active = active.map(|(id, placed)| (id, self.paths.store_placed(placed)));
 
@@ -1458,10 +1470,7 @@ impl Db {
                 let mut settings = Vec::new();
 
                 if let Some(wine) = choice.wine {
-                    let wine = match wine {
-                        Runner::Path(path) => Runner::Path(self.paths.store(&path)?),
-                        other => other,
-                    };
+                    let wine = self.store_runner(wine)?;
                     settings.push(config::WINE.set(Some(&wine)));
                 }
 
@@ -1494,6 +1503,11 @@ impl Db {
 
             for (name, path) in &wines {
                 w.update_wine.execute((path, name))?;
+            }
+
+            if let Some(wine) = default_wine {
+                let key = config::DEFAULT_WINE.set(None).key;
+                w.put_config.execute((key, wine))?;
             }
 
             for (package, explicit, name, settings) in &choices {
@@ -1771,13 +1785,17 @@ impl Db {
         .transpose()
     }
 
+    fn store_runner(&self, wine: Runner) -> Result<Runner> {
+        Ok(match wine {
+            Runner::Path(path) => Runner::Path(self.paths.store(&path)?),
+            other => other,
+        })
+    }
+
     /// Choose what to run programs for Windows with when nothing has been
     /// chosen for them, or go back to what is found with `None`.
     pub(crate) async fn set_default_wine(&self, wine: Option<Runner>) -> Result<()> {
-        let wine = match wine {
-            Some(Runner::Path(path)) => Some(Runner::Path(self.paths.store(&path)?)),
-            other => other,
-        };
+        let wine = wine.map(|wine| self.store_runner(wine)).transpose()?;
 
         self.configure(vec![config::DEFAULT_WINE.set(wine.as_ref())])
             .await
@@ -3682,6 +3700,7 @@ mod tests {
         db.rename_package(super::PackageRename {
             from: String::from("a"),
             to: String::from("c"),
+            default_wine: None,
             active: Some((
                 a2_id,
                 vec![Placed {

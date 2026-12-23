@@ -295,10 +295,20 @@ async fn downstream_dependent_package_using_wine_is_regenerated() {
         .await;
     env.ok(&["entry", "edit", "game", "--wine", "custom"]).await;
 
-    assert!(
-        env.text("bin/game")
-            .contains("packages/mywine/1.0/bin/wine")
-    );
+    // This only is run with it since it is the default.
+    let items = [Item::Program(
+        "other.exe",
+        windows_program(false, None, &[]),
+    )];
+    let archive = Asset::new("other-1.0-x86_64-windows.zip", zip(&items));
+    env.server.release("owner/other", "v1.0", vec![archive]);
+    env.ok(&["install", "owner/other", "--platform", "windows"])
+        .await;
+    env.ok(&["wine", "default", "custom"]).await;
+
+    for name in ["bin/game", "bin/other"] {
+        assert!(env.text(name).contains("packages/mywine/1.0/bin/wine"));
+    }
     env.verifies().await;
 
     // Rename `mywine` -> `wine-next`; both `wines` and `game`'s script must update.
@@ -312,6 +322,13 @@ async fn downstream_dependent_package_using_wine_is_regenerated() {
             .contains("packages/wine-next/1.0/bin/wine")
     );
     assert!(!env.text("bin/game").contains("packages/mywine"));
+    assert!(
+        env.text("bin/other")
+            .contains("packages/wine-next/1.0/bin/wine")
+    );
+
+    let output = env.ok(&["wine", "default"]).await;
+    assert!(output.stdout.contains("custom"), "{output:#?}");
 
     let wines = env.ok(&["wine", "list"]).await.stdout;
     assert!(
@@ -323,6 +340,71 @@ async fn downstream_dependent_package_using_wine_is_regenerated() {
     assert!(entry_info.contains("custom"), "{entry_info}");
 
     env.verifies().await;
+}
+
+/// It can be killed at any point, after which it either has one name or the
+/// other.
+#[tokio::test]
+async fn interrupted_renames() {
+    let mut undone = 0;
+
+    for after in 0.. {
+        let env = Env::new().await;
+        let items = [
+            Item::Program("bin/app.exe", windows_program(false, None, &[])),
+            Item::Script("bin/wine", SCRIPT),
+        ];
+        let archive = Asset::new("old-1.0-x86_64-windows.zip", zip(&items));
+        env.server.release("owner/old", "v1.0", vec![archive]);
+        env.ok(&["install", "owner/old", "--platform", "windows"])
+            .await;
+        env.put(
+            env.path("share/stuva/prefixes/old/wine/drive_c/save.dat"),
+            b"progress",
+        );
+        let wine = env.package("old/current/bin/wine");
+        env.ok(&["wine", "default", wine.to_str().unwrap()]).await;
+
+        let _ = env.fs.fail(after, usize::MAX);
+        let is_renamed = env.run(&["rename", "old", "new"]).await.ok;
+        let failed = env.fs.fail(0, 0);
+
+        // Something else which changes what is installed.
+        env.ok(&[
+            "files",
+            "ignore",
+            if is_renamed { "new" } else { "old" },
+            "x",
+        ])
+        .await;
+
+        let (name, other) = if is_renamed {
+            ("new", "old")
+        } else {
+            ("old", "new")
+        };
+        let list = env.ok(&["list"]).await.stdout;
+        assert!(list.contains(&format!("  {name}  1.0")), "{after}: {list}");
+        let save = |name| format!("share/stuva/prefixes/{name}/wine/drive_c/save.dat");
+        assert!(env.exists(env.path(&save(name))), "{after}");
+        assert!(!env.exists(env.path(&save(other))), "{after}");
+        assert!(!env.exists(env.package(other)), "{after}");
+
+        let script = env.text("bin/app");
+        assert!(
+            script.contains(&format!("packages/{name}/")),
+            "{after}: {script}"
+        );
+        env.verifies().await;
+
+        if !failed {
+            break;
+        }
+
+        undone += usize::from(!is_renamed);
+    }
+
+    assert!(undone > 4, "{undone}");
 }
 
 #[tokio::test]
