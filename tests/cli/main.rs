@@ -938,6 +938,19 @@ async fn same_name_from_elsewhere() {
         env.bin(),
         pairs(&[("tool", "tool/1.0/tool"), ("tool2", "tool2/2.0/tool2")])
     );
+
+    // Both at once are no different, whichever of them is first.
+    let env = Env::new().await;
+    env.release("tool", "1.0");
+    env.put(path, tar_gz(&[Item::Program("tool2", program("2"))]));
+    let output = env.run(&["install", "owner/tool", path]).await;
+    assert!(!output.ok);
+    assert!(
+        output.stderr.contains("already is a tool from"),
+        "{output:#?}"
+    );
+    assert_eq!(env.ok(&["list"]).await.stdout.lines().count(), 1);
+    env.verifies().await;
 }
 
 #[tokio::test]

@@ -704,7 +704,15 @@ impl App {
             })
             .await;
 
-        self.prune_cache().await?;
+        // By now everything is installed, which this makes no difference to.
+        if let Err(e) = self.prune_cache().await {
+            tell::warn(
+                scope,
+                format_args!("could not remove old archives from the cache: {e:#}"),
+                &e,
+            );
+        }
+
         Ok(results)
     }
 
@@ -816,22 +824,8 @@ impl App {
 
         let installed = self.db.installs_of(&name).await?;
 
-        if let Some(other) = installed.iter().find(|i| i.repo != resolved.repo)
-            && options.previous.is_none()
-            && !options.force
-        {
-            let from = |repo: &Option<String>| match repo {
-                Some(repo) => format!("github.com/{repo}"),
-                None => String::from("elsewhere"),
-            };
-
-            fail!(Message::OtherSource {
-                other: from(&other.repo),
-                this: from(&resolved.repo),
-                name,
-                command
-            });
-        }
+        self.check_source(&name, &resolved.repo, options, &command)
+            .await?;
 
         let same = installed
             .iter()
@@ -1019,6 +1013,11 @@ impl App {
         let _guard = self.commit.lock().await;
         tell::phase(scope, "installing");
 
+        // Something else of the same name can have been installed in the meantime,
+        // by the same command.
+        self.check_source(&name, &resolved.repo, options, &command)
+            .await?;
+
         let Exposure {
             links,
             names,
@@ -1199,7 +1198,16 @@ impl App {
 
         if replaced {
             let fs = self.fs.clone();
-            run_blocking(move || remove_dir(&fs, &aside)).await?;
+            let result = run_blocking(move || remove_dir(&fs, &aside)).await;
+
+            // It is installed, and this is tried again the next time.
+            if let Err(e) = result {
+                tell::warn(
+                    scope,
+                    format_args!("could not remove what {name} {version} replaced: {e:#}"),
+                    &e,
+                );
+            }
         }
 
         for note in &plan.notes {
@@ -1254,6 +1262,38 @@ impl App {
         }
 
         Ok(())
+    }
+
+    /// Make sure that what is installed by a name is from the same place, unless
+    /// it is to be replaced regardless.
+    async fn check_source(
+        &self,
+        name: &str,
+        repo: &Option<String>,
+        options: &Options,
+        command: &Command,
+    ) -> Result<()> {
+        if options.previous.is_some() || options.force {
+            return Ok(());
+        }
+
+        let installed = self.db.installs_of(name).await?;
+
+        let Some(other) = installed.iter().find(|i| i.repo != *repo) else {
+            return Ok(());
+        };
+
+        let from = |repo: &Option<String>| match repo {
+            Some(repo) => format!("github.com/{repo}"),
+            None => String::from("elsewhere"),
+        };
+
+        fail!(Message::OtherSource {
+            other: from(&other.repo),
+            this: from(repo),
+            name: name.to_owned(),
+            command: command.clone()
+        });
     }
 
     /// Decide on what the user wants to name in something that is about to be
