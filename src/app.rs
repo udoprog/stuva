@@ -84,6 +84,9 @@ const CHECKSUMS: u64 = 1 << 20;
 /// it is the name of the package and then the version.
 const REPLACED: &str = "replaced-";
 
+/// What is before the number of the install that was replaced in that.
+const RECORDED: char = '.';
+
 /// How to install something.
 #[derive(Debug, Default, Clone)]
 pub struct Options {
@@ -627,6 +630,7 @@ impl App {
         .await?;
 
         let mut broken = self.recover_renames().await?;
+        broken.extend(self.recover_replaced().await?);
         broken.extend(self.recover_switches(scope).await?);
 
         let fs = self.fs.clone();
@@ -642,6 +646,90 @@ impl App {
         }
 
         Ok(lock)
+    }
+
+    /// Put back what was being replaced by another of the same version, if that was
+    /// interrupted after both had been moved but before it was recorded. What has
+    /// been saved in the new one until now is moved along. Returns the packages
+    /// that have to be exposed again.
+    async fn recover_replaced(&self) -> Result<Vec<String>> {
+        let packages = self.dirs.packages.clone();
+        let staging = packages.join(STAGING);
+        let installs = self.db.installs().await?;
+
+        let found = {
+            let (fs, staging) = (self.fs.clone(), staging.clone());
+
+            run_blocking(move || {
+                let entries = optional(crate::fs::read_dir(&fs, &staging)).with_context(|| {
+                    Message::Reading {
+                        path: staging.clone(),
+                    }
+                })?;
+
+                let mut found = Vec::new();
+
+                for entry in entries.unwrap_or_default() {
+                    let name = entry.path.file_name().and_then(|name| name.to_str());
+                    let name = name.and_then(|name| name.strip_prefix(REPLACED));
+
+                    let Some((_, id)) = name.and_then(|name| name.split_once(RECORDED)) else {
+                        continue;
+                    };
+
+                    let Some(install) = installs.iter().find(|i| i.id.to_string() == id) else {
+                        continue;
+                    };
+
+                    let aside = entry.path.join(&install.name).join(&install.version);
+                    let found_there = optional(fs.symlink_metadata(&aside));
+
+                    if found_there
+                        .with_context(|| Message::Reading {
+                            path: aside.clone(),
+                        })?
+                        .is_some()
+                    {
+                        found.push((install.name.clone(), install.version.clone(), aside));
+                    }
+                }
+
+                Ok(found)
+            })
+            .await?
+        };
+
+        let mut broken = Vec::new();
+
+        for (name, version, aside) in found {
+            let rules = self.db.rules(&name).await?;
+            let dir = packages.join(&name).join(&version);
+            let undone = staging.join(format!("undone-{}", self.stage()));
+            let temporary = staging.join(format!("saved-{}", self.stage()));
+            let fs = self.fs.clone();
+
+            run_blocking(move || {
+                let is_kept = |path: &Path| {
+                    path.to_str()
+                        .is_some_and(|path| rules.decide(path) == Some(Decision::Keep))
+                };
+
+                crate::current::rescue_replaced(&fs, &dir, &aside, &is_kept, &temporary)?;
+                remove_dir(&fs, &undone)?;
+
+                for (from, to) in [(&dir, &undone), (&aside, &dir)] {
+                    fs.rename(from, to)
+                        .with_context(|| Message::PuttingBackAt { path: dir.clone() })?;
+                }
+
+                Ok(())
+            })
+            .await?;
+
+            broken.push(name);
+        }
+
+        Ok(broken)
     }
 
     /// A number that nothing else in the staging area has.
@@ -1090,11 +1178,16 @@ impl App {
         let carried = self.carry_to_new(&name, &version, &staging, &files).await?;
 
         // Kept until it is certain that this does not have to be undone.
+        // The number of what is replaced tells if anything else has been recorded.
+        let installs = self.db.installs_of(&name).await?;
+        let old = installs.iter().find(|i| i.version == version);
+        let old = old.map(|i| format!("{RECORDED}{}", i.id));
+
         let aside = self
             .dirs
             .packages
             .join(STAGING)
-            .join(format!("{REPLACED}{n}"))
+            .join(format!("{REPLACED}{n}{}", old.unwrap_or_default()))
             .join(&name)
             .join(&version);
 
@@ -3091,6 +3184,24 @@ impl App {
 
         // It was replaced, so there is nothing left of it.
         if before == version {
+            let undecided = differences
+                .iter()
+                .filter(|difference| difference.is_undecided())
+                .map(|difference| difference.path.as_str());
+
+            let groups = kept::group(undecided, &files);
+
+            if !groups.is_empty() {
+                scope
+                    .warning(format_args!(
+                        "{name}: these had been added or changed in {version}, and are gone since it was installed again: {}",
+                        list(&groups)
+                    ))
+                    .hint(format_args!(
+                        "use `stuva files keep {name} <path>` to have files like that stay the next time"
+                    ));
+            }
+
             return;
         }
 

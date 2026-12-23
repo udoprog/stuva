@@ -866,8 +866,12 @@ async fn detects_changes() {
     env.fails(&["remove", "tool"], "README.md (modified)").await;
     assert!(env.exists(&dir));
 
-    // Restores everything.
-    env.ok(&["install", "owner/tool", "--force"]).await;
+    // Restores everything, and tells what that was.
+    let output = env.ok(&["install", "owner/tool", "--force"]).await;
+    let gone = "are gone since it was installed again: ";
+    let gone = output.warnings().into_iter().find(|w| w.contains(gone));
+    let gone = gone.unwrap_or_else(|| panic!("{output:#?}"));
+    assert!(gone.contains("README.md") && gone.contains("doc"), "{gone}");
     assert_eq!(env.ok(&["verify"]).await.stdout, "tool 1.0: ok\n");
     assert!(!env.exists(env.package("tool/1.0/doc/new")));
 

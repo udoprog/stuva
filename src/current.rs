@@ -29,7 +29,7 @@
 
 use crate::fs::MetadataTimes;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -325,6 +325,16 @@ impl Base {
         else {
             return None;
         };
+
+        // It is another file than the one that was put there, however old that
+        // looks. The clock could have been set back since then.
+        if self
+            .linked
+            .get(path)
+            .is_some_and(|number| *number != metadata.ino())
+        {
+            return None;
+        }
 
         // There is nothing else to tell by without a checksum.
         let same = (!self.thorough || checksum.is_none())
@@ -1004,13 +1014,18 @@ fn vacant(fs: &Filesystem, dir: &Path, path: &Path) -> Result<PathBuf> {
 /// Put what was saved in `current` in others as well, since it is not going to be
 /// used after all. Only what is the same there as in the install that it was
 /// made from is replaced. Returns where it is in the first of them.
+///
+/// If nothing is known about the install, what has been written to a hard link
+/// `since` it was put in place is saved as well, since the install has the same.
+#[expect(clippy::too_many_arguments)]
 pub fn rescue(
     fs: &Filesystem,
     install: &Path,
     current: &Path,
     base: &Base,
+    since: Option<i64>,
     into: &[PathBuf],
-    filter: &dyn Fn(&str) -> bool,
+    filter: &dyn Fn(&Path) -> bool,
     temporary: &Path,
 ) -> Result<Vec<String>> {
     // What was written to a hard link is in both of them, so that does not tell
@@ -1019,7 +1034,18 @@ pub fn rescue(
         let merge = Merge::look(fs, install, current, base, &|_| {})?;
         let steps = merge.steps.into_iter();
         let saved = steps.filter(|(_, step)| *step != Step::Remove);
-        saved.map(|(path, _)| path).collect::<Vec<_>>()
+        let mut saved = saved.map(|(path, _)| path).collect::<BTreeSet<_>>();
+
+        if let Some(since) = since {
+            let files = merge.current.files.into_iter();
+            let is_late = |found: &Found| {
+                found.metadata.kind() == Kind::File && found.metadata.modified_nanos() > since
+            };
+            let late = files.filter(|(_, found)| is_late(found));
+            saved.extend(late.map(|(path, _)| path));
+        }
+
+        saved.into_iter().collect::<Vec<_>>()
     } else {
         let tree = Tree::read(fs, current, base, &|_| {})?;
         let files = tree.files.into_iter();
@@ -1027,7 +1053,7 @@ pub fn rescue(
         saved.map(|(path, _)| path).collect()
     };
 
-    saved.retain(|path| path.to_str().is_some_and(filter));
+    saved.retain(|path| filter(path));
     let mut out = Vec::new();
 
     // Being the same does not tell anything about the install itself.
@@ -1064,25 +1090,23 @@ pub fn rescue_since(
     install: &Path,
     since: i64,
     into: &[PathBuf],
-    filter: &dyn Fn(&str) -> bool,
-    kept: &dyn Fn(&str) -> bool,
+    filter: &dyn Fn(&Path) -> bool,
+    kept: &dyn Fn(&Path) -> bool,
     temporary: &Path,
 ) -> Result<Vec<String>> {
     let tree = Tree::read(fs, install, &Base::unknown(), &|_| {})?;
 
     let saved = tree.files.iter().filter(|(path, found)| {
-        path.to_str().is_some_and(|path| {
-            let changed = found.metadata.changed_nanos();
+        let changed = found.metadata.changed_nanos();
 
-            // That of a link means nothing, and it is not worse to have one too
-            // many of what is kept.
-            let is_late = match found.metadata.kind() {
-                Kind::File => changed > since || (changed == since && kept(path)),
-                _ => kept(path),
-            };
+        // That of a link means nothing, and it is not worse to have one too
+        // many of what is kept.
+        let is_late = match found.metadata.kind() {
+            Kind::File => changed > since || (changed == since && kept(path)),
+            _ => kept(path),
+        };
 
-            is_late && filter(path)
-        })
+        is_late && filter(path)
     });
 
     let saved = saved.map(|(path, _)| path).collect::<Vec<_>>();
@@ -1110,6 +1134,40 @@ pub fn rescue_since(
     }
 
     Ok(out)
+}
+
+/// Save what has been written to an install which is going to be removed, in the
+/// one which it replaced. What is `kept` was there as well, so that takes the
+/// place of what it was made from.
+pub fn rescue_replaced(
+    fs: &Filesystem,
+    install: &Path,
+    old: &Path,
+    kept: &dyn Fn(&Path) -> bool,
+    temporary: &Path,
+) -> Result<()> {
+    // The old one was moved here right before the other took its place.
+    let Some(parent) = old.parent() else {
+        return Ok(());
+    };
+
+    let since = read_metadata(fs, parent)?.map(|metadata| metadata.modified_nanos());
+    let tree = Tree::read(fs, install, &Base::unknown(), &|_| {})?;
+
+    for (path, found) in &tree.files {
+        if found.metadata.kind() != Kind::File || Some(found.metadata.modified_nanos()) <= since {
+            continue;
+        }
+
+        rescue_one(fs, install, path, old, &|_| Ok(kept(path)), temporary).with_context(|| {
+            Message::SavingIn {
+                path: path.to_path_buf(),
+                dir: old.to_owned(),
+            }
+        })?;
+    }
+
+    Ok(())
 }
 
 /// `is_before` tells whether what is at a path can be replaced.

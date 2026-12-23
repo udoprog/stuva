@@ -653,6 +653,7 @@ async fn saving_after(args: &[&str]) {
             env.ok(&["update"]).await;
             env.ok(&["files", "keep", "tool", "saves"]).await;
             env.put(env.current("tool").join("saves/a"), "before");
+            env.put(env.unpacked("tool/1.0/undecided"), "undecided");
             env.release("tool", "2.0");
 
             let _ = env.fs.fail(after, usize::MAX);
@@ -681,6 +682,12 @@ async fn saving_after(args: &[&str]) {
                 let context = format!("{path} {replaces} {basic} {after} {args:?}");
                 assert!(!is_there || texts.contains(&text), "{context}: {output:#?}");
             }
+
+            // Nothing was lost by something that did not happen.
+            assert!(
+                output.ok || texts.iter().any(|text| text == b"undecided"),
+                "{replaces} {basic} {after} {args:?}: {output:#?}"
+            );
 
             // It can always be used again.
             for version in ["0.9", "1.0"] {

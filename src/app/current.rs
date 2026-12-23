@@ -886,8 +886,13 @@ impl Abandoned {
 
         // Only what is kept follows along if the rest has somewhere to be.
         let stays = self.is_installed || into.is_empty();
-        let is_kept = |path: &str| self.rules.decide(path) == Some(Decision::Keep);
-        let follows = |path: &str| !stays || is_kept(path);
+        // Nothing can have been decided about what is not UTF-8.
+        let is_kept = |path: &Path| {
+            path.to_str()
+                .is_some_and(|path| self.rules.decide(path) == Some(Decision::Keep))
+        };
+
+        let follows = |path: &Path| !stays || is_kept(path);
         let temporary = &self.temporary;
 
         if let Some(parent) = temporary.parent() {
@@ -898,12 +903,16 @@ impl Abandoned {
         }
 
         let saved = match (found, switch.since(fs)?) {
-            (There::Dir, _) => {
+            (There::Dir, since) => {
                 // It is compared to the install if that is still going to be
                 // there.
                 let unknown = Base::unknown();
                 let base = if stays { &unknown } else { &self.base };
-                current::rescue(fs, &self.dir, built, base, &into, &follows, temporary)?
+                // The install stays there to have it otherwise.
+                let since = since.filter(|_| !stays);
+                current::rescue(
+                    fs, &self.dir, built, base, since, &into, &follows, temporary,
+                )?
             }
             (There::Link, Some(since)) => {
                 into.retain(|into| *into != self.dir);

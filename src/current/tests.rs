@@ -1,5 +1,6 @@
 use crate::test_memory::MemoryExt;
 use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use because::Context;
@@ -517,8 +518,9 @@ fn rescues_what_was_saved() {
             Path::new(INSTALL),
             Path::new(CURRENT_DIR),
             &env.base(),
+            None,
             &[PathBuf::from("/app/0.9")],
-            &|path| path != "ignored",
+            &|path| path != Path::new("ignored"),
             Path::new("/temporary"),
         )
         .unwrap();
@@ -534,6 +536,59 @@ fn rescues_what_was_saved() {
             ])
         );
     });
+}
+
+/// Without anything known about the install, a hard link that was written to is
+/// told by when that was.
+#[test]
+fn rescues_what_was_saved_since() {
+    let fs = Memory::new();
+    fs.put("/app/1.0/a", b"one").unwrap();
+    fs.put("/app/1.0/b", b"two").unwrap();
+    fs.put("/app/0.9/a", b"one").unwrap();
+    fs.create_dir_all("/app/current").unwrap();
+    let native: Filesystem = fs.clone().into();
+
+    for path in ["a", "b"] {
+        let install = Path::new("/app/1.0").join(path);
+        native
+            .hard_link(install, Path::new(CURRENT_DIR).join(path))
+            .unwrap();
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+        let times = terrarium::FileTimes::new().set_modified(time);
+        fs.set_times(Path::new("/app/1.0").join(path), times)
+            .unwrap();
+    }
+
+    let since = 2_000_000_000;
+    let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(3);
+    let times = terrarium::FileTimes::new().set_modified(time);
+    native
+        .write(Path::new(CURRENT_DIR).join("a"), b"mine")
+        .unwrap();
+    fs.set_times("/app/1.0/a", times).unwrap();
+
+    let strange = PathBuf::from(std::ffi::OsString::from_vec(b"caf\xe9".to_vec()));
+    fs.put(Path::new(CURRENT_DIR).join(&strange), b"x").unwrap();
+
+    rescue(
+        &native,
+        Path::new("/app/1.0"),
+        Path::new(CURRENT_DIR),
+        &Base::unknown(),
+        Some(since),
+        &[PathBuf::from("/app/0.9")],
+        &|_| true,
+        Path::new("/temporary"),
+    )
+    .unwrap();
+
+    assert_eq!(native.read("/app/0.9/a.stuva-other").unwrap(), b"mine");
+    assert_eq!(
+        native.read(Path::new("/app/0.9").join(strange)).unwrap(),
+        b"x"
+    );
+    assert!(native.read("/app/0.9/b").is_err());
 }
 
 /// A switch can be stopped at any point, and it can always be told how far it
