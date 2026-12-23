@@ -342,7 +342,7 @@ a {
 
     // As high as the longest session, so that the page stays still.
     @include p.above("large") {
-        min-height: 17.5rem;
+        min-height: 29.75rem;
     }
 
     @include p.below("large") {

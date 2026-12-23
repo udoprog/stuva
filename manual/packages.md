@@ -53,8 +53,8 @@ stuva install owner/repo --asset static
 ```
 
 If the same file is there in several formats, the first of `.tar.gz`, `.zip`,
-`.tar.xz` and `.tar.zst` is used. A package, such as a `.deb`, is only used if
-there is no archive for your platform.
+`.tar.xz`, `.tar.zst`, `.tar` and `.rar` is used. A package, such as a `.deb`, is
+only used if there is no archive for your platform.
 
 If there is only something for Windows, stuva asks if you want that instead. See
 [Programs for Windows](windows.md).
@@ -63,6 +63,43 @@ If stuva can't tell what to run in an archive, `--stow` unpacks it and leaves
 that up to you. See [Choosing what to run](entrypoints.md).
 
 Updates stay with the same variant.
+
+### Choosing the release or the file
+
+A repository can have releases of more than one thing. `--release` tells which
+ones to look at, by a pattern for what their tags are called, and `--pre`
+includes pre-releases:
+
+```sh
+stuva install owner/repo --release 'cli-v*'
+```
+
+You can also pick from a list, of the releases with `--pick-release` and of the
+files in one with `--pick`:
+
+```sh
+stuva install owner/repo --pick-release --pick
+```
+
+`--asset` and `--release` are remembered for updates. For something that is
+installed, these change what is remembered, by picking from a list or with a
+pattern. They do not change what is installed until you update it:
+
+```sh
+# The file
+stuva pick repo
+stuva pick repo '*-static.tar.gz'
+
+# The release
+stuva release repo 'cli-v*'
+
+# Go back to what stuva finds
+stuva pick repo --reset
+stuva release repo --reset
+```
+
+With a repository that is not installed, such as `stuva pick owner/repo`, what
+you pick is installed.
 
 ### Checksums
 
@@ -360,7 +397,11 @@ stuva update my-tool
 What is installed is not changed until you update it. Its version is taken to
 be the tag of the release that it came from, so if those are called something
 like `tool-1.0`, add that tag as `owner/project@tool-1.0`. Updates then go by
-tags that start the same way.
+tags that start the same way. A tag is only for the version that is in use, or
+the latest one if none is.
+
+What you have [chosen for updates](#choosing-the-release-or-the-file) is kept if
+it is the same repository as before, and forgotten if it is another one.
 
 If something that you have [named or changed](entrypoints.md) is no longer there
 in a new version, that package is left as it is until you have [agreed to

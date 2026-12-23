@@ -52,7 +52,7 @@ specification](https://specifications.freedesktop.org/basedir-spec/latest/):
 |-|-|-|
 | `XDG_DATA_HOME` | `~/.local/share` | Packages, [Wine prefixes](windows.md#where-they-keep-their-files), [icons](entrypoints.md#icons) and the database in `stuva`, and what is exposed other than programs |
 | `XDG_CACHE_HOME` | `~/.cache` | Downloaded archives in `stuva` |
-| `XDG_CONFIG_HOME` | `~/.config` | The configuration and [recipes](recipes.md) in `stuva` |
+| `XDG_CONFIG_HOME` | `~/.config` | The configuration, [recipes](recipes.md) and the [GitHub token](#github) in `stuva` |
 
 The specification does not have a variable for programs. stuva uses the first
 of these that is set:
@@ -182,11 +182,32 @@ stuva cache list
 stuva cache clear
 ```
 
+## GitHub
+
+GitHub limits how many requests can be made without an account. `stuva login`
+helps you to make a token which can't do anything but read what is public, and
+saves it so that there can be more of them:
+
+```sh
+stuva login
+
+# From standard input, for scripts
+stuva login --with-token < token.txt
+
+# Which token is used, and how many requests are left
+stuva login --status
+
+# Remove it
+stuva logout
+```
+
+It is kept in `~/.config/stuva/github_token`, which only you can read. It is not
+used for downloads, so installing from private repositories is not supported.
+
 ## Environment variables
 
-* `GITHUB_TOKEN` or `GH_TOKEN` is used for requests to the GitHub API, which
-  allows for more of them. It is not used for downloads, so installing from
-  private repositories is not supported.
+* `GITHUB_TOKEN` or `GH_TOKEN` is used for requests to the GitHub API, and goes
+  before the token from [`stuva login`](#github).
 * `STUVA_WINE` is what to run [programs for
   Windows](windows.md#trying-something-once) with: `wine`, `proton`, or the path
   of either. It goes before what you have [chosen for

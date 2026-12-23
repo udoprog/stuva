@@ -285,8 +285,9 @@ keep](files.md) and [what you have named](entrypoints.md), which you can change
 like anything else. Recipes that you wrote for an earlier version are listed as
 `broken`. Use these instead of what was in them:
 
-* [`--asset` and `--release`](packages.md) for which file to get, and from which
-  release.
+* [`--asset` and
+  `--release`](packages.md#choosing-the-release-or-the-file) for which file to
+  get, and from which release.
 * [`stuva entry add`](entrypoints.md) for what to run, with `--kind wine-script`
   for [scripts that use Wine](windows.md#projects-with-their-own-scripts).
 * [`stuva files keep`](files.md) for what to keep from one version to the next.

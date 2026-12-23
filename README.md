@@ -72,7 +72,7 @@ packages, see [Installing stuva][installing].
 
 * **It works with what is already there.** Point it at a GitHub repository, a
   URL, or a file or directory that you have: `.tar.gz`, `.zip`, `.tar.xz`,
-  `.tar.zst` or `.rar`. It figures out the name, the version and what to
+  `.tar.zst`, `.tar` or `.rar`. It figures out the name, the version and what to
   install, and `stuva origin` tells it where updates to something that you
   installed yourself come from.
 * **Packages for other systems work too.** A `.deb`, `.rpm`, `.msi`, `.msix` or

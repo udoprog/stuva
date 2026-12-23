@@ -8,7 +8,7 @@
 //! |-|-|-|
 //! | `XDG_DATA_HOME` | `~/.local/share` | Packages, Wine prefixes, icons, the database and what is exposed other than programs |
 //! | `XDG_CACHE_HOME` | `~/.cache` | Archives |
-//! | `XDG_CONFIG_HOME` | `~/.config` | The configuration and recipes |
+//! | `XDG_CONFIG_HOME` | `~/.config` | The configuration, recipes and the GitHub token |
 //!
 //! There is no variable for programs in it. stuva uses `XDG_BIN_HOME`, then
 //! `bin_dir` in the configuration, then `$XDG_DATA_HOME/../bin` and at last

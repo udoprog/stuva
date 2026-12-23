@@ -312,7 +312,7 @@ next version, `vi` runs it from there, unless you have changed the path as well.
   repeated. A native program that would otherwise be linked to is wrapped in a
   script so the variables are set both when run from a terminal and from a
   desktop entry. Use `--unset-env NAME` to remove one, or `--no-env` to remove
-  all of them.
+  all of them. Those that shells keep to themselves, such as `UID`, can't be set.
 
 ### Icons
 

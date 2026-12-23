@@ -249,8 +249,8 @@ If `stuva remove` is refused for one install of a package, none of those that
 you asked for are removed. Other packages in the same command still are.
 
 `--force` removes them along with everything in them. Reinstalling a version with
-`stuva install --force` also goes past what is undecided, but brings along what
-is kept.
+`stuva install --force` also goes past what is undecided and tells you what that
+was, but brings along what is kept.
 
 Programs for Windows that save things in places like `AppData` do so in [their
 Wine prefix](windows.md#where-they-keep-their-files) instead, which all installs
