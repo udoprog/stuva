@@ -145,9 +145,7 @@ impl Cache {
         let mut is_damaged = false;
         let mut differs = None;
 
-        if let Some(cached) = &cached
-            && !expected.is_empty()
-        {
+        if let Some(cached) = &cached {
             let digests = self.digests(cached, expected, scope).await?;
 
             if digests.sha256 != cached.row.sha256 {
@@ -159,7 +157,7 @@ impl Cache {
                 is_damaged = true;
             } else if let Err(e) = compare(url, &digests, expected) {
                 differs = Some(e);
-            } else {
+            } else if !expected.is_empty() {
                 tracing::debug!("{url} is already in the cache");
 
                 if let Some(listed) = listed(expected, &cached.row.name) {
@@ -190,6 +188,7 @@ impl Cache {
                 // Not being able to tell if it has changed is no reason not to
                 // use what is there.
                 if let Some(cached) = cached
+                    && !is_damaged
                     && expected.is_empty()
                     && (e.is_connect() || e.is_timeout())
                 {

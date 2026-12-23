@@ -302,3 +302,22 @@ async fn other_algorithms() {
         }
     }
 }
+
+#[tokio::test]
+async fn damaged_without_checksums() {
+    let env = Env::new().await;
+    env.summed(false, &[]);
+    env.ok(&["install", "owner/tool"]).await;
+
+    let again = &["install", "owner/tool", "--force"];
+    let output = env.ok(again).await;
+    assert!(!output.stderr.contains("Downloaded"), "{output:#?}");
+
+    // The server says that it has not changed.
+    let cached = env.fs.list(env.path("cache/stuva/archives")).remove(0);
+    env.put(&cached, vec![0; archive().len()]);
+    let output = env.ok(again).await;
+    assert!(output.stderr.contains("is damaged"), "{output:#?}");
+    assert!(output.stderr.contains("Downloaded"), "{output:#?}");
+    assert_eq!(env.read(env.path("bin/tool")), program("1"));
+}

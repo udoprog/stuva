@@ -35,6 +35,7 @@ impl core::error::Error for Error {
             Kind::Unsupported(..)
             | Kind::MsiOutside(..)
             | Kind::ZipCutOff
+            | Kind::TarCutOff
             | Kind::BundleEmpty
             | Kind::BundleUnfit(..)
             | Kind::BundleSeveral(..)
@@ -71,6 +72,7 @@ pub(super) enum Kind {
     ZipByIndex(zip::result::ZipError, usize),
     ZipLink(io::Error),
     ZipCutOff,
+    TarCutOff,
     PackageRead(Archive, kolli::Error),
     MsiOutside(String),
     BundleEmpty,
@@ -104,6 +106,7 @@ impl fmt::Display for Kind {
             }
             Kind::ZipLink(..) => write!(f, "failed to read symbolic link in zip archive"),
             Kind::ZipCutOff => write!(f, "the end of the zip archive is missing"),
+            Kind::TarCutOff => write!(f, "the end of the tar archive is missing"),
             Kind::PackageRead(format, _) => write!(f, "failed to read {format} package"),
             Kind::MsiOutside(name) => {
                 write!(

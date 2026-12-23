@@ -416,6 +416,42 @@ mod tests {
         builder.into_inner().unwrap()
     }
 
+    #[test]
+    fn tar_without_its_end() {
+        let data = tar();
+        assert_eq!(read(&data).unwrap().1, "ab");
+
+        // After `a`, and after `b`. The end is one block of zeros or more.
+        for (len, is_whole) in [(1024, false), (2048, false), (2560, true)] {
+            let found = read(&data[..len]);
+            assert_eq!(found.is_ok(), is_whole, "{len}: {found:?}");
+        }
+
+        // There is a checksum for those which are compressed.
+        assert_eq!(read(&gz(&data[..2048])).unwrap().1, "ab");
+    }
+
+    #[test]
+    fn large_metadata() {
+        let mut builder = tar::Builder::new(Vec::new());
+
+        for (kind, size) in [(b'0', 32 << 20), (b'L', 32 << 20)] {
+            let mut header = tar::Header::new_gnu();
+            header.set_path("a").unwrap();
+            header.set_entry_type(tar::EntryType::new(kind));
+            header.set_size(size);
+            header.set_cksum();
+            builder
+                .append(&header, std::io::Read::take(std::io::repeat(0), size))
+                .unwrap();
+
+            // Files are as large as they are.
+            let is_file = kind == b'0';
+            let found = read(&gz(builder.get_ref()));
+            assert_eq!(found.is_ok(), is_file, "{found:?}");
+        }
+    }
+
     /// The type of an archive, and what the files in it contain.
     fn read(data: &[u8]) -> Result<(Archive, String), String> {
         let fs = Memory::new();
