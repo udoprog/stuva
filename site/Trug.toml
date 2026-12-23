@@ -8,7 +8,7 @@ prefix = "site-"
 
 [[module]]
 package = "reinstallme-trug"
-version = "0.1.1"
+version = "0.1.4"
 config = { name = "stuva", repo = "udoprog/stuva", platforms = ["x86_64-linux", "aarch64-macos"], version = "any", windows = "none" }
 
 # manual.rs is rendered from ../manual by the trug-manual module
