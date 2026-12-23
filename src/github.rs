@@ -1466,6 +1466,24 @@ pub(crate) mod tests {
         );
     }
 
+    /// Named after what they make programs for as well as what they run on.
+    #[test]
+    fn cross_compilers() {
+        let assets = [
+            "xpack-arm-none-eabi-gcc-14.2.1-1.1-darwin-arm64.tar.gz",
+            "xpack-arm-none-eabi-gcc-14.2.1-1.1-darwin-x64.tar.gz",
+            "xpack-arm-none-eabi-gcc-14.2.1-1.1-linux-arm.tar.gz",
+            "xpack-arm-none-eabi-gcc-14.2.1-1.1-linux-arm64.tar.gz",
+            "xpack-arm-none-eabi-gcc-14.2.1-1.1-linux-x64.tar.gz",
+            "xpack-arm-none-eabi-gcc-14.2.1-1.1-win32-x64.zip",
+        ];
+
+        for (host, expected) in [(&HOST, assets[4]), (&MAC, assets[0])] {
+            let found = picked(host, "v14.2.1-1.1", &assets, Pick::default());
+            assert_eq!(found.as_deref(), Ok(expected));
+        }
+    }
+
     #[test]
     fn does_not_guess() {
         let assets = ["a-linux-x64.tar.gz", "b-linux-x64.tar.gz"];

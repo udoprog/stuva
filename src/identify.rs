@@ -1,5 +1,7 @@
 //! Working out which project, version and platform an archive is for.
 
+use std::ops::Range;
+
 use crate::archive::{Archive, Metadata};
 use crate::platform::{Arch, Platform, Word};
 use crate::version::{is_numbered_prerelease, is_prerelease_word};
@@ -221,7 +223,12 @@ pub fn parse(stem: &str) -> Parsed {
         None => tokenize(stem),
     };
 
-    let platform_at = |i: usize| tokens.get(i).and_then(|t| platform_word(t.text));
+    let target = target(&tokens);
+
+    let platform_at = |i: usize| {
+        let token = tokens.get(i).filter(|_| !target.contains(&i))?;
+        platform_word(token.text)
+    };
 
     // Such as archives of source code, which might only be named after a tag.
     if let Some(version) = parse_version_only(stem) {
@@ -281,7 +288,7 @@ pub fn parse(stem: &str) -> Parsed {
             continue;
         }
 
-        if let Some(word) = platform_word(token.text) {
+        if let Some(word) = platform_at(i) {
             words.push(word);
             name_over = true;
             continue;
@@ -303,6 +310,37 @@ pub fn parse(stem: &str) -> Parsed {
 
     parsed.platform = Platform::from_words(words);
     parsed
+}
+
+/// Find what a compiler makes programs for, like `arm-none-eabi`, if there is
+/// something else which tells what it runs on. Nothing that stuva installs runs
+/// without an operating system, but on its own it still tells what it is for.
+fn target(tokens: &[Token<'_>]) -> Range<usize> {
+    let is = |i: usize, words: &[&str]| {
+        tokens
+            .get(i)
+            .is_some_and(|token| words.iter().any(|w| token.text.eq_ignore_ascii_case(w)))
+    };
+
+    let word = |i: usize| tokens.get(i).and_then(|token| platform_word(token.text));
+
+    let found = (0..tokens.len()).find_map(|start| {
+        word(start).filter(|word| matches!(word, Word::Arch(..)))?;
+        let vendor = usize::from(is(start + 1, &["none", "unknown"]));
+        let end = start + 1 + vendor;
+        is(end, &["elf", "eabi", "eabihf"]).then_some(start..end + 1)
+    });
+
+    let runs_on = |i: usize| {
+        matches!(
+            word(i),
+            Some(Word::Os(..) | Word::Arch(..) | Word::Both(..))
+        )
+    };
+
+    found
+        .filter(|target| (0..tokens.len()).any(|i| !target.contains(&i) && runs_on(i)))
+        .unwrap_or_default()
 }
 
 /// Parse a platform, like `windows` or `x86_64-linux-musl`. `None` if there is
@@ -1009,6 +1047,50 @@ mod tests {
                 "",
             ),
             ("nvim-linux-x86_64", Some("nvim"), None, "x86_64-linux", ""),
+            // What a compiler makes programs for is not what it runs on.
+            (
+                "xpack-arm-none-eabi-gcc-14.2.1-1.1-linux-x64",
+                Some("xpack-arm-none-eabi-gcc"),
+                Some("14.2.1"),
+                "x86_64-linux",
+                "1.1",
+            ),
+            (
+                "riscv64-unknown-elf-gcc-13.2.0-aarch64-apple-darwin",
+                Some("riscv64-unknown-elf-gcc"),
+                Some("13.2.0"),
+                "aarch64-macos",
+                "",
+            ),
+            (
+                "gcc-13.2.0-x86_64-linux-aarch64-none-elf",
+                Some("gcc"),
+                Some("13.2.0"),
+                "x86_64-linux",
+                "aarch64 none elf",
+            ),
+            // These are for nothing else.
+            (
+                "tool-1.0-arm-unknown-linux-gnueabihf",
+                Some("tool"),
+                Some("1.0"),
+                "arm-linux",
+                "",
+            ),
+            (
+                "tool-1.0-aarch64-linux-android",
+                Some("tool"),
+                Some("1.0"),
+                "aarch64-android",
+                "",
+            ),
+            (
+                "firmware-1.0-arm-none-eabi",
+                Some("firmware"),
+                Some("1.0"),
+                "arm",
+                "none eabi",
+            ),
             (
                 "go1.23.4.linux-amd64",
                 Some("go"),
