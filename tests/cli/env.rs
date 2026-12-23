@@ -7,7 +7,7 @@ use terrarium::unix::MetadataExt;
 
 use crate::fixtures::{Item, tar_gz, target};
 use crate::server::Asset;
-use crate::{Env, Executable, release_vodka, vodka_zip};
+use crate::{Env, release_vodka, vodka_zip};
 
 #[tokio::test]
 async fn native_binary_promotes_to_wrapper_and_reverts() {
@@ -423,6 +423,7 @@ async fn persists_across_update_use_rename_and_move() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn works_with_capabilities_on_native_binary() {
+    use crate::Executable;
     use crate::fixtures::program;
 
     let env = Env::new().await;
