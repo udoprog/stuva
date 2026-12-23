@@ -57,6 +57,11 @@ impl Parsed {
     }
 }
 
+/// Words for a later release of the same version, if they are numbered.
+const REVISIONS: &[&str] = &[
+    "b", "build", "fix", "hotfix", "p", "patch", "post", "r", "rev", "revision", "sp", "update",
+];
+
 /// Test if a word is that of a channel, which can have more after a dot like
 /// `git.20261201`.
 fn is_channel(word: &str) -> bool {
@@ -128,22 +133,25 @@ pub struct Tag<'a> {
 impl<'a> Tag<'a> {
     /// Parse a tag, like `v1.2.3`, `jq-1.7.1`, `2026-05-04` or `nightly`.
     pub fn parse(tag: &'a str) -> Self {
-        let tokens = tokenize(tag);
+        // What comes last is the version if there are several, like the name of
+        // a project in `v8/v1.2.3`.
+        let ends = tag
+            .rmatch_indices(['/', '@'])
+            .map(|(at, _)| at + 1)
+            .chain([0]);
 
-        for (i, token) in tokens.iter().enumerate() {
-            let Some(version) = version_at(&tokens, i, true) else {
-                continue;
-            };
+        let mut end = tag.len();
 
-            // `v` is a part of the prefix, so that `foo-v1` and `foo-1` are
-            // told apart from `foov1`, but not from each other.
-            let prefix = tag.get(..token.start).unwrap_or_default();
+        for start in ends {
+            let found = tag
+                .get(start..end)
+                .and_then(|part| Self::parse_part(tag, start, part));
 
-            return Self {
-                prefix,
-                version: version.text,
-                versioned: true,
-            };
+            if let Some(found) = found {
+                return found;
+            }
+
+            end = start.saturating_sub(1);
         }
 
         Self {
@@ -151,6 +159,53 @@ impl<'a> Tag<'a> {
             version: tag.to_owned(),
             versioned: false,
         }
+    }
+
+    /// Parse the `part` of a tag which starts at `offset` in it.
+    fn parse_part(tag: &'a str, offset: usize, part: &str) -> Option<Self> {
+        let tokens = tokenize(part);
+
+        for (i, token) in tokens.iter().enumerate() {
+            let Some(mut version) = version_at(&tokens, i, true) else {
+                continue;
+            };
+
+            extend_tag(&mut version, &tokens, i);
+
+            // The first number can be stuck to the name, like in `GE-Proton9-20`.
+            let glued = i
+                .checked_sub(1)
+                .filter(|_| token.text.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|before| tokens.get(before))
+                .filter(|before| platform_word(before.text).is_none())
+                .and_then(|before| {
+                    let name = before.text.trim_end_matches(|c: char| c.is_ascii_digit());
+                    let number = before.text.get(name.len()..)?;
+                    let is_glued =
+                        !number.is_empty() && name.bytes().all(|b| b.is_ascii_alphabetic());
+                    is_glued.then_some((before.start + name.len(), number))
+                });
+
+            if let Some((start, number)) = glued {
+                return Some(Self {
+                    prefix: tag.get(..offset + start).unwrap_or_default(),
+                    version: format!("{number}-{}", version.text),
+                    versioned: true,
+                });
+            }
+
+            // `v` is a part of the prefix, so that `foo-v1` and `foo-1` are
+            // told apart from `foov1`, but not from each other.
+            let prefix = tag.get(..offset + token.start).unwrap_or_default();
+
+            return Some(Self {
+                prefix,
+                version: version.text,
+                versioned: true,
+            });
+        }
+
+        None
     }
 }
 
@@ -170,14 +225,9 @@ pub fn parse(stem: &str) -> Parsed {
 
     // Such as archives of source code, which might only be named after a tag.
     if let Some(version) = parse_version_only(stem) {
-        let mut platform = Platform::default();
-        (0..tokens.len())
-            .filter_map(platform_at)
-            .for_each(|word| platform.add(word));
-
         return Parsed {
             version: Some(version),
-            platform,
+            platform: Platform::from_words((0..tokens.len()).filter_map(platform_at)),
             ..Parsed::default()
         };
     }
@@ -185,6 +235,7 @@ pub fn parse(stem: &str) -> Parsed {
     let mut parsed = Parsed::default();
 
     let version = (1..tokens.len())
+        .filter(|&i| !is_level(&tokens, i))
         .find_map(|i| Some((i, version_at(&tokens, i, false)?)))
         // Plain numbers are weaker, since they might just as well be a part of
         // the name or the version of the operating system.
@@ -192,12 +243,14 @@ pub fn parse(stem: &str) -> Parsed {
             (1..tokens.len())
                 .rev()
                 .filter(|&i| platform_at(i).is_none() && platform_at(i - 1).is_none_or(is_arch))
+                .filter(|&i| !is_level(&tokens, i))
                 .find_map(|i| Some((i, version_at(&tokens, i, true)?)))
         });
 
     let mut consumed = 0..0;
     let mut variant = None;
     let mut glued = None;
+    let mut words = Vec::new();
 
     if let Some((at, version)) = version {
         parsed.version = Some(version.text);
@@ -208,10 +261,7 @@ pub fn parse(stem: &str) -> Parsed {
         // A name directly followed by its version, like `go1.23.4`.
         parsed.version = Some(version.to_owned());
 
-        if let Some(word) = platform {
-            parsed.platform.add(word);
-        }
-
+        words.extend(platform);
         glued = Some(name);
     }
 
@@ -232,14 +282,17 @@ pub fn parse(stem: &str) -> Parsed {
         }
 
         if let Some(word) = platform_word(token.text) {
-            parsed.platform.add(word);
+            words.push(word);
             name_over = true;
             continue;
         }
 
         if !name_over {
             name_end = Some(token.start + token.text.len());
-        } else if !NOISE.contains(&token.text.to_ascii_lowercase().as_str()) {
+        } else if !NOISE.contains(&token.text.to_ascii_lowercase().as_str())
+            // The first level is what every processor has.
+            && !(token.text == "v1" && is_level(&tokens, i))
+        {
             parsed.extra.push(token.text.to_owned());
         }
     }
@@ -248,18 +301,19 @@ pub fn parse(stem: &str) -> Parsed {
         parsed.name = stem.get(..end).map(str::to_owned);
     }
 
+    parsed.platform = Platform::from_words(words);
     parsed
 }
 
 /// Parse a platform, like `windows` or `x86_64-linux-musl`. `None` if there is
 /// anything else in it.
 pub fn parse_platform(text: &str) -> Option<Platform> {
-    let mut platform = Platform::default();
+    let words = tokenize(text)
+        .into_iter()
+        .map(|token| Word::parse(token.text))
+        .collect::<Option<Vec<_>>>()?;
 
-    for token in tokenize(text) {
-        platform.add(Word::parse(token.text)?);
-    }
-
+    let platform = Platform::from_words(words);
     (!platform.is_empty()).then_some(platform)
 }
 
@@ -601,6 +655,52 @@ fn extend(version: &mut Version, tokens: &[Token<'_>], at: usize) {
         version.text.push_str(token.text);
         version.tokens += 1;
     }
+}
+
+/// Include what tells releases of the same version apart, like `hotfix.1`,
+/// `build-5` or `20240102`. Other words might just as well be variants, or
+/// something else which is released along with it.
+fn extend_tag(version: &mut Version, tokens: &[Token<'_>], at: usize) {
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit());
+
+    while let Some(token) = tokens.get(at + version.tokens) {
+        let word = token
+            .text
+            .trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+
+        let next = tokens.get(at + version.tokens + 1);
+        let is_numbered = word.len() < token.text.len() || next.is_some_and(|n| is_number(n.text));
+
+        let is_revision = is_numbered
+            && platform_word(token.text).is_none()
+            && REVISIONS.iter().any(|r| r.eq_ignore_ascii_case(word));
+
+        if !is_revision && !is_number(token.text) && !is_prerelease_word(token.text) {
+            break;
+        }
+
+        version.text.push('-');
+        version.text.push_str(token.text);
+        version.tokens += 1;
+    }
+}
+
+/// Test if a token is the level of an architecture, like in `x86_64-v3`.
+fn is_level(tokens: &[Token<'_>], at: usize) -> bool {
+    let is_x86_64 = |token: &Token<'_>| {
+        matches!(
+            platform_word(token.text),
+            Some(Word::Arch(Arch::X86_64) | Word::Both(_, Arch::X86_64))
+        )
+    };
+
+    tokens
+        .get(at)
+        .is_some_and(|token| matches!(token.text, "v1" | "v2" | "v3" | "v4"))
+        && at
+            .checked_sub(1)
+            .and_then(|at| tokens.get(at))
+            .is_some_and(is_x86_64)
 }
 
 /// Parse a date, like `2026-05-04`.
@@ -1052,6 +1152,18 @@ mod tests {
                 "dev",
             ),
             ("v1.0-linux-rc.2", None, Some("1.0-linux-rc.2"), "linux", ""),
+            (
+                "a-1.0-win32-x64",
+                Some("a"),
+                Some("1.0"),
+                "x86_64-windows",
+                "",
+            ),
+            ("a-win32-arm64", Some("a"), None, "aarch64-windows", ""),
+            ("a-1.0-win32", Some("a"), Some("1.0"), "x86-windows", ""),
+            ("a-linux-x86_64-v3", Some("a"), None, "x86_64-linux", "v3"),
+            ("a_linux_amd64_v1", Some("a"), None, "x86_64-linux", ""),
+            ("a-linux-v3", Some("a"), Some("3"), "linux", ""),
             ("linux-amd64", None, None, "x86_64-linux", ""),
             ("i3-4.23", Some("i3"), Some("4.23"), "unknown", ""),
             ("7zip-24.09", Some("7zip"), Some("24.09"), "unknown", ""),
@@ -1166,6 +1278,21 @@ mod tests {
             ("r42", "r42", "r42", false),
             ("20240107", "", "20240107", true),
             ("nightly", "nightly", "nightly", false),
+            ("kustomize/v5.4.1", "kustomize/", "5.4.1", true),
+            ("@scope/pkg@2.0.0", "@scope/pkg@", "2.0.0", true),
+            ("v8/v1.2.3-4", "v8/", "1.2.3-4", true),
+            ("v1.2.3/linux", "", "1.2.3", true),
+            ("a/b", "a/b", "a/b", false),
+            ("GE-Proton9-20", "GE-Proton", "9-20", true),
+            ("GE-Proton10-1", "GE-Proton", "10-1", true),
+            ("v1.0.0-hotfix.1", "", "1.0.0-hotfix.1", true),
+            ("v1.0.0-hotfix-1", "", "1.0.0-hotfix-1", true),
+            ("v1.0.0-p1", "", "1.0.0-p1", true),
+            ("v1.0.0-next.3", "", "1.0.0-next.3", true),
+            ("v1.0.0-20240102", "", "1.0.0-20240102", true),
+            // Something else which is released along with it.
+            ("v1.0.0-ui", "", "1.0.0", true),
+            ("v1.0.0-cuda12", "", "1.0.0", true),
         ] {
             let t = Tag::parse(tag);
             assert_eq!(t.prefix, prefix, "{tag}");

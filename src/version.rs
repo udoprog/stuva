@@ -8,7 +8,9 @@ const PRERELEASE: &[&str] = &[
     "beta",
     "canary",
     "dev",
+    "insiders",
     "milestone",
+    "next",
     "nightly",
     "pre",
     "preview",
@@ -101,6 +103,12 @@ impl<'a> Key<'a> {
         // Build metadata does not affect precedence.
         let rest = rest.split_once('+').map_or(rest, |(rest, _)| rest);
         let rest = without_variant(rest);
+
+        // `1.0a1` and `1.0b2` in Python, while `1.1.1b` is a later release.
+        let is_short = rest
+            .strip_prefix(['a', 'b'])
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()));
+
         let rest = rest.trim_start_matches(['.', '-', '_']);
 
         let word = rest
@@ -110,7 +118,7 @@ impl<'a> Key<'a> {
 
         let stage = if rest.is_empty() {
             Stage::Release
-        } else if is_prerelease_word(word) {
+        } else if is_short || is_prerelease_word(word) {
             Stage::Pre
         } else {
             Stage::Suffix
@@ -206,6 +214,13 @@ mod tests {
             ("1.3.1-linux-rc-4", "1.3.1"),
             ("1.3.1-linux-rc.4", "1.3.1-rc.5"),
             ("1.3.0", "1.3.1-linux-rc.1"),
+            ("3.0.0a1", "3.0.0b1"),
+            ("3.0.0b1", "3.0.0b2"),
+            ("3.0.0b2", "3.0.0rc1"),
+            ("3.0.0b1", "3.0.0"),
+            ("1.0.0", "1.0.0-hotfix.1"),
+            ("1.0.0-build.9", "1.0.0-build.10"),
+            ("1.0.0-next.3", "1.0.0"),
         ] {
             assert_eq!(compare(a, b), Some(Ordering::Less), "{a} < {b}");
             assert_eq!(compare(b, a), Some(Ordering::Greater), "{b} > {a}");
@@ -229,6 +244,7 @@ mod tests {
             "1.0-rc1",
             "1.0.0-beta.2",
             "1.0rc2",
+            "1.0b2",
             "1.0.0-dev",
             "1.0-linux-rc.1",
             "1.0-linux-rc-1",

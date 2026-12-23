@@ -147,7 +147,9 @@ impl Word {
             "illumos" => Self::Os(Os::Other("illumos")),
             "solaris" | "sunos" => Self::Os(Os::Other("solaris")),
             "x86_64" | "x86-64" | "amd64" | "x64" | "64bit" => Self::Arch(Arch::X86_64),
-            "x86" | "i386" | "i486" | "i586" | "i686" | "386" | "32bit" => Self::Arch(Arch::X86),
+            "x86" | "i386" | "i486" | "i586" | "i686" | "386" | "ia32" | "32bit" => {
+                Self::Arch(Arch::X86)
+            }
             "aarch64" | "arm64" => Self::Arch(Arch::Aarch64),
             "universal" | "universal2" => Self::Arch(Arch::Universal),
             "arm" | "armhf" | "armv5" | "armv5te" | "armv6" | "armv6l" | "armv6hf" | "armv7"
@@ -177,10 +179,30 @@ impl Platform {
         libc: None,
     };
 
+    /// What several words say. An architecture on its own goes before what comes
+    /// with an operating system: `win32-arm64` is not for x86.
+    pub fn from_words(words: impl IntoIterator<Item = Word>) -> Self {
+        let mut platform = Self::default();
+        let mut implied = None;
+
+        for word in words {
+            match word {
+                Word::Both(os, arch) => {
+                    platform.add(Word::Os(os));
+                    implied = implied.or(Some(arch));
+                }
+                word => platform.add(word),
+            }
+        }
+
+        platform.arch = platform.arch.or(implied);
+        platform
+    }
+
     /// Add what a word says. The last word wins, except that more specific
     /// architectures and operating systems are kept: `linux-android` is
     /// Android and `arm-unknown-linux-gnueabihf` is arm.
-    pub fn add(&mut self, word: Word) {
+    fn add(&mut self, word: Word) {
         let (os, arch, libc) = match word {
             Word::Os(os) => (Some(os), None, None),
             Word::Arch(arch) => (None, Some(arch), None),

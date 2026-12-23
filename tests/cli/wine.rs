@@ -298,7 +298,8 @@ async fn managed_proton_updates() {
     use crate::fixtures::{Item, tar_gz};
     use crate::server::Asset;
     let env = Env::new().await;
-    for version in ["1", "2"] {
+    // Which come with the version of Proton that they are based on.
+    for version in ["GE-Proton9-20", "GE-Proton10-1"] {
         env.server.release(
             "GloriousEggroll/proton-ge-custom",
             version,
@@ -310,15 +311,23 @@ async fn managed_proton_updates() {
                 ]),
             )],
         );
-        if version == "1" {
-            env.ok(&["wine", "install", "proton"]).await;
-        } else {
-            env.ok(&["wine", "update"]).await;
-        }
+        let command: &[&str] = match version {
+            "GE-Proton9-20" => &["wine", "install", "proton"],
+            _ => &["wine", "update"],
+        };
+
+        let output = env.ok(&[command, &["--dry-run"]].concat()).await;
+        assert!(output.stderr.contains("apart from the cache"), "{output:?}");
+        env.ok(command).await;
         let output = env.ok(&["wine", "ls"]).await;
         assert!(output.stdout.contains("managed-proton"), "{output:?}");
         assert!(!output.stdout.contains("missing"), "{output:?}");
     }
+
+    let output = env.ok(&["wine", "update"]).await;
+    assert!(output.stdout.contains("up to date") || output.stderr.contains("up to date"));
+    let output = env.ok(&["list"]).await;
+    assert!(output.stdout.contains("10-1"), "{output:?}");
 }
 
 /// What is forgotten is still used if it is the default, like it is by what it

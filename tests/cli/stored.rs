@@ -222,6 +222,41 @@ async fn local_rar_and_update_origin() {
     env.verifies().await;
 }
 
+/// What is known of a repository is only of use for the same one.
+#[tokio::test]
+async fn changing_origins() {
+    let env = Env::new().await;
+    crate::release_in(&env, "old/tool", "tool", "1.0");
+    env.ok(&["install", "old/tool"]).await;
+    crate::release_in(&env, "old/tool", "tool", "2.0");
+    env.ok(&["install", "old/tool"]).await;
+    env.ok(&["release", "tool", "other-v*"]).await;
+    env.ok(&["pick", "tool", "*.tar.gz"]).await;
+
+    let update = &["outdated"];
+    assert!(!env.ok(update).await.stdout.contains("3.0"));
+
+    // The patterns stay with the same repository, and the other version has its
+    // own tag.
+    env.ok(&["origin", "tool", "old/tool@tool-2.0"]).await;
+    let info = env.ok(&["info", "tool"]).await.stdout;
+    assert!(
+        info.contains("other-v*") && info.contains("*.tar.gz"),
+        "{info}"
+    );
+    let info = env.ok(&["info", "tool@1.0"]).await.stdout;
+    assert!(info.contains("    tag       tool-1.0\n"), "{info}");
+
+    env.ok(&["origin", "tool", "new/tool@tool-2.0"]).await;
+    crate::release_in(&env, "new/tool", "tool", "3.0");
+    let info = env.ok(&["info", "tool"]).await.stdout;
+    assert!(
+        !info.contains("other-v*") && !info.contains("*.tar.gz"),
+        "{info}"
+    );
+    assert!(env.ok(update).await.stdout.contains("3.0"));
+}
+
 /// Archives from before RAR5 have `\` between directories, wherever they were
 /// made.
 #[tokio::test]

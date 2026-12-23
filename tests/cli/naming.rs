@@ -376,3 +376,34 @@ async fn failing_leaves_nothing_behind() {
 
     assert!(failures > 4, "{failures}");
 }
+
+/// Repositories with several projects in them can have the name of each in front
+/// of a slash or an at sign.
+#[tokio::test]
+async fn tags_with_projects_in_them() {
+    for prefix in ["tool/v", "@owner/tool@"] {
+        let env = Env::new().await;
+
+        let release = |tag: &str, text: &str| {
+            let name = format!("tool-{}.tar.gz", target());
+            let archive = tar_gz(&[Item::Program("tool", program(text))]);
+            env.server
+                .release("owner/tool", tag, vec![Asset::new(&name, archive)]);
+        };
+
+        let tag = format!("{prefix}1.0.0");
+        release(&tag, "1");
+        env.ok(&["install", &format!("owner/tool@{tag}")]).await;
+        assert!(env.ok(&["list"]).await.stdout.contains("1.0.0"));
+
+        release(&format!("{prefix}1.1.0"), "2");
+
+        // More than there is on one page.
+        for n in 0..150 {
+            release(&format!("other/v9.0.{n}"), "3");
+        }
+
+        env.ok(&["update"]).await;
+        assert_eq!(env.read(env.path("bin/tool")), program("2"));
+    }
+}

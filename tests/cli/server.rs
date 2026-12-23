@@ -193,7 +193,7 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
     }
 
     let path = request.split(' ').nth(1).unwrap_or_default();
-    let (path, _) = path.split_once('?').unwrap_or((path, ""));
+    let (path, query) = path.split_once('?').unwrap_or((path, ""));
 
     let mut state = state.lock().unwrap();
     let mut etag = String::new();
@@ -229,7 +229,7 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
             });
             Some(body.to_string().into_bytes())
         } else {
-            api(&state, path).map(|value| value.to_string().into_bytes())
+            api(&state, path, query).map(|value| value.to_string().into_bytes())
         }
     };
 
@@ -263,13 +263,25 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
     stream.write_all(&body).unwrap();
 }
 
-fn api(state: &State, path: &str) -> Option<Value> {
+fn api(state: &State, path: &str, query: &str) -> Option<Value> {
     let rest = path.strip_prefix("/api/repos/")?;
     let (repo, what) = rest.split_once("/releases")?;
     let releases = state.releases.get(repo)?;
 
     match what {
-        "" => Some(Value::from(releases.clone())),
+        "" => {
+            let number = |name: &str| {
+                query
+                    .split('&')
+                    .find_map(|pair| pair.strip_prefix(name)?.strip_prefix('='))
+                    .map(|value| value.parse::<usize>().unwrap())
+            };
+
+            let size = number("per_page").unwrap_or(30);
+            let skipped = (number("page").unwrap_or(1) - 1) * size;
+            let page = releases.iter().skip(skipped).take(size).cloned();
+            Some(Value::from(page.collect::<Vec<_>>()))
+        }
         "/latest" => releases
             .iter()
             .find(|release| release["prerelease"] == false)
@@ -278,7 +290,9 @@ fn api(state: &State, path: &str) -> Option<Value> {
             let tag = what
                 .strip_prefix("/tags/")?
                 .replace("%2E", ".")
-                .replace("%2D", "-");
+                .replace("%2D", "-")
+                .replace("%2F", "/")
+                .replace("%40", "@");
             releases
                 .iter()
                 .find(|release| release["tag_name"] == tag.as_str())

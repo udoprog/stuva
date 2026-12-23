@@ -607,7 +607,7 @@ pub(crate) enum Message {
         files: String,
         command: Command,
     },
-    #[message("none of the files in {tag} are a .tar, .tar.gz, .zip, .tar.xz, .tar.zst, .deb, .rpm, .msi, .msix or .msixbundle for {host}{filter}{files}{note}", note = .left_out.as_ref().map_or("", |_| "\nan archive is not updated to a package"))]
+    #[message("none of the files in {tag} are a .tar, .tar.gz, .zip, .tar.xz, .tar.zst, .rar, .deb, .rpm, .msi, .msix or .msixbundle for {host}{filter}{files}{note}", note = .left_out.as_ref().map_or("", |_| "\nan archive is not updated to a package"))]
     NoFile {
         tag: String,
         host: Box<Host>,

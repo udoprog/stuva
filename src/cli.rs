@@ -74,9 +74,13 @@ impl Opts {
 enum Command {
     /// Set a GitHub update origin for an installed package, without reinstalling it.
     Origin {
+        /// The name of the package, or one version of it as `NAME@VERSION`.
         package: String,
-        /// OWNER/REPO, optionally followed by @TAG matching the installed version.
+        /// OWNER/REPO, optionally followed by @TAG matching the installed version,
+        /// which is the one in use if there are several.
         source: String,
+        /// A pattern for which file of later releases to use. Without it the one
+        /// there is stays, unless this is another repository.
         #[arg(long)]
         asset: Option<String>,
         #[command(flatten)]
@@ -84,9 +88,9 @@ enum Command {
     },
     /// Install directories, archives, or the latest releases of projects.
     ///
-    /// Each source is the URL or path of a .tar, .tar.gz, .zip, .tar.xz or
-    /// .tar.zst or .rar archive or of a .deb, .rpm, .msi, .msix or .msixbundle package,
-    /// or a GitHub repository: <owner>/<repo>[@<tag>].
+    /// Each source is the URL or path of a .tar, .tar.gz, .zip, .tar.xz, .tar.zst
+    /// or .rar archive, or of a .deb, .rpm, .msi, .msix or .msixbundle package, or a
+    /// GitHub repository: <owner>/<repo>[@<tag>].
     /// Directories require an explicit version with --as NAME@VERSION.
     #[command(visible_alias = "add")]
     Install {
@@ -412,6 +416,15 @@ enum Command {
     },
 }
 
+/// What is told about a dry run of something that downloads things.
+const APART_FROM_CACHE: &str = "nothing was changed apart from the cache, since this is a dry run";
+
+/// Whether `stuva pick` and `stuva release` are to install something, rather than
+/// being about a package which is installed.
+fn is_source(target: &str) -> bool {
+    target.contains('/') || target.contains("://")
+}
+
 impl Command {
     /// What to do about capabilities that are recommended for what it changes.
     fn recommend(&self) -> Recommend {
@@ -429,10 +442,16 @@ impl Command {
     /// for.
     fn dry_run(&self) -> Option<&'static str> {
         let (dry, text) = match self {
-            Self::Install { dry, .. } | Self::Update { dry, .. } => (
-                dry,
-                "nothing was changed apart from the cache, since this is a dry run",
-            ),
+            Self::Install { dry, .. }
+            | Self::Update { dry, .. }
+            | Self::Wine {
+                command: WineCommand::Install { dry, .. } | WineCommand::Update { dry, .. },
+            } => (dry, APART_FROM_CACHE),
+            Self::Pick { target, dry, .. } | Self::Release { target, dry, .. }
+                if is_source(target) =>
+            {
+                (dry, APART_FROM_CACHE)
+            }
             Self::Classify { dry, .. }
             | Self::Pick { dry, .. }
             | Self::Release { dry, .. }
@@ -460,9 +479,7 @@ impl Command {
                 command:
                     WineCommand::Add { dry, .. }
                     | WineCommand::Rm { dry, .. }
-                    | WineCommand::Default { dry, .. }
-                    | WineCommand::Install { dry, .. }
-                    | WineCommand::Update { dry, .. },
+                    | WineCommand::Default { dry, .. },
             }
             | Self::Asset {
                 command:
@@ -1272,9 +1289,7 @@ async fn run_command(
             reset,
             dry: _,
         } => {
-            let is_source = target.contains('/') || target.contains("://");
-
-            if is_source {
+            if is_source(&target) {
                 if reset || pattern.is_some() {
                     fail!(Message::PatternForSource {
                         target,
@@ -1317,9 +1332,7 @@ async fn run_command(
             reset,
             dry: _,
         } => {
-            let is_source = target.contains('/') || target.contains("://");
-
-            if is_source {
+            if is_source(&target) {
                 if reset || pattern.is_some() {
                     fail!(Message::PatternForSource {
                         target,
@@ -1872,9 +1885,14 @@ async fn run_command(
                 let installs = app.find("stuva-proton").await?;
                 let updates = app.outdated(scope, installs, false).await;
                 let ok = updates.iter().all(Option::is_some);
-                let results = app
-                    .update(scope, updates.into_iter().flatten().collect(), &[])
-                    .await;
+                let updates = updates.into_iter().flatten().collect::<Vec<_>>();
+
+                if updates.is_empty() && ok {
+                    app.done(scope, "Everything is up to date");
+                    return Ok(true);
+                }
+
+                let results = app.update(scope, updates, &[]).await;
                 Ok(ok && results.iter().all(Option::is_some))
             }
             WineCommand::Ls => {
@@ -1987,7 +2005,6 @@ async fn run_command(
             scope.print(Data::new(path.as_bytes()));
             Ok(true)
         }
-        // Dealt with above, since they need none of the rest.
         Command::Config => {
             list_config(&app, env, scope).await?;
             Ok(true)

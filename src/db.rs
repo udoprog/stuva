@@ -1191,7 +1191,11 @@ impl Db {
         })
     }
 
-    /// Assign an update source without changing the installed files.
+    /// Assign an update source without changing the installed files. The `tag` is
+    /// that of the install in use if there are several.
+    ///
+    /// Patterns are for how a repository names things, so those that there are
+    /// only stay if it is the same one.
     pub(crate) async fn set_origin(
         &self,
         installs: Vec<Install>,
@@ -1199,15 +1203,41 @@ impl Db {
         tag: Option<String>,
         asset: Option<String>,
     ) -> Result<()> {
+        let tagged = installs.iter().position(|i| i.active).unwrap_or_default();
+
         self.write(move |w| {
-            for install in installs {
-                let tag = tag.as_ref().unwrap_or(&install.version);
+            for (n, install) in installs.iter().enumerate() {
+                let is_same = install
+                    .repo
+                    .as_ref()
+                    .is_some_and(|before| before.eq_ignore_ascii_case(&repo));
+
+                let tag = tag
+                    .as_ref()
+                    .filter(|_| n == tagged)
+                    .or(install.tag.as_ref().filter(|_| is_same))
+                    .unwrap_or(&install.version);
+
                 w.configure_install(
                     install.id,
                     [config::REPO.set(Some(&repo)), config::TAG.set(Some(tag))],
                 )?;
-                w.configure_package(&install.name, [config::ASSET_PATTERN.set(asset.as_ref())])?;
+
+                if !is_same || asset.is_some() {
+                    w.configure_package(
+                        &install.name,
+                        [config::ASSET_PATTERN.set(asset.as_ref())],
+                    )?;
+                }
+
+                if !is_same {
+                    w.configure_package(
+                        &install.name,
+                        [config::RELEASE_PATTERN.set(None::<&String>)],
+                    )?;
+                }
             }
+
             Ok(())
         })
         .await

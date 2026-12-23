@@ -1270,6 +1270,10 @@ async fn repository_names() {
     for name in ["project", "Project", "tool"] {
         let output = env.ok(&["outdated", name]).await;
         assert_eq!(output.stdout, "tool  1.0  2.0\n", "{name}");
+        env.ok(&["pick", name, "*.tar.gz"]).await;
+        env.ok(&["pick", name, "--reset"]).await;
+        env.ok(&["release", name, "tool-*"]).await;
+        env.ok(&["release", name, "--reset"]).await;
     }
 
     env.ok(&["update", "project", "tool"]).await;

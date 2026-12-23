@@ -558,7 +558,17 @@ impl App {
             None => db,
         };
 
-        let saved_token = github::load_token(&system.fs, &dirs.github_token());
+        // Most commands have no use for it, and `stuva login` replaces it.
+        let saved_token =
+            github::load_token(&system.fs, &dirs.github_token()).unwrap_or_else(|e| {
+                tell::warn(
+                    scope,
+                    format_args!("could not use the saved GitHub token: {e:#}"),
+                    &e,
+                );
+
+                None
+            });
 
         Ok(Self {
             cache,
@@ -1379,7 +1389,7 @@ impl App {
                         });
                     }
 
-                    let releases = self.github.releases(&repo, scope).await?;
+                    let releases = self.github.releases(&repo, |_| true, scope).await?;
                     let latest_tag = self
                         .github
                         .latest(&repo, scope)
@@ -1406,7 +1416,12 @@ impl App {
                 } else if let Some(tag) = &tag {
                     (self.github.tagged(&repo, tag, scope).await?, None)
                 } else if let Some(pattern) = &options.release {
-                    let releases = self.github.releases(&repo, scope).await?;
+                    let found = |releases: &[github::Release]| {
+                        github::matching_releases(releases, pattern, options.prereleases)
+                            .map_or(true, |found| !found.is_empty())
+                    };
+
+                    let releases = self.github.releases(&repo, found, scope).await?;
                     let picked =
                         github::pick_release(&releases, &repo, pattern, options.prereleases)?
                             .clone();
@@ -1422,8 +1437,11 @@ impl App {
                     match self.github.latest(&repo, scope).await {
                         Ok(release) => (release, None),
                         Err(err) => {
-                            let releases =
-                                self.github.releases(&repo, scope).await.unwrap_or_default();
+                            let releases = self
+                                .github
+                                .releases(&repo, |_| true, scope)
+                                .await
+                                .unwrap_or_default();
                             let available =
                                 releases.iter().filter(|r| !r.draft).collect::<Vec<_>>();
 
@@ -1841,13 +1859,16 @@ impl App {
         pattern: Option<String>,
         reset: bool,
     ) -> Result<()> {
-        let installs = self.db.installs_of(package).await?;
+        let installs = self.package(package).await?;
 
         let Some(install) = installs.iter().find(|i| i.active).or(installs.first()) else {
             fail!(Message::NotInstalled {
                 spec: package.to_owned()
             });
         };
+
+        // It can also be given by the name of its repository.
+        let package = install.name.as_str();
 
         let Some(repo) = install.repo.as_deref() else {
             fail!(Message::NotFromGithub {
@@ -1877,7 +1898,29 @@ impl App {
             .step(format_args!("resolving {package}"))
             .run_async(|scope| async move {
                 let scope = &scope;
-                let release = match self.github.latest(repo, scope).await {
+
+                // The latest one can be of something else in the repository.
+                let related = match policy.release.as_deref() {
+                    Some(pattern) => {
+                        let found = |releases: &[github::Release]| {
+                            github::matching_releases(releases, pattern, false)
+                                .map_or(true, |found| !found.is_empty())
+                        };
+
+                        let releases = self.github.releases(repo, found, scope).await?;
+                        github::pick_release(&releases, repo, pattern, false)
+                            .ok()
+                            .cloned()
+                    }
+                    None => None,
+                };
+
+                let latest = match related {
+                    Some(release) => Ok(release),
+                    None => self.github.latest(repo, scope).await,
+                };
+
+                let release = match latest {
                     Ok(release) => release,
                     Err(err) => match install.tag.as_deref() {
                         Some(tag) => self
@@ -2051,13 +2094,16 @@ impl App {
         prereleases: bool,
         reset: bool,
     ) -> Result<()> {
-        let installs = self.db.installs_of(package).await?;
+        let installs = self.package(package).await?;
 
         let Some(install) = installs.iter().find(|i| i.active).or(installs.first()) else {
             fail!(Message::NotInstalled {
                 spec: package.to_owned()
             });
         };
+
+        // It can also be given by the name of its repository.
+        let package = install.name.as_str();
 
         let Some(repo) = install.repo.as_deref() else {
             fail!(Message::NotFromGithub {
@@ -2088,7 +2134,16 @@ impl App {
             .step(format_args!("resolving {package}"))
             .run_async(|scope| async move {
                 let scope = &scope;
-                let releases = self.github.releases(repo, scope).await?;
+
+                let found = |releases: &[github::Release]| match pattern.as_deref() {
+                    Some(pattern) => {
+                        github::matching_releases(releases, pattern.trim(), prereleases)
+                            .map_or(true, |found| !found.is_empty())
+                    }
+                    None => true,
+                };
+
+                let releases = self.github.releases(repo, found, scope).await?;
 
                 let (chosen_pattern, matched_tag) = if let Some(pattern) = pattern {
                     let trimmed = pattern.trim().to_owned();
@@ -5727,9 +5782,13 @@ impl App {
             return Ok(None);
         }
 
-        let releases = self.github.releases(repo, scope).await?;
-
         let policy = self.db.policy(&install.name).await?;
+        let pattern = policy.release.as_deref();
+
+        let found =
+            |releases: &[github::Release]| github::has_related(releases, tag, prereleases, pattern);
+
+        let releases = self.github.releases(repo, found, scope).await?;
 
         let options = Options {
             asset: policy.asset.clone(),
@@ -5737,13 +5796,9 @@ impl App {
             ..Options::default()
         };
 
-        for release in github::newer_matching(
-            &releases,
-            tag,
-            &install.version,
-            prereleases,
-            policy.release.as_deref(),
-        ) {
+        for release in
+            github::newer_matching(&releases, tag, &install.version, prereleases, pattern)
+        {
             let what = format!("{} of {repo}", release.tag_name);
 
             // Files are often added some time after the release itself is made.

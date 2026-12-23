@@ -60,12 +60,28 @@ struct RateLimitCore {
     remaining: u64,
 }
 
+/// The most releases which can be asked for at once.
+const PER_PAGE: usize = 100;
+
+/// How many times to ask for more releases, since only so many requests can be
+/// made in an hour.
+const MAX_PAGES: usize = 5;
+
 /// Load a saved GitHub token from `path`, returning `None` if the file does not
 /// exist or is empty.
-pub fn load_token(fs: &Filesystem, path: &Path) -> Option<String> {
-    let text = fs.read_to_string(path).ok()?;
+pub fn load_token(fs: &Filesystem, path: &Path) -> Result<Option<String>> {
+    let text = match fs.read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => {
+            return Err(e).with_context(|| Message::Reading {
+                path: path.to_owned(),
+            });
+        }
+    };
+
     let trimmed = text.trim();
-    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    Ok((!trimmed.is_empty()).then(|| trimmed.to_owned()))
 }
 
 /// Save a GitHub token to `path` with owner-only (`0o600`) permissions.
@@ -232,13 +248,41 @@ impl Github {
             })
     }
 
-    /// The most recent releases.
-    pub async fn releases(&self, repo: &str, scope: &Scope) -> Result<Vec<Release>> {
-        self.get(&format!("repos/{repo}/releases?per_page=100"), scope)
-            .await?
-            .with_context(|| Message::NoRepository {
-                repo: repo.to_owned(),
-            })
+    /// The most recent releases, with older ones being looked at until `found`
+    /// says that what is looked for is among them.
+    pub async fn releases(
+        &self,
+        repo: &str,
+        found: impl Fn(&[Release]) -> bool,
+        scope: &Scope,
+    ) -> Result<Vec<Release>> {
+        let mut releases = Vec::<Release>::new();
+
+        for page in 1..=MAX_PAGES {
+            let page = match page {
+                1 => String::new(),
+                page => format!("&page={page}"),
+            };
+
+            let path = format!("repos/{repo}/releases?per_page={PER_PAGE}{page}");
+
+            let more: Vec<Release> =
+                self.get(&path, scope)
+                    .await?
+                    .with_context(|| Message::NoRepository {
+                        repo: repo.to_owned(),
+                    })?;
+
+            let is_last = more.len() < PER_PAGE;
+            let is_found = found(&more);
+            releases.extend(more);
+
+            if is_last || is_found {
+                break;
+            }
+        }
+
+        Ok(releases)
     }
 
     /// Request something, with `None` being that it does not exist.
@@ -828,6 +872,30 @@ pub fn matching_releases<'a>(
         .collect())
 }
 
+/// Order tags by their versions, with those that have none last.
+pub fn newest_first(a: &str, b: &str) -> Ordering {
+    let (a, b) = (Tag::parse(a), Tag::parse(b));
+
+    match (a.versioned, b.versioned) {
+        (true, true) => version::compare(&b.version, &a.version).unwrap_or(Ordering::Equal),
+        (true, false) => Ordering::Less,
+        (false, true) => Ordering::Greater,
+        (false, false) => Ordering::Equal,
+    }
+}
+
+/// What to compare the versions of releases with, which is the one in the tag
+/// unless there is none. What was installed can have been given another, or got it
+/// from the tag in another way than this version of stuva does.
+fn comparable(tag: &str, installed: &str) -> String {
+    let tag = Tag::parse(tag);
+
+    match tag.versioned {
+        true => tag.version,
+        false => installed.to_owned(),
+    }
+}
+
 /// Pick the newest release in `releases` matching `filter`.
 pub fn pick_release<'a>(
     releases: &'a [Release],
@@ -855,16 +923,7 @@ pub fn pick_release<'a>(
         });
     }
 
-    matched.sort_by(|a, b| {
-        let va = Tag::parse(&a.tag_name);
-        let vb = Tag::parse(&b.tag_name);
-        match (va.versioned, vb.versioned) {
-            (true, true) => version::compare(&vb.version, &va.version).unwrap_or(Ordering::Equal),
-            (true, false) => Ordering::Less,
-            (false, true) => Ordering::Greater,
-            (false, false) => Ordering::Equal,
-        }
-    });
+    matched.sort_by(|a, b| newest_first(&a.tag_name, &b.tag_name));
 
     matched
         .into_iter()
@@ -875,6 +934,33 @@ pub fn pick_release<'a>(
             tags: String::new(),
             only_prereleases: false,
         })
+}
+
+/// Test if any of `releases` is one that a package installed from `tag` could be
+/// updated to if it was newer, optionally constrained by a saved release tag
+/// `pattern`.
+pub fn has_related(
+    releases: &[Release],
+    tag: &str,
+    prereleases: bool,
+    pattern: Option<&str>,
+) -> bool {
+    if let Some(pattern) = pattern {
+        // There is no use in looking for what can't match.
+        return matching_releases(releases, pattern, prereleases)
+            .map_or(true, |found| !found.is_empty());
+    }
+
+    let prefix = Tag::parse(tag).prefix;
+
+    releases.iter().any(|release| {
+        let tag = Tag::parse(&release.tag_name);
+
+        !release.draft
+            && tag.versioned
+            && tag.prefix == prefix
+            && (prereleases || !(release.prerelease || version::is_prerelease(&tag.version)))
+    })
 }
 
 /// Find releases which are newer than the version that is installed, optionally
@@ -893,6 +979,8 @@ pub fn newer_matching<'a>(
     let Ok(matched) = matching_releases(releases, pattern, prereleases) else {
         return Vec::new();
     };
+
+    let installed = &comparable(tag, installed);
 
     let mut found = matched
         .into_iter()
@@ -922,6 +1010,7 @@ pub fn newer<'a>(
     prereleases: bool,
 ) -> Vec<&'a Release> {
     let prefix = Tag::parse(tag).prefix;
+    let installed = &comparable(tag, installed);
 
     let mut found = releases
         .iter()
@@ -1022,6 +1111,11 @@ pub(crate) mod tests {
                 &["a-linux.tar.gz", "a-src.tar.gz", "a-linux.zip"][..],
                 "a-linux.tar.gz",
             ),
+            (
+                &HOST,
+                &["a-linux-x86_64-v3.tar.gz", "a-linux-x86_64.tar.gz"],
+                "a-linux-x86_64.tar.gz",
+            ),
             // Only ever released for musl.
             (
                 &HOST,
@@ -1039,6 +1133,7 @@ pub(crate) mod tests {
     #[test]
     fn picks_for_other_platforms() {
         const VODKA: &[&str] = &["SHA256SUMS.txt", "VODKA-Setup.exe", "vodka-win64.zip"];
+        const WIN32: &[&str] = &["a-win32-arm64.zip", "a-win32-ia32.zip", "a-win32-x64.zip"];
         const ARM: &[&str] = &["a-windows-arm64.zip", "a-windows-x64.zip"];
 
         for (host, platform, assets, expected) in [
@@ -1054,6 +1149,8 @@ pub(crate) mod tests {
             (&MAC, "windows", ARM, "a-windows-x64.zip"),
             (&HOST, "arm64-windows", ARM, "a-windows-arm64.zip"),
             (&HOST, "windows", &["a-win32.zip"], "a-win32.zip"),
+            (&HOST, "windows", WIN32, "a-win32-x64.zip"),
+            (&HOST, "arm64-windows", WIN32, "a-win32-arm64.zip"),
             (
                 &HOST,
                 "arm64-macos",
@@ -1382,7 +1479,7 @@ pub(crate) mod tests {
         let error = picked(&HOST, "v1", &["a-macos.zip"], Pick::default()).unwrap_err();
         assert!(!error.contains("--platform"), "{error}");
         assert!(
-            error.contains(".zip, .tar.xz, .tar.zst, .deb, .rpm, .msi, .msix or .msixbundle"),
+            error.contains(".zip, .tar.xz, .tar.zst, .rar, .deb, .rpm, .msi, .msix or .msixbundle"),
             "{error}"
         );
 

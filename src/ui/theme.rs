@@ -3,8 +3,6 @@
 //! Nothing else decides on colors. What is written tells which [`Role`] it has,
 //! and the [`Theme`] what that looks like.
 
-use std::env;
-
 use ratatui::style::{Color, Modifier, Style};
 
 /// What something that is written is there for.
@@ -42,13 +40,10 @@ impl Theme {
     /// With styling.
     pub const COLOR: Self = Self { color: true };
 
-    /// The theme for something that is a terminal or not, which the user can have
-    /// asked to not have any color in.
-    pub fn new(is_terminal: bool) -> Self {
-        let wanted = env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
-            && env::var_os("TERM").is_none_or(|term| term != "dumb");
-
-        match is_terminal && wanted {
+    /// The theme for what is to have color or not. Whether the user wants any has
+    /// been decided by then.
+    pub fn new(is_colored: bool) -> Self {
+        match is_colored {
             true => Self::COLOR,
             false => Self::PLAIN,
         }

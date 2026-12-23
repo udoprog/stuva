@@ -621,24 +621,19 @@ fn render(frame: &mut Frame<'_>, state: &PickerState, theme: Theme) {
             ]);
             frame.render_widget(Paragraph::new(header), header_area);
 
-            let filter_display = sanitize(&state.filter);
+            let room = input_area.width.saturating_sub(2);
+            let (filter_display, cursor_x) = scrolled(&state.filter, state.filter.len(), room);
             let prompt = if filter_display.is_empty() {
                 Line::from(vec![
                     Span::styled("> ", accent),
                     Span::styled("type to filter…", dim),
                 ])
             } else {
-                Line::from(vec![
-                    Span::styled("> ", accent),
-                    Span::raw(filter_display.clone()),
-                ])
+                Line::from(vec![Span::styled("> ", accent), Span::raw(filter_display)])
             };
             frame.render_widget(Paragraph::new(prompt), input_area);
 
-            let cursor_x = input_area
-                .x
-                .saturating_add(2)
-                .saturating_add(display_width(&filter_display));
+            let cursor_x = input_area.x.saturating_add(2).saturating_add(cursor_x);
             frame.set_cursor_position(Position::new(
                 cursor_x.min(input_area.right().saturating_sub(1)),
                 input_area.y,
@@ -665,18 +660,12 @@ fn render(frame: &mut Frame<'_>, state: &PickerState, theme: Theme) {
             let header = Span::styled(shorten(&header_text, usize::from(header_area.width)), bold);
             frame.render_widget(Paragraph::new(header), header_area);
 
-            let sanitized_input = sanitize(input);
-            let prompt = Line::from(vec![
-                Span::styled("pattern: ", accent),
-                Span::raw(sanitized_input),
-            ]);
+            let room = input_area.width.saturating_sub(9);
+            let (shown, cursor_x) = scrolled(input, *cursor, room);
+            let prompt = Line::from(vec![Span::styled("pattern: ", accent), Span::raw(shown)]);
             frame.render_widget(Paragraph::new(prompt), input_area);
 
-            let prefix = input.get(..*cursor).unwrap_or(input);
-            let cursor_x = input_area
-                .x
-                .saturating_add(9)
-                .saturating_add(display_width(&sanitize(prefix)));
+            let cursor_x = input_area.x.saturating_add(9).saturating_add(cursor_x);
             frame.set_cursor_position(Position::new(
                 cursor_x.min(input_area.right().saturating_sub(1)),
                 input_area.y,
@@ -718,7 +707,12 @@ fn render(frame: &mut Frame<'_>, state: &PickerState, theme: Theme) {
                                 ),
                             ),
                             PickerKind::Release => {
-                                let newest = many.first().copied().unwrap_or_default();
+                                let newest = many
+                                    .iter()
+                                    .copied()
+                                    .min_by(|a, b| github::newest_first(a, b))
+                                    .unwrap_or_default();
+
                                 (
                                     warn,
                                     format!(
@@ -845,6 +839,26 @@ fn render_list(frame: &mut Frame<'_>, area: Rect, state: &PickerState, theme: Th
 fn display_width(text: &str) -> u16 {
     let total = text.chars().filter_map(char::width).sum::<usize>();
     u16::try_from(total).unwrap_or(u16::MAX)
+}
+
+/// What to show of text that is being edited so that the cursor, which is at the
+/// byte `cursor` in it, fits in `room`. Also returns where in that the cursor is.
+fn scrolled(text: &str, cursor: usize, room: u16) -> (String, u16) {
+    let (before, after) = text.split_at_checked(cursor).unwrap_or((text, ""));
+    let before = sanitize(before);
+    let mut shown = before.as_str();
+
+    while display_width(shown) >= room {
+        let mut chars = shown.chars();
+
+        if chars.next().is_none() {
+            break;
+        }
+
+        shown = chars.as_str();
+    }
+
+    (format!("{shown}{}", sanitize(after)), display_width(shown))
 }
 
 fn shorten(text: &str, width: usize) -> String {
@@ -1073,6 +1087,38 @@ mod tests {
                 pattern: String::from("cli-v1.4.4"),
             }
         );
+    }
+
+    #[test]
+    fn newest_goes_by_version() {
+        let items = ["cli-v1.9.9", "cli-v2.0.0"].map(|tag| {
+            let mut item = sample_releases().remove(0);
+            item.name = tag.to_owned();
+            item
+        });
+
+        let title = String::from("Select release");
+        let mut state = PickerState::new(title, PickerKind::Release, items.to_vec(), None);
+        state.handle_key(key(KeyCode::Enter), 5);
+        let rows = draw(&state, 80, 8);
+        assert!(rows[2].contains("newest: cli-v2.0.0"), "{rows:?}");
+    }
+
+    #[test]
+    fn scrolls_to_the_cursor() {
+        for (text, cursor, expected) in [
+            ("abc", 3, ("abc", 3)),
+            ("abcdef", 6, ("def", 3)),
+            ("abcdef", 0, ("abcdef", 0)),
+            ("abcdef", 4, ("bcdef", 3)),
+            ("日本語", 9, ("語", 2)),
+            ("", 0, ("", 0)),
+        ] {
+            let (shown, at) = super::scrolled(text, cursor, 4);
+            assert_eq!((shown.as_str(), at), expected, "{text} {cursor}");
+        }
+
+        assert_eq!(super::scrolled("abc", 3, 0), (String::new(), 0));
     }
 
     #[test]
