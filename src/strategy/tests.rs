@@ -176,6 +176,35 @@ fn check_tree(
 }
 
 #[test]
+fn named_after_targets() {
+    check(
+        "xpack",
+        &[
+            Elf("bin/arm-none-eabi-ar"),
+            Elf("bin/arm-none-eabi-gcc"),
+            Elf("bin/musl-gcc"),
+        ],
+        "prefix",
+        &[
+            "bin/arm-none-eabi-ar -> bin/arm-none-eabi-ar",
+            "bin/arm-none-eabi-gcc -> bin/arm-none-eabi-gcc",
+            "bin/musl-gcc -> bin/musl-gcc",
+        ],
+    );
+
+    // Only what has the name already keeps the other from being shortened.
+    check(
+        "codex",
+        &[Elf("codex"), Elf("codex-linux-sandbox"), Text("LICENSE")],
+        "flat",
+        &[
+            "bin/codex -> codex",
+            "bin/codex-linux-sandbox -> codex-linux-sandbox",
+        ],
+    );
+}
+
+#[test]
 fn ripgrep() {
     check(
         "ripgrep",

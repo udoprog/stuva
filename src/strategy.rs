@@ -318,11 +318,23 @@ impl Context<'_> {
     }
 
     /// Expose a program under its own name, or that of the package if it is
-    /// named after the platform it is for, like `yq_linux_amd64`.
+    /// named after the platform it is for, like `yq_linux_amd64`. If something
+    /// else has that name already it is the one of the file.
     fn expose(&self, plan: &mut Plan, path: &RelativePath, runnable: Runnable) {
-        if let Some(name) = command(path, self.name) {
-            self.expose_as(plan, RelativePathBuf::from(name), path, runnable);
+        let Some(mut name) = command(path, self.name) else {
+            return;
+        };
+
+        let is_taken = plan
+            .links
+            .iter()
+            .any(|link| link.area == Area::Bin && link.dest == name.as_str());
+
+        if is_taken && let Some(file) = path.file_name() {
+            name = without_exe(file).to_owned();
         }
+
+        self.expose_as(plan, RelativePathBuf::from(name), path, runnable);
     }
 
     fn expose_as(
@@ -430,10 +442,12 @@ pub fn command(path: &RelativePath, name: &str) -> Option<String> {
     let stem = without_exe(path.file_name()?);
     let parsed = identify::parse(stem);
 
-    Some(if parsed.platform.is_empty() {
-        stem.to_owned()
-    } else {
-        parsed.name.unwrap_or_else(|| name.to_owned())
+    Some(match parsed.name {
+        _ if parsed.platform.is_empty() => stem.to_owned(),
+        Some(name) => name,
+        // Named after what it makes programs for, like `arm-none-eabi-gcc`.
+        None if !parsed.extra.is_empty() => stem.to_owned(),
+        None => name.to_owned(),
     })
 }
 
