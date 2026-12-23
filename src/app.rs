@@ -6306,7 +6306,7 @@ fn swap(fs: &Filesystem, new: &Path, to: &Path, aside: &Path) -> Result<bool> {
 
 /// Remove a directory, which might not be there.
 fn remove_dir(fs: &Filesystem, path: &Path) -> Result<()> {
-    optional(fs.remove_dir_all(path)).with_context(|| Message::Removing {
+    optional(crate::fs::remove_dir_all(fs, path)).with_context(|| Message::Removing {
         path: path.to_owned(),
     })?;
     Ok(())
@@ -6402,7 +6402,7 @@ fn remove_prefix(fs: &Filesystem, dir: &Path) -> Result<Option<String>> {
         )));
     }
 
-    fs.remove_dir_all(dir).with_context(context)?;
+    crate::fs::remove_dir_all(fs, dir).with_context(context)?;
     Ok(Some(format!(" and its Wine prefix in {}", dir.display())))
 }
 

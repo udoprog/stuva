@@ -42,7 +42,7 @@ use terrarium::{Filesystem, Kind, Metadata};
 
 use crate::db::{Checksum, FileRow};
 use crate::error::{Error, Message, Result, fail};
-use crate::fs::optional;
+use crate::fs::{optional, remove_dir_all};
 use crate::hex;
 use crate::kept::{self, OTHER};
 use crate::unpack::{self, Change};
@@ -1578,7 +1578,7 @@ impl Switch {
         // for all there was.
         let result = fs
             .rename(self.dir.join("new"), self.dir.join("removed"))
-            .and_then(|()| fs.remove_dir_all(&self.dir));
+            .and_then(|()| remove_dir_all(fs, &self.dir));
 
         if let Err(e) = result {
             tracing::debug!("could not remove {}: {e}", self.dir.display());
@@ -1597,10 +1597,9 @@ impl Switch {
                 })?;
         }
 
-        fs.remove_dir_all(&self.dir)
-            .with_context(|| Message::Removing {
-                path: self.dir.to_owned(),
-            })
+        remove_dir_all(fs, &self.dir).with_context(|| Message::Removing {
+            path: self.dir.to_owned(),
+        })
     }
 }
 

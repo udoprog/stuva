@@ -45,6 +45,39 @@ pub(crate) fn read_dir(fs: &Filesystem, path: &Path) -> io::Result<Vec<Entry>> {
         .collect()
 }
 
+/// Remove a directory with everything in it. Programs can make directories which
+/// even they can't write to, so those are made writable if they are in the way.
+pub(crate) fn remove_dir_all(fs: &Filesystem, path: &Path) -> io::Result<()> {
+    match fs.remove_dir_all(path) {
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+            // What this fails with says less than what it is done because of.
+            if make_writable(fs, path).is_err() {
+                return Err(e);
+            }
+
+            fs.remove_dir_all(path)
+        }
+        result => result,
+    }
+}
+
+fn make_writable(fs: &Filesystem, path: &Path) -> io::Result<()> {
+    let mut queue = vec![path.to_owned()];
+
+    while let Some(dir) = queue.pop() {
+        // Links are never followed.
+        if fs.symlink_metadata(&dir)?.kind() != Kind::Dir {
+            continue;
+        }
+
+        fs.set_mode(&dir, 0o700)?;
+        let entries = read_dir(fs, &dir)?.into_iter();
+        queue.extend(entries.filter(|e| e.kind == Kind::Dir).map(|e| e.path));
+    }
+
+    Ok(())
+}
+
 /// Create a file with no more than `mode`, less the umask, which fails if
 /// there is something at the path.
 fn create_with_mode(fs: &Filesystem, path: &Path, mode: u32) -> io::Result<File> {
@@ -96,6 +129,43 @@ impl MetadataTimes for terrarium::Metadata {
             Err(error) => -(error.duration().as_nanos() as i128),
         };
         nanos.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
+    }
+}
+
+#[cfg(test)]
+mod removing_tests {
+    use std::fs;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    use terrarium::Real;
+
+    /// Only the actual file system refuses this.
+    #[test]
+    fn directories_which_are_not_writable() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().join("cache");
+        let other = temp.path().join("other");
+        let mode = |mode| fs::Permissions::from_mode(mode);
+
+        fs::create_dir_all(dir.join("module/inner")).unwrap();
+        fs::write(dir.join("module/inner/file"), "").unwrap();
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("file"), "").unwrap();
+        fs::set_permissions(&other, mode(0o555)).unwrap();
+        symlink(&other, dir.join("module/link")).unwrap();
+
+        for path in ["module/inner", "module"] {
+            fs::set_permissions(dir.join(path), mode(0o555)).unwrap();
+        }
+
+        super::remove_dir_all(&Real.into(), &dir).unwrap();
+        assert!(!dir.exists());
+
+        // What is linked to is not touched.
+        assert!(other.join("file").exists());
+        let found = fs::metadata(&other).unwrap().permissions().mode();
+        assert_eq!(found & 0o777, 0o555);
+        fs::set_permissions(&other, mode(0o755)).unwrap();
     }
 }
 
