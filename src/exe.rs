@@ -191,7 +191,7 @@ impl<'a> Resources<'a> {
         let group = self.content(entry)?;
         let (_, entries) = group.split_at_checked(6)?;
 
-        let entries = entries.as_chunks::<14>().0.iter();
+        let entries = entries.as_chunks::<14>().0.iter().take(icon::MAX_IMAGES);
         icon::largest(entries.filter_map(|entry| self.image(entry)))
     }
 

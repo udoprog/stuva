@@ -851,8 +851,25 @@ fn env_name(name: &str) -> Result<String, String> {
         ));
     }
 
+    if READONLY.contains(&name) {
+        return Err(format!(
+            "{name} can't be set, since shells such as bash keep it for themselves"
+        ));
+    }
+
     Ok(name.to_owned())
 }
+
+/// Variables which bash does not let scripts set. Trying to ends them.
+const READONLY: &[&str] = &[
+    "BASHOPTS",
+    "EUID",
+    "FUNCNAME",
+    "GROUPS",
+    "PPID",
+    "SHELLOPTS",
+    "UID",
+];
 
 fn title(text: &str) -> Result<String, &'static str> {
     match text.trim() {

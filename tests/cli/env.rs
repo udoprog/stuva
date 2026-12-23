@@ -459,3 +459,13 @@ async fn works_with_capabilities_on_native_binary() {
     );
     assert!(info.contains("  env\n    FOO=bar\n"), "{info}");
 }
+
+#[test]
+fn variables_that_shells_keep() {
+    for name in ["UID", "EUID", "PPID", "GROUPS"] {
+        let value = format!("{name}=1");
+        let args = ["stuva", "entry", "edit", "tool", "--env", &value];
+        let error = Opts::try_parse_from(args).err().unwrap().to_string();
+        assert!(error.contains("keep it for themselves"), "{error}");
+    }
+}

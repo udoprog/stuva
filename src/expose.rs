@@ -440,9 +440,13 @@ pub fn prepare(
             LinkKind::Desktop => {
                 let path = link.source.to_path(dir);
 
-                let text = fs.read_to_string(&path).with_context(|| Message::Reading {
+                let data = fs.read(&path).with_context(|| Message::Reading {
                     path: path.to_owned(),
                 })?;
+
+                // Those from before UTF-8 can have names in other languages which
+                // are not, and those are of no concern to the rest of it.
+                let text = String::from_utf8_lossy(&data);
 
                 let commands = commands(&text);
                 let command = commands.first().map(|command| names.exposed(command));

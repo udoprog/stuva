@@ -599,7 +599,8 @@ async fn absolute_links() {
 
 #[tokio::test]
 async fn application_in_opt() {
-    let entry = b"[Desktop Entry]\nName=App\nExec=\"/opt/My App/app\" %U\nIcon=app\nPath=/opt/My App\n[Desktop Action new]\nExec=\"/opt/My App/app\" --new\nIcon=/opt/My App/new.png\n";
+    // What it is called in German is not UTF-8.
+    let entry = b"[Desktop Entry]\nName=App\nName[de]=\xc4pp\nExec=\"/opt/My App/app\" %U\nIcon=app\nPath=/opt/My App\n[Desktop Action new]\nExec=\"/opt/My App/app\" --new\nIcon=/opt/My App/new.png\n";
     let script = b"#!/bin/sh\nexec '/opt/My App/app' --cli\n";
 
     for icon in [
@@ -642,7 +643,7 @@ async fn application_in_opt() {
         assert_eq!(
             env.text("share/applications/app.desktop"),
             format!(
-                "# stuva-package: tool\n[Desktop Entry]\nName=App\nExec={app} %U\nIcon={icon}\nPath={dir}/opt/My App\n[Desktop Action new]\nExec={app} --new\nIcon={dir}/opt/My App/new.png\n"
+                "# stuva-package: tool\n[Desktop Entry]\nName=App\nName[de]=\u{fffd}pp\nExec={app} %U\nIcon={icon}\nPath={dir}/opt/My App\n[Desktop Action new]\nExec={app} --new\nIcon={dir}/opt/My App/new.png\n"
             )
         );
 

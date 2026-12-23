@@ -35,6 +35,13 @@ pub const MAX_SIZE: u64 = 2 * 1024 * 1024;
 /// claim to be that in order to use up memory.
 const MAX_WIDTH: u32 = 1024;
 
+/// How many images are looked at in one icon. Others claim to have more in order
+/// to waste time, since all of them can be the same one.
+pub const MAX_IMAGES: usize = 64;
+
+/// What comes before the colors of a bitmap.
+const BITMAP_HEADER: usize = 40;
+
 /// How many of the icons in a program are named if there is no such icon.
 const MAX_NAMES: usize = 20;
 
@@ -424,7 +431,7 @@ fn from_ico(data: &[u8], max: u32) -> Option<IconImage> {
             .as_chunks::<16>()
             .0
             .iter()
-            .take(count)
+            .take(count.min(MAX_IMAGES))
             .filter_map(|entry| {
                 let [info @ .., s0, s1, s2, s3, o0, o1, o2, o3] = entry;
                 let size = usize::try_from(u32::from_le_bytes([*s0, *s1, *s2, *s3])).ok()?;
@@ -452,6 +459,9 @@ pub fn decode(info: &[u8; 8], image: &[u8]) -> Option<(u16, IconImage)> {
 fn decode_within(info: &[u8; 8], image: &[u8], max: u32) -> Option<(u16, IconImage)> {
     let [.., bits0, bits1] = info;
 
+    let padded = with_every_color(image);
+    let image = padded.as_deref().unwrap_or(image);
+
     let mut file = vec![0, 0, 1, 0, 1, 0];
     file.extend_from_slice(info);
     file.extend_from_slice(&u32::try_from(image.len()).ok()?.to_le_bytes());
@@ -466,6 +476,41 @@ fn decode_within(info: &[u8; 8], image: &[u8], max: u32) -> Option<(u16, IconIma
     }
 
     Some((u16::from_le_bytes([*bits0, *bits1]), entry.decode().ok()?))
+}
+
+/// Add the colors that a bitmap does not have, which are black, if it has fewer
+/// than its pixels can refer to. Decoding one with a pixel of a color which is not
+/// there panics.
+fn with_every_color(image: &[u8]) -> Option<Vec<u8>> {
+    if image.starts_with(PNG) {
+        return None;
+    }
+
+    let (header, rest) = image.split_at_checked(BITMAP_HEADER)?;
+    let depth = u16::from_le_bytes(*header.get(14..)?.first_chunk()?);
+    let used = u32::from_le_bytes(*header.get(32..)?.first_chunk()?);
+
+    let all = match depth {
+        1 | 4 | 8 => 1usize << depth,
+        _ => return None,
+    };
+
+    let used = usize::try_from(used).ok()?;
+
+    if used == 0 || used >= all {
+        return None;
+    }
+
+    let (colors, pixels) = rest.split_at_checked(used * 4)?;
+
+    let mut out = header.get(..32)?.to_vec();
+    // All of them, however many that is.
+    out.extend([0; 4]);
+    out.extend(header.get(36..)?);
+    out.extend(colors);
+    out.resize(BITMAP_HEADER + all * 4, 0);
+    out.extend(pixels);
+    Some(out)
 }
 
 /// Encode a PNG again, with `comment` in it.
@@ -540,6 +585,48 @@ mod tests {
         ] {
             assert_eq!(Icon::from_text(other), None, "{other}");
         }
+    }
+
+    /// A bitmap which only has the first of its 256 colors, and one pixel after
+    /// another starting with `first`.
+    fn bitmap(first: u8) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend(40u32.to_le_bytes());
+        out.extend(16i32.to_le_bytes());
+        out.extend(32i32.to_le_bytes());
+        out.extend(1u16.to_le_bytes());
+        out.extend(8u16.to_le_bytes());
+        out.extend([0; 16]);
+        out.extend(1u32.to_le_bytes());
+        out.extend([0; 4]);
+        out.extend([3, 2, 1, 0]);
+        out.resize(out.len() + 256, 0);
+        let at = out.len() - 256;
+        out[at] = first;
+        out.resize(out.len() + 16 * 4, 0);
+        out
+    }
+
+    #[test]
+    fn colors_which_are_not_there() {
+        for first in [0, 5, 255] {
+            let data = bitmap(first);
+            let info = [16, 16, 0, 0, 1, 0, 8, 0];
+            let (_, image) = super::decode(&info, &data).unwrap();
+            assert_eq!(image.rgba_data()[4 * 16 * 15 + 4..][..3], [1, 2, 3]);
+
+            let color = if first == 0 { [1, 2, 3] } else { [0; 3] };
+            assert_eq!(image.rgba_data()[4 * 16 * 15..][..3], color);
+        }
+    }
+
+    #[test]
+    fn many_images() {
+        let mut images = vec![image(16, 1); super::MAX_IMAGES];
+        images.push(image(32, 2));
+
+        let found = super::from_ico(&ico(&images), 1024).unwrap();
+        assert_eq!(found.width(), 16);
     }
 
     #[test]
