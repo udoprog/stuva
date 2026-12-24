@@ -9,7 +9,12 @@ use std::sync::Arc;
 use std::{env, fs, io};
 
 use because::Context as _;
-use terrarium::{Filesystem, Real};
+use terrarium::Filesystem;
+#[allow(
+    clippy::disallowed_types,
+    reason = "this is where the one that everything else is handed is made"
+)]
+use terrarium::Real;
 
 use crate::db::Db;
 use crate::error::{Error, Message, Result};
@@ -101,9 +106,11 @@ impl RealEditor {
     }
 }
 
+#[allow(
+    clippy::disallowed_methods,
+    reason = "editors only know about the actual filesystem"
+)]
 impl Editor for RealEditor {
-    /// Editors only know about the actual filesystem, so this does not go
-    /// through any other.
     fn edit(&self, env: &Env, file: &str, text: &str) -> Result<Edited, Error> {
         let editor = Self::chosen(env);
 
@@ -190,6 +197,10 @@ pub struct Env {
 
 impl Env {
     /// The environment of this process.
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "this is where the current directory that everything else goes by is from"
+    )]
     pub fn current() -> Self {
         Self {
             vars: std::env::vars_os().collect(),

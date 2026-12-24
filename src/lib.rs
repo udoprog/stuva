@@ -141,6 +141,15 @@
 //! [site]: https://udoprog.github.io/stuva/
 //! [XDG directories]: https://specifications.freedesktop.org/basedir-spec/latest/
 
+#![cfg_attr(
+    test,
+    allow(
+        clippy::disallowed_methods,
+        clippy::disallowed_types,
+        reason = "tests run scripts and open databases, which need the actual filesystem"
+    )
+)]
+
 #[cfg(not(unix))]
 compile_error!("stuva only supports Linux and macOS");
 

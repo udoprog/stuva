@@ -6,6 +6,7 @@ use std::sync::Mutex;
 use because::Context as _;
 use fanfare::Scope;
 use reinstallme::reinstall::{Check, Event, Reporter, Update};
+use terrarium::Filesystem;
 
 use crate::dirs::Dirs;
 use crate::error::{Message, Result, fail};
@@ -15,12 +16,12 @@ use crate::tell::{self, Progress};
 const REPO: &str = "udoprog/stuva";
 
 /// Replace the running stuva. This blocks.
-pub fn run(scope: &Scope, dirs: &Dirs, force: bool) -> Result<()> {
+pub fn run(fs: &Filesystem, scope: &Scope, dirs: &Dirs, force: bool) -> Result<()> {
     let exe = std::env::current_exe()
-        .and_then(|exe| exe.canonicalize())
+        .and_then(|exe| fs.canonicalize(exe))
         .context(Message::FindingItself)?;
 
-    if let Ok(packages) = dirs.packages.canonicalize()
+    if let Ok(packages) = fs.canonicalize(&dirs.packages)
         && exe.starts_with(packages)
     {
         fail!(Message::InstalledByItself);

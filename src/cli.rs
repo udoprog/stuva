@@ -1159,8 +1159,8 @@ pub async fn run(opts: Opts, system: &System, scope: &Scope) -> Result<bool> {
     let dirs = Dirs::new(env, &config)?;
 
     if let Command::SelfUpdate { force } = opts.command {
-        let scope = scope.clone();
-        run_blocking(move || crate::self_update::run(&scope, &dirs, force)).await?;
+        let (fs, scope) = (system.fs.clone(), scope.clone());
+        run_blocking(move || crate::self_update::run(&fs, &scope, &dirs, force)).await?;
         return Ok(true);
     }
 
