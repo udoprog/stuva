@@ -38,7 +38,7 @@ use because::Context;
 use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 use terrarium::unix::MetadataExt;
-use terrarium::{Filesystem, Kind, Metadata};
+use terrarium::{Filesystem, Metadata};
 
 use crate::db::{Checksum, FileRow};
 use crate::error::{Error, Message, Result, fail};
@@ -420,7 +420,7 @@ impl Tree {
 
                 let path = next.join(name);
 
-                if entry.kind == Kind::Dir {
+                if entry.file_type.is_dir() {
                     out.dirs.push(path.clone());
                     queue.push(path);
                     continue;
@@ -450,7 +450,7 @@ impl Tree {
             ..
         } = self.files.get(path)?;
 
-        let same = before.kind() == metadata.kind()
+        let same = before.file_type() == metadata.file_type()
             && before.id() == metadata.id()
             && before.len() == metadata.len()
             && before.executable() == metadata.executable()
@@ -610,29 +610,30 @@ fn look(
         return Ok(None);
     };
 
-    let untouched = match metadata.kind() {
-        Kind::File => base.untouched(path, &metadata),
-        _ => None,
+    let untouched = if metadata.is_file() {
+        base.untouched(path, &metadata)
+    } else {
+        None
     };
 
     let is_untouched = untouched.is_some();
 
-    let content = match metadata.kind() {
-        Kind::Symlink => optional(fs.read_link(full))?.map(Content::Link),
-        Kind::File => {
-            let content = untouched.or_else(|| known(path, &metadata));
+    let content = if metadata.is_symlink() {
+        optional(fs.read_link(full))?.map(Content::Link)
+    } else if metadata.is_file() {
+        let content = untouched.or_else(|| known(path, &metadata));
 
-            match content {
-                Some(content) => Some(content),
-                None if base.is_comparable(path, &metadata) => read(fs, full, &metadata)?,
-                None => Some(Content::File {
-                    size: metadata.len(),
-                    executable: metadata.executable(),
-                    checksum: None,
-                }),
-            }
+        match content {
+            Some(content) => Some(content),
+            None if base.is_comparable(path, &metadata) => read(fs, full, &metadata)?,
+            None => Some(Content::File {
+                size: metadata.len(),
+                executable: metadata.executable(),
+                checksum: None,
+            }),
         }
-        _ => None,
+    } else {
+        None
     };
 
     Ok(content.map(|content| Found {
@@ -694,14 +695,13 @@ impl Merge {
         progress: &dyn Fn(u64),
     ) -> Result<Self> {
         // Otherwise everything would look like it was removed.
-        let kind = fs
+        let metadata = fs
             .symlink_metadata(current)
             .with_context(|| Message::Reading {
                 path: current.to_owned(),
-            })?
-            .kind();
+            })?;
 
-        if kind != Kind::Dir {
+        if !metadata.is_dir() {
             fail!(Message::NotDirectory {
                 path: current.to_owned()
             });
@@ -714,7 +714,7 @@ impl Merge {
         let read = current
             .files
             .values()
-            .filter(|found| found.metadata.kind() == Kind::File)
+            .filter(|found| found.metadata.is_file())
             .map(|found| (found.metadata.id(), found))
             .collect::<HashMap<_, _>>();
 
@@ -813,7 +813,7 @@ fn is_same(
     (a_path, a): (&Path, &Found),
     (b_path, b): (&Path, &Found),
 ) -> io::Result<bool> {
-    let is_file = a.metadata.kind() == Kind::File && b.metadata.kind() == Kind::File;
+    let is_file = a.metadata.is_file() && b.metadata.is_file();
 
     if is_file && a.metadata.id() == b.metadata.id() {
         return Ok(true);
@@ -840,7 +840,7 @@ fn compare_files(fs: &Filesystem, a: &Path, b: &Path) -> Result<bool> {
 /// thing that happened to it, unless it was written to in the install since.
 fn is_left(base: &Base, path: &Path, found: Option<&Found>) -> bool {
     found.is_some_and(|Found { metadata, .. }| {
-        metadata.kind() == Kind::File
+        metadata.is_file()
             && base.linked.get(path) == Some(&metadata.ino())
             && metadata.changed_nanos() > metadata.modified_nanos()
     })
@@ -882,7 +882,7 @@ pub fn gather(
             let gone = !parent.as_os_str().is_empty()
                 && stat(fs, &current.join(parent))
                     .with_context(context)?
-                    .is_none_or(|m| m.kind() != Kind::Dir);
+                    .is_none_or(|m| !m.is_dir());
 
             // Only succeeds if there is nothing left in it.
             if !gone || fs.remove_dir(install.join(parent)).is_err() {
@@ -930,8 +930,7 @@ fn take(
     for parent in path.ancestors().skip(1) {
         let full = install.join(parent);
 
-        if !parent.as_os_str().is_empty()
-            && read_metadata(fs, &full)?.is_some_and(|m| m.kind() != Kind::Dir)
+        if !parent.as_os_str().is_empty() && read_metadata(fs, &full)?.is_some_and(|m| !m.is_dir())
         {
             move_aside(fs, install, parent, notes)?;
         }
@@ -941,7 +940,7 @@ fn take(
 
     let in_the_way = match read_metadata(fs, &to)? {
         // Unless there is nothing in it.
-        Some(metadata) if metadata.kind() == Kind::Dir => fs.remove_dir(&to).is_err(),
+        Some(metadata) if metadata.is_dir() => fs.remove_dir(&to).is_err(),
         Some(..) => step == Step::Both,
         None => false,
     };
@@ -1038,9 +1037,8 @@ pub fn rescue(
 
         if let Some(since) = since {
             let files = merge.current.files.into_iter();
-            let is_late = |found: &Found| {
-                found.metadata.kind() == Kind::File && found.metadata.modified_nanos() > since
-            };
+            let is_late =
+                |found: &Found| found.metadata.is_file() && found.metadata.modified_nanos() > since;
             let late = files.filter(|(_, found)| is_late(found));
             saved.extend(late.map(|(path, _)| path));
         }
@@ -1101,9 +1099,10 @@ pub fn rescue_since(
 
         // That of a link means nothing, and it is not worse to have one too
         // many of what is kept.
-        let is_late = match found.metadata.kind() {
-            Kind::File => changed > since || (changed == since && kept(path)),
-            _ => kept(path),
+        let is_late = if found.metadata.is_file() {
+            changed > since || (changed == since && kept(path))
+        } else {
+            kept(path)
         };
 
         is_late && filter(path)
@@ -1118,7 +1117,7 @@ pub fn rescue_since(
                 // What has been carried over can still be a hard link to this, in
                 // which case it has changed when that was replaced.
                 let found = read_metadata(fs, there)?;
-                Ok(found.is_some_and(|m| m.kind() == Kind::File && m.modified_nanos() <= since))
+                Ok(found.is_some_and(|m| m.is_file() && m.modified_nanos() <= since))
             };
 
             let name =
@@ -1155,7 +1154,7 @@ pub fn rescue_replaced(
     let tree = Tree::read(fs, install, &Base::unknown(), &|_| {})?;
 
     for (path, found) in &tree.files {
-        if found.metadata.kind() != Kind::File || Some(found.metadata.modified_nanos()) <= since {
+        if !found.metadata.is_file() || Some(found.metadata.modified_nanos()) <= since {
             continue;
         }
 
@@ -1188,7 +1187,7 @@ fn rescue_one(
         .skip(1)
         .try_fold(false, |blocked, parent| {
             let found = read_metadata(fs, &into.join(parent))?;
-            Ok::<_, Error>(blocked || found.is_some_and(|m| m.kind() != Kind::Dir))
+            Ok::<_, Error>(blocked || found.is_some_and(|m| !m.is_dir()))
         })?;
 
     if blocked {
@@ -1320,12 +1319,12 @@ pub fn left(fs: &Filesystem, install: &Path, rows: &[FileRow], before: &Tree) ->
 /// Whether `current` is what it should be for an install, as far as can be told
 /// without looking at what is in it.
 pub fn is_in_place(fs: &Filesystem, how: How, install: &Path, current: &Path) -> bool {
-    let kind = fs.symlink_metadata(current).map(|metadata| metadata.kind());
+    let metadata = fs.symlink_metadata(current);
 
     match how {
-        How::Hardlink | How::Copy => kind.is_ok_and(|kind| kind == Kind::Dir),
+        How::Hardlink | How::Copy => metadata.is_ok_and(|m| m.is_dir()),
         How::Symlink => {
-            kind.is_ok_and(|kind| kind == Kind::Symlink)
+            metadata.is_ok_and(|m| m.is_symlink())
                 && fs.read_link(current).is_ok_and(|target| {
                     Some(target.as_os_str()) == install.file_name() || target == install
                 })

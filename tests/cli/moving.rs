@@ -5,8 +5,8 @@ use crate::test_memory::MemoryExt;
 use std::path::{Path, PathBuf};
 
 use sqll::{Connection, OpenOptions};
+use terrarium::Filesystem;
 use terrarium::unix::MetadataExt;
-use terrarium::{Filesystem, Kind};
 use xxhash_rust::xxh3::xxh3_128;
 
 use crate::fixtures::{Item, program, tar_gz};
@@ -67,7 +67,7 @@ impl Env {
             let to = self.root.join(path.strip_prefix(&from).unwrap());
             let metadata = fs.symlink_metadata(&path).unwrap();
 
-            if metadata.kind() == Kind::Symlink {
+            if metadata.is_symlink() {
                 fs.create_dir_all(to.parent().unwrap()).unwrap();
                 fs.symlink(fs.read_link(&path).unwrap(), &to).unwrap();
             } else {

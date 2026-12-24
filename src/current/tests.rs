@@ -4,7 +4,7 @@ use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
 use because::Context;
-use terrarium::{Filesystem, Kind, Memory};
+use terrarium::{Filesystem, Memory};
 
 use super::{
     Base, Built, CURRENT, How, Merge, Snapshot, Switch, Tree, build, compare, gather, left, rescue,
@@ -692,13 +692,11 @@ fn interrupted_switches() {
                         .unwrap();
 
                     assert_eq!(text(), before, "{context}");
-                    let kind = fs.symlink_metadata(current).ok().map(|m| m.kind());
-                    let expected = match old {
-                        Some("dir") => Some(Kind::Dir),
-                        Some(..) => Some(Kind::Symlink),
-                        None => None,
-                    };
-                    assert_eq!(kind, expected, "{context}");
+                    let is_dir = fs.symlink_metadata(current).ok().map(|m| {
+                        assert!(m.is_dir() || m.is_symlink(), "{context}");
+                        m.is_dir()
+                    });
+                    assert_eq!(is_dir, old.map(|old| old == "dir"), "{context}");
 
                     if result.is_ok() {
                         break;

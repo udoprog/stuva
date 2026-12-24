@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 
 use because::Context;
 use rust_embed::RustEmbed;
-use terrarium::{Filesystem, Kind};
+use terrarium::Filesystem;
 
 use self::heuristics::Parsed;
 pub use self::heuristics::{Covers, Heuristics};
@@ -174,7 +174,7 @@ impl Recipes {
 
             // Editors keep hidden files next to those that are being edited.
             let Some((name, extension)) = file
-                .filter(|file| !file.starts_with('.') && entry.kind != Kind::Dir)
+                .filter(|file| !file.starts_with('.') && !entry.file_type.is_dir())
                 .and_then(|file| file.rsplit_once('.'))
             else {
                 continue;

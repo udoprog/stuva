@@ -27,7 +27,7 @@ use because::Context as _;
 use fanfare::Scope;
 use relative_path::{RelativePath, RelativePathBuf};
 use reqwest::Url;
-use terrarium::{Filesystem, Kind, Lock, Staged};
+use terrarium::{Filesystem, Lock, Staged};
 use tokio::sync::{Mutex, OnceCell};
 
 use self::capabilities::AllTouched;
@@ -1507,10 +1507,7 @@ impl App {
 
         match source {
             Source::File(path) => {
-                if self
-                    .fs
-                    .symlink_metadata(&path)
-                    .is_ok_and(|m| m.kind() == terrarium::Kind::Dir)
+                if self.fs.symlink_metadata(&path).is_ok_and(|m| m.is_dir())
                     && options.version.is_none()
                 {
                     fail!(Message::DirectoryVersion);
@@ -4093,12 +4090,7 @@ impl App {
 
         let there = {
             let (fs, dir) = (self.fs.clone(), dir.clone());
-            run_blocking(move || {
-                Ok(fs
-                    .symlink_metadata(&dir)
-                    .is_ok_and(|m| m.kind() == Kind::Dir))
-            })
-            .await?
+            run_blocking(move || Ok(fs.symlink_metadata(&dir).is_ok_and(|m| m.is_dir()))).await?
         };
 
         if !there {
@@ -6173,7 +6165,7 @@ fn recover(fs: &Filesystem, staging: &Path) -> Result<()> {
     for replaced in entries(staging)? {
         let name = replaced.path.file_name().and_then(|name| name.to_str());
 
-        if replaced.kind != Kind::Dir || !name.is_some_and(|name| name.starts_with(REPLACED)) {
+        if !replaced.file_type.is_dir() || !name.is_some_and(|name| name.starts_with(REPLACED)) {
             continue;
         }
 
@@ -6492,16 +6484,14 @@ fn dir_size(fs: &Filesystem, paths: &[&Path]) -> Result<u64> {
             .with_context(context)?
             .unwrap_or_default()
         {
-            match entry.kind {
-                Kind::Dir => queue.push(entry.path),
-                Kind::File => {
-                    let metadata = fs.symlink_metadata(&entry.path).with_context(context)?;
+            if entry.file_type.is_dir() {
+                queue.push(entry.path);
+            } else if entry.file_type.is_file() {
+                let metadata = fs.symlink_metadata(&entry.path).with_context(context)?;
 
-                    if seen.insert(metadata.id()) {
-                        size = size.saturating_add(metadata.len());
-                    }
+                if seen.insert(metadata.id()) {
+                    size = size.saturating_add(metadata.len());
                 }
-                _ => {}
             }
         }
     }
@@ -6552,7 +6542,7 @@ fn remove_prefix(fs: &Filesystem, dir: &Path) -> Result<Option<String>> {
     };
 
     // Somebody has moved it elsewhere.
-    if metadata.kind() == Kind::Symlink {
+    if metadata.is_symlink() {
         let target = fs.read_link(dir).with_context(context)?;
         fs.remove_file(dir).with_context(context)?;
 

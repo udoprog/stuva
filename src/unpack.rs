@@ -10,7 +10,8 @@ use std::sync::Arc;
 use because::Context;
 use relative_path::{RelativePath, RelativePathBuf};
 use terrarium::unix::MetadataExt;
-use terrarium::{Elsewhere, Filesystem, Kind, Staged};
+use terrarium::unix::PermissionsExt;
+use terrarium::{Elsewhere, Filesystem, Permissions, Staged};
 use xxhash_rust::xxh3::Xxh3;
 
 use crate::archive::Selection;
@@ -140,7 +141,9 @@ pub fn unpack(
                     staged.create_from(&to, size, read).with_context(creating)?;
 
                     if node.executable {
-                        staged.set_mode(&to, 0o755).with_context(creating)?;
+                        staged
+                            .set_permissions(&to, Permissions::from_mode(0o755))
+                            .with_context(creating)?;
                     }
 
                     (size, checksum)
@@ -405,11 +408,11 @@ fn is_row(fs: &Filesystem, path: &Path, row: &FileRow) -> std::io::Result<bool> 
     };
 
     if let Some(target) = &row.target {
-        return Ok(metadata.kind() == Kind::Symlink && fs.read_link(path)? == Path::new(target));
+        return Ok(metadata.is_symlink() && fs.read_link(path)? == Path::new(target));
     }
 
     // Calculating the checksum is the expensive part, so leave it for last.
-    Ok(metadata.kind() == Kind::File
+    Ok(metadata.is_file()
         && i64::try_from(metadata.len()) == Ok(row.size)
         && metadata.executable() == row.executable
         && Some(read(fs, path)?.1) == row.checksum)
@@ -424,11 +427,11 @@ pub fn read(fs: &Filesystem, path: &Path) -> std::io::Result<(u64, Checksum)> {
 pub fn is_same(fs: &Filesystem, a: &Path, b: &Path) -> std::io::Result<bool> {
     let (x, y) = (fs.symlink_metadata(a)?, fs.symlink_metadata(b)?);
 
-    Ok(match (x.kind(), y.kind()) {
-        (Kind::Symlink, Kind::Symlink) => fs.read_link(a)? == fs.read_link(b)?,
-        (Kind::File, Kind::File) => {
-            x.id() == y.id() || (x.len() == y.len() && read(fs, a)? == read(fs, b)?)
-        }
-        _ => false,
-    })
+    if x.is_symlink() && y.is_symlink() {
+        return Ok(fs.read_link(a)? == fs.read_link(b)?);
+    }
+
+    Ok(x.is_file()
+        && y.is_file()
+        && (x.id() == y.id() || (x.len() == y.len() && read(fs, a)? == read(fs, b)?)))
 }

@@ -288,7 +288,7 @@ fn clear_leftovers(fs: &Filesystem, dirs: &Dirs, staged: &Staged) -> Told {
 
             let path = entry.path.display();
 
-            match crate::expose::is_generated(fs, dirs, &entry.path, entry.kind, |_| true) {
+            match crate::expose::is_generated(fs, dirs, &entry.path, entry.file_type, |_| true) {
                 Ok(true) => {
                     if let Err(e) = fs.remove_file(&entry.path) {
                         told.warning(format_args!(

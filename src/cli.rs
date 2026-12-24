@@ -835,7 +835,7 @@ impl ChoiceArgs {
 }
 
 fn capabilities(text: &str) -> Result<Capabilities, String> {
-    Capabilities::parse(text.split(','))
+    crate::capabilities::parse(text.split(','))
 }
 
 fn env_var(text: &str) -> Result<(String, String), String> {

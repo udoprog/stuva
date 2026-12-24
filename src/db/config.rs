@@ -184,7 +184,7 @@ impl Value for Capabilities {
         let mut names = json.as_array()?.iter();
 
         names.try_fold(Self::NONE, |all, name| {
-            Some(all.and(Self::named(name.as_str()?)?))
+            Some(all.union(crate::capabilities::named(name.as_str()?)?))
         })
     }
 }

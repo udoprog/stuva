@@ -25,7 +25,7 @@ use std::path::{Path, PathBuf};
 use because::Context;
 use glob::{MatchOptions, Pattern};
 use relative_path::{RelativePath, RelativePathBuf};
-use terrarium::{Filesystem, Kind};
+use terrarium::{FileType, Filesystem};
 
 use crate::db::FileRow;
 use crate::entry::File;
@@ -556,7 +556,7 @@ fn carry_one(
 
     // It can't be found if its name is not valid unicode, and there is nothing to
     // carry over in something like a socket.
-    if !matches!(find(fs, &from)?, Some(Kind::File | Kind::Symlink)) {
+    if !find(fs, &from)?.is_some_and(|found| found.is_file() || found.is_symlink()) {
         carried.notes.push(format!(
             "{path} can't be kept, so it is still in {}",
             carried.from.display()
@@ -568,7 +568,7 @@ fn carry_one(
 
     match find(fs, &to)? {
         None => {}
-        Some(Kind::Dir) => fail!(Message::DirectoryAt { path: to }),
+        Some(found) if found.is_dir() => fail!(Message::DirectoryAt { path: to }),
         Some(_)
             if unpack::is_same(fs, &from, &to).with_context(|| Message::Comparing {
                 path: from.clone(),
@@ -727,7 +727,7 @@ fn follow(fs: &Filesystem, dir: &Path, kept: &HashSet<&str>, path: &RelativePath
 
         let full = path.to_path(dir);
 
-        if find(fs, &full)? != Some(Kind::Symlink) {
+        if !find(fs, &full)?.is_some_and(|found| found.is_symlink()) {
             return Ok(Found::Carried(File::on_disk(fs, dir, &path)?));
         }
 
@@ -785,7 +785,7 @@ fn is_filled(
         && rules.decide(&row.path) == Some(Decision::Keep)
         && from.rows.iter().any(|other| other.path == row.path)
         && find(fs, &at(to.dir, &row.path))?.is_none()
-        && find(fs, &at(from.dir, &row.path))? == Some(Kind::File))
+        && find(fs, &at(from.dir, &row.path))?.is_some_and(|found| found.is_file()))
 }
 
 fn at(dir: &Path, path: &str) -> PathBuf {
@@ -793,9 +793,9 @@ fn at(dir: &Path, path: &str) -> PathBuf {
 }
 
 /// What there is at a path, if there is anything.
-fn find(fs: &Filesystem, path: &Path) -> Result<Option<Kind>> {
+fn find(fs: &Filesystem, path: &Path) -> Result<Option<FileType>> {
     match fs.symlink_metadata(path) {
-        Ok(metadata) => Ok(Some(metadata.kind())),
+        Ok(metadata) => Ok(Some(metadata.file_type())),
         Err(e)
             if matches!(
                 e.kind(),
@@ -873,7 +873,7 @@ fn create_parent(fs: &Filesystem, dir: &Path, path: &str) -> Result<()> {
     for (end, _) in path.match_indices('/') {
         let parent = at(dir, path.get(..end).unwrap_or_default());
 
-        if find(fs, &parent)?.is_some_and(|kind| kind != Kind::Dir) {
+        if find(fs, &parent)?.is_some_and(|found| !found.is_dir()) {
             fail!(Message::NotDirectory {
                 path: parent.to_owned()
             });
@@ -897,7 +897,11 @@ pub fn place(fs: &Filesystem, from: &Path, to: &Path) -> Result<()> {
         path: to.to_owned(),
     };
 
-    if fs.symlink_metadata(from).with_context(context)?.kind() == Kind::Symlink {
+    if fs
+        .symlink_metadata(from)
+        .with_context(context)?
+        .is_symlink()
+    {
         let target = fs.read_link(from).with_context(context)?;
         return fs.symlink(&target, to).with_context(context);
     }

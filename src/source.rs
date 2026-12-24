@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use because::Context;
 use percent_encoding::{AsciiSet, CONTROLS, percent_decode_str, utf8_percent_encode};
 use reqwest::Url;
-use terrarium::{Filesystem, Kind};
+use terrarium::Filesystem;
 
 use crate::archive::Archive;
 use crate::error::{Message, Result, fail};
@@ -64,7 +64,7 @@ impl Source {
         if let Ok(path) = fs.canonicalize(&path)
             && fs
                 .symlink_metadata(&path)
-                .is_ok_and(|m| matches!(m.kind(), Kind::File | Kind::Dir))
+                .is_ok_and(|m| m.is_file() || m.is_dir())
         {
             return Ok(Self::File(path));
         }

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use because::Context as _;
 use fanfare::Scope;
-use terrarium::{Filesystem, Kind};
+use terrarium::Filesystem;
 
 use super::{App, Changes, Force, STAGING};
 
@@ -116,16 +116,20 @@ fn there(fs: &Filesystem, current: &Path) -> Result<There> {
         return Ok(There::Nothing);
     };
 
-    Ok(match metadata.kind() {
-        Kind::Dir => There::Dir,
-        Kind::Symlink => {
-            let target = fs.read_link(current).with_context(context)?;
-            let parent = current.parent().unwrap_or(current);
-            let is_ours = parent.join(target).parent() == Some(parent);
-            if is_ours { There::Link } else { There::Other }
+    if metadata.is_dir() {
+        return Ok(There::Dir);
+    }
+
+    if metadata.is_symlink() {
+        let target = fs.read_link(current).with_context(context)?;
+        let parent = current.parent().unwrap_or(current);
+
+        if parent.join(target).parent() == Some(parent) {
+            return Ok(There::Link);
         }
-        _ => There::Other,
-    })
+    }
+
+    Ok(There::Other)
 }
 
 /// Tell about what came out of putting things back.
@@ -151,10 +155,7 @@ impl App {
         let fs = self.fs.clone();
 
         run_blocking(move || {
-            let is_there = |path: &Path| {
-                fs.symlink_metadata(path)
-                    .is_ok_and(|m| m.kind() == Kind::Dir)
-            };
+            let is_there = |path: &Path| fs.symlink_metadata(path).is_ok_and(|m| m.is_dir());
 
             Ok(if !is_there(&dir) && is_there(&before) {
                 before
@@ -642,7 +643,7 @@ impl App {
                     .and_then(|name| name.to_str())
                     .is_some_and(|name| name.starts_with(SWITCHING));
 
-                if is_one && switching.kind == Kind::Dir {
+                if is_one && switching.file_type.is_dir() {
                     for package in entries(&switching.path)? {
                         if let Some(name) = package.path.file_name().and_then(|name| name.to_str())
                         {

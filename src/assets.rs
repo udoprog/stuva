@@ -8,7 +8,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use because::Context;
-use terrarium::{Filesystem, Kind as FileKind};
+use terrarium::Filesystem;
 
 use crate::db::AssetId;
 use crate::dirs::Dirs;
@@ -157,9 +157,7 @@ impl Dirs {
 /// Read what is in an asset. `None` if that is gone, or is not what was chosen.
 pub fn read(fs: &Filesystem, dirs: &Dirs, asset: &Asset) -> Option<Vec<u8>> {
     let path = dirs.asset(asset);
-    let is_file = fs
-        .symlink_metadata(&path)
-        .is_ok_and(|m| m.kind() == FileKind::File);
+    let is_file = fs.symlink_metadata(&path).is_ok_and(|m| m.is_file());
     let data = is_file.then(|| fs.read(&path).ok()).flatten()?;
     asset.file.is(&data).then_some(data)
 }
@@ -208,7 +206,7 @@ pub fn clean(
             .file_name()
             .and_then(|name| Icon::from_text(name.to_str()?));
 
-        if entry.kind == FileKind::File && icon.is_some_and(|icon| !is_used(&icon)) {
+        if entry.file_type.is_file() && icon.is_some_and(|icon| !is_used(&icon)) {
             fs.remove_file(&entry.path)
                 .with_context(|| Message::Removing {
                     path: entry.path.clone(),

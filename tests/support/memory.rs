@@ -1,12 +1,20 @@
 use std::path::{Path, PathBuf};
 
+use terrarium::{Filesystem, Memory};
+
 pub trait MemoryExt {
     fn list(&self, dir: impl AsRef<Path>) -> Vec<PathBuf>;
 }
 
-impl MemoryExt for terrarium::Memory {
+impl MemoryExt for Memory {
     fn list(&self, dir: impl AsRef<Path>) -> Vec<PathBuf> {
-        fn visit(fs: &terrarium::Memory, dir: &Path, out: &mut Vec<PathBuf>) {
+        Filesystem::from(self.clone()).list(dir)
+    }
+}
+
+impl MemoryExt for Filesystem {
+    fn list(&self, dir: impl AsRef<Path>) -> Vec<PathBuf> {
+        fn visit(fs: &Filesystem, dir: &Path, out: &mut Vec<PathBuf>) {
             let entries = match fs.read_dir(dir) {
                 Ok(entries) => entries,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use because::Context;
 use ico::{IconDir, IconImage};
 use roxmltree::{Document, ParsingOptions};
-use terrarium::{Filesystem, Kind};
+use terrarium::Filesystem;
 
 use crate::db::Checksum;
 use crate::error::{Error, Message, Result, fail};
@@ -360,7 +360,7 @@ pub fn is_file(fs: &Filesystem, path: &Path) -> bool {
     let metadata = fs
         .canonicalize(path)
         .and_then(|path| fs.symlink_metadata(&path));
-    metadata.is_ok_and(|metadata| metadata.kind() == Kind::File)
+    metadata.is_ok_and(|metadata| metadata.is_file())
 }
 
 /// Tell the path of a file apart from which icon in it is meant. Both can have a

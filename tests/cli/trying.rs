@@ -4,7 +4,6 @@
 use std::path::Path;
 
 use sqll::{OpenOptions, Value, ValueType};
-use terrarium::Kind;
 
 use crate::editing::ENTRY;
 use crate::fixtures::{Item, program, tar_gz, tar_xz, tar_zst, zip};
@@ -50,17 +49,16 @@ impl Env {
         for entry in self.fs.read_dir(dir).unwrap() {
             let path = &entry.unwrap().path();
 
-            match self.fs.symlink_metadata(path).unwrap().kind() {
-                Kind::Dir => {
-                    out.push(format!("{path:?}"));
-                    self.walk(path, out);
-                }
-                Kind::Symlink => out.push(format!("{path:?} {:?}", self.fs.read_link(path))),
-                _ => {
-                    let metadata = self.fs.symlink_metadata(path).unwrap();
-                    let data = self.read(path);
-                    out.push(format!("{path:?} {metadata:?} {data:?}"));
-                }
+            let metadata = self.fs.symlink_metadata(path).unwrap();
+
+            if metadata.is_dir() {
+                out.push(format!("{path:?}"));
+                self.walk(path, out);
+            } else if metadata.is_symlink() {
+                out.push(format!("{path:?} {:?}", self.fs.read_link(path)));
+            } else {
+                let data = self.read(path);
+                out.push(format!("{path:?} {metadata:?} {data:?}"));
             }
         }
     }

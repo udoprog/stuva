@@ -19,6 +19,7 @@ mod icons;
 mod info;
 mod inspect;
 mod login;
+mod memory;
 mod moving;
 mod naming;
 mod packages;
@@ -46,8 +47,8 @@ use clap::Parser;
 use fanfare::testing::{Described, DescribedResult, Recorder};
 use fanfare::{Report, Severity};
 use stuva::{Db, Opts, Runner, Stdin, System};
-use terrarium::unix::MetadataExt;
-use terrarium::{Filesystem, Memory};
+use terrarium::unix::{MetadataExt, PermissionsExt};
+use terrarium::{Capabilities, Filesystem, Permissions};
 use tracing::Level;
 use tracing::instrument::WithSubscriber;
 use tracing_subscriber::filter::Targets;
@@ -55,6 +56,7 @@ use tracing_subscriber::prelude::*;
 
 use crate::editor::Editor;
 use crate::fixtures::{Item, program, tar_gz, tar_xz, tar_zst, target, zip};
+use crate::memory::Memory;
 use crate::server::{Asset, Server};
 use crate::windows::{Id, windows_program, windows_program_with};
 
@@ -119,12 +121,12 @@ impl Runner for Sudo {
                 panic!("{args:?}");
             };
 
-            let names = match *what {
-                "-r" => Vec::new(),
-                what => what.strip_suffix("=ep").unwrap().split(',').collect(),
+            let capabilities = match *what {
+                "-r" => Capabilities::NONE,
+                what => Capabilities::parse(what.strip_suffix("=ep").unwrap().split(',')).unwrap(),
             };
 
-            self.fs.set_capabilities(path, &names)?;
+            self.fs.set_capabilities(path, capabilities)?;
         }
 
         Ok(true)
@@ -2283,7 +2285,7 @@ trait Executable {
 impl Executable for Memory {
     fn set_executable(&self, path: impl AsRef<Path>, executable: bool) -> io::Result<()> {
         let mode = if executable { 0o755 } else { 0o644 };
-        self.set_mode(path.as_ref(), mode)
+        self.set_permissions(path, Permissions::from_mode(mode))
     }
 }
 

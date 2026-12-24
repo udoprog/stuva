@@ -12,7 +12,7 @@ use reqwest::header::{
     CONTENT_DISPOSITION, ETAG, HeaderMap, IF_MODIFIED_SINCE, IF_NONE_MATCH, LAST_MODIFIED,
 };
 use reqwest::{Client, StatusCode, Url};
-use terrarium::{File, Filesystem, Kind, Staged};
+use terrarium::{File, Filesystem, Staged};
 use tokio::sync::{Mutex, mpsc};
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -402,7 +402,7 @@ impl Cache {
         let mut partial = self.partial(&[]);
         let partial = run_blocking(move || {
             let context = || Message::Reading { path: from.clone() };
-            if fs.symlink_metadata(&from).with_context(context)?.kind() == Kind::Dir {
+            if fs.symlink_metadata(&from).with_context(context)?.is_dir() {
                 struct Sink<'a>(&'a mut Partial);
                 impl Write for Sink<'_> {
                     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
@@ -456,7 +456,7 @@ impl Cache {
         run_blocking(move || {
             let there = fs
                 .symlink_metadata(&path)
-                .is_ok_and(|m| m.kind() == Kind::File && i64::try_from(m.len()) == Ok(row.size));
+                .is_ok_and(|m| m.is_file() && i64::try_from(m.len()) == Ok(row.size));
 
             Ok(there.then_some(Cached { path, row }))
         })
@@ -618,11 +618,11 @@ fn sweep(fs: &Filesystem, dir: &Path, keep: &HashSet<String>) -> Result<Swept> {
         })?
         .unwrap_or_default();
 
-    for crate::fs::Entry { path, kind } in entries {
+    for crate::fs::Entry { path, file_type } in entries {
         let name = path.file_name().and_then(|name| name.to_str());
 
         // Anything else is nothing that stuva puts there.
-        if kind != Kind::File || name.is_some_and(|name| keep.contains(name)) {
+        if !file_type.is_file() || name.is_some_and(|name| keep.contains(name)) {
             continue;
         }
 
@@ -771,7 +771,7 @@ fn snapshot<W: Write>(
     dir: &Path,
     tar: &mut tar::Builder<W>,
 ) -> std::io::Result<()> {
-    use terrarium::unix::MetadataExt;
+    use terrarium::unix::PermissionsExt;
     let mut entries = crate::fs::read_dir(fs, dir)?;
     entries.sort_by(|a, b| a.path.cmp(&b.path));
     for entry in entries {
@@ -779,23 +779,20 @@ fn snapshot<W: Write>(
         let relative = path.strip_prefix(root).map_err(std::io::Error::other)?;
         let metadata = fs.symlink_metadata(path)?;
         let mut header = tar::Header::new_gnu();
-        header.set_mode(metadata.mode());
+        header.set_mode(metadata.permissions().mode());
         header.set_size(0);
-        match entry.kind {
-            Kind::Dir => {
-                header.set_entry_type(tar::EntryType::Directory);
-                tar.append_data(&mut header, relative, std::io::empty())?;
-                snapshot(fs, root, path, tar)?;
-            }
-            Kind::File => {
-                header.set_size(metadata.len());
-                tar.append_data(&mut header, relative, fs.open(path)?)?;
-            }
-            Kind::Symlink => {
-                header.set_entry_type(tar::EntryType::Symlink);
-                tar.append_link(&mut header, relative, fs.read_link(path)?)?;
-            }
-            _ => return Err(std::io::Error::other("unsupported file in directory")),
+        if entry.file_type.is_dir() {
+            header.set_entry_type(tar::EntryType::Directory);
+            tar.append_data(&mut header, relative, std::io::empty())?;
+            snapshot(fs, root, path, tar)?;
+        } else if entry.file_type.is_file() {
+            header.set_size(metadata.len());
+            tar.append_data(&mut header, relative, fs.open(path)?)?;
+        } else if entry.file_type.is_symlink() {
+            header.set_entry_type(tar::EntryType::Symlink);
+            tar.append_link(&mut header, relative, fs.read_link(path)?)?;
+        } else {
+            return Err(std::io::Error::other("unsupported file in directory"));
         }
     }
     Ok(())
@@ -803,10 +800,52 @@ fn snapshot<W: Write>(
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use reqwest::Url;
     use reqwest::header::{CONTENT_DISPOSITION, HeaderMap};
+    use terrarium::unix::PermissionsExt;
+    use terrarium::{Memory, Permissions};
 
-    use super::{cache_name, disposition_name, file_name};
+    use super::{cache_name, disposition_name, file_name, snapshot};
+
+    /// What type something is has a place of its own, and what a directory is
+    /// cached by must stay the same.
+    #[test]
+    fn snapshots_only_have_permission_bits() {
+        let fs = Memory::new();
+        fs.create_dir_all("/dir/sub").unwrap();
+        fs.put("/dir/sub/program", b"binary").unwrap();
+        fs.put("/dir/text", b"text").unwrap();
+        fs.symlink("text", "/dir/z").unwrap();
+        fs.set_permissions("/dir/sub", Permissions::from_mode(0o750))
+            .unwrap();
+        fs.set_permissions("/dir/sub/program", Permissions::from_mode(0o755))
+            .unwrap();
+
+        let dir = Path::new("/dir");
+        let mut tar = tar::Builder::new(Vec::new());
+        snapshot(&fs.into(), dir, dir, &mut tar).unwrap();
+        let data = tar.into_inner().unwrap();
+
+        let found = tar::Archive::new(data.as_slice())
+            .entries()
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let path = entry.path().unwrap().to_str().unwrap().to_owned();
+                (path, entry.header().mode().unwrap())
+            })
+            .collect::<Vec<_>>();
+
+        let expected = [
+            ("sub", 0o750),
+            ("sub/program", 0o755),
+            ("text", 0o644),
+            ("z", 0o777),
+        ];
+        assert_eq!(found, expected.map(|(path, mode)| (path.to_owned(), mode)));
+    }
 
     #[test]
     fn names() {

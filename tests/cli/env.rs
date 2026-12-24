@@ -2,7 +2,6 @@
 
 use clap::Parser;
 use stuva::Opts;
-use terrarium::Kind;
 use terrarium::unix::MetadataExt;
 
 use crate::fixtures::{Item, tar_gz, target};
@@ -17,12 +16,11 @@ async fn native_binary_promotes_to_wrapper_and_reverts() {
     env.ok(&["entry", "edit", "tool", "--desktop"]).await;
 
     // Starts as a symlink.
-    assert_eq!(
+    assert!(
         env.fs
             .symlink_metadata(env.path("bin/tool"))
             .unwrap()
-            .kind(),
-        Kind::Symlink
+            .is_symlink()
     );
     let desktop_before = env.text("share/applications/tool.desktop");
     assert!(
@@ -44,12 +42,11 @@ async fn native_binary_promotes_to_wrapper_and_reverts() {
         .await;
     assert!(out.stderr.contains("Changed tool"), "{out:#?}");
 
-    assert_eq!(
+    assert!(
         env.fs
             .symlink_metadata(env.path("bin/tool"))
             .unwrap()
-            .kind(),
-        Kind::File
+            .is_file()
     );
     assert!(
         env.fs
@@ -133,12 +130,11 @@ async fn native_binary_promotes_to_wrapper_and_reverts() {
     // Removing the last variable reverts back to a symlink!
     env.ok(&["entry", "edit", "tool", "--unset-env", "FOO"])
         .await;
-    assert_eq!(
+    assert!(
         env.fs
             .symlink_metadata(env.path("bin/tool"))
             .unwrap()
-            .kind(),
-        Kind::Symlink
+            .is_symlink()
     );
     let info = env.ok(&["entry", "info", "tool"]).await.stdout;
     assert!(info.contains("  kind      link\n"), "{info}");
@@ -175,12 +171,11 @@ async fn replace_reset_and_dry_run() {
         dry.stderr.contains("env B of tool: none -> \"\""),
         "{dry:#?}"
     );
-    assert_eq!(
+    assert!(
         env.fs
             .symlink_metadata(env.path("bin/tool"))
             .unwrap()
-            .kind(),
-        Kind::Symlink
+            .is_symlink()
     );
 
     // Apply, then replace all with --no-env --env.
@@ -202,12 +197,11 @@ async fn replace_reset_and_dry_run() {
 
     // --reset alone clears env and reverts to symlink.
     env.ok(&["entry", "edit", "tool", "--reset"]).await;
-    assert_eq!(
+    assert!(
         env.fs
             .symlink_metadata(env.path("bin/tool"))
             .unwrap()
-            .kind(),
-        Kind::Symlink
+            .is_symlink()
     );
 }
 
@@ -372,12 +366,11 @@ async fn rejects_invalid_vars_and_env_on_link() {
     // Clearing env at the same time as --kind link succeeds.
     env.ok(&["entry", "edit", "tool", "--kind", "link", "--no-env"])
         .await;
-    assert_eq!(
+    assert!(
         env.fs
             .symlink_metadata(env.path("bin/tool"))
             .unwrap()
-            .kind(),
-        Kind::Symlink
+            .is_symlink()
     );
 
     // --kind link + --env rejected on entry add.

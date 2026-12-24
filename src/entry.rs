@@ -428,7 +428,7 @@ impl File {
 
         let metadata = fs.symlink_metadata(&real).with_context(context)?;
 
-        if metadata.kind() != terrarium::Kind::File {
+        if !metadata.is_file() {
             return Ok(None);
         }
 

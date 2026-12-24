@@ -1,8 +1,8 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use terrarium::unix::OpenOptionsExt;
-use terrarium::{File, Filesystem, Kind, OpenOptions};
+use terrarium::unix::{OpenOptionsExt, PermissionsExt};
+use terrarium::{File, FileType, Filesystem, OpenOptions, Permissions, SystemTime};
 
 /// Treat something not being there as it having no value.
 pub(crate) fn optional<T>(result: io::Result<T>) -> io::Result<Option<T>> {
@@ -17,7 +17,7 @@ pub(crate) fn optional<T>(result: io::Result<T>) -> io::Result<Option<T>> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Entry {
     pub(crate) path: PathBuf,
-    pub(crate) kind: Kind,
+    pub(crate) file_type: FileType,
 }
 
 /// List what is in a directory, in no particular order.
@@ -25,21 +25,10 @@ pub(crate) fn read_dir(fs: &Filesystem, path: &Path) -> io::Result<Vec<Entry>> {
     fs.read_dir(path)?
         .map(|entry| {
             let entry = entry?;
-            let file_type = entry.file_type()?;
-
-            let kind = if file_type.is_file() {
-                Kind::File
-            } else if file_type.is_dir() {
-                Kind::Dir
-            } else if file_type.is_symlink() {
-                Kind::Symlink
-            } else {
-                Kind::Other
-            };
 
             Ok(Entry {
                 path: entry.path(),
-                kind,
+                file_type: entry.file_type()?,
             })
         })
         .collect()
@@ -66,13 +55,13 @@ fn make_writable(fs: &Filesystem, path: &Path) -> io::Result<()> {
 
     while let Some(dir) = queue.pop() {
         // Links are never followed.
-        if fs.symlink_metadata(&dir)?.kind() != Kind::Dir {
+        if !fs.symlink_metadata(&dir)?.is_dir() {
             continue;
         }
 
-        fs.set_mode(&dir, 0o700)?;
+        fs.set_permissions(&dir, Permissions::from_mode(0o700))?;
         let entries = read_dir(fs, &dir)?.into_iter();
-        queue.extend(entries.filter(|e| e.kind == Kind::Dir).map(|e| e.path));
+        queue.extend(entries.filter(|e| e.file_type.is_dir()).map(|e| e.path));
     }
 
     Ok(())
@@ -123,8 +112,8 @@ impl MetadataTimes for terrarium::Metadata {
             .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
     }
     fn modified_nanos(&self) -> i64 {
-        let time = self.modified().unwrap_or(std::time::UNIX_EPOCH);
-        let nanos = match time.duration_since(std::time::UNIX_EPOCH) {
+        let time = self.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let nanos = match time.duration_since(SystemTime::UNIX_EPOCH) {
             Ok(duration) => duration.as_nanos() as i128,
             Err(error) => -(error.duration().as_nanos() as i128),
         };

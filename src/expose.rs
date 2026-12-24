@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use because::Context;
 use relative_path::{RelativePath, RelativePathBuf};
 use terrarium::unix::MetadataExt;
-use terrarium::{Filesystem, Kind};
+use terrarium::{FileType, Filesystem};
 
 pub use self::replace::write;
 
@@ -82,14 +82,18 @@ impl Content {
             return Ok(None);
         };
 
-        Ok(match metadata.kind() {
-            Kind::Symlink => Some(Self::Symlink(fs.read_link(path)?)),
-            Kind::File => Some(Self::File {
+        if metadata.is_symlink() {
+            return Ok(Some(Self::Symlink(fs.read_link(path)?)));
+        }
+
+        if metadata.is_file() {
+            return Ok(Some(Self::File {
                 data: fs.read(path)?,
                 executable: metadata.executable(),
-            }),
-            _ => None,
-        })
+            }));
+        }
+
+        Ok(None)
     }
 }
 
@@ -569,12 +573,14 @@ pub fn occupant(fs: &Filesystem, dirs: &Dirs, name: &str, path: &Path) -> Result
         return Ok(Occupant::Nothing);
     };
 
-    if metadata.kind() == Kind::Dir {
+    if metadata.is_dir() {
         return Ok(Occupant::Directory);
     }
 
-    let ours = is_generated(fs, dirs, path, metadata.kind(), |package| package == name)
-        .with_context(context)?;
+    let ours = is_generated(fs, dirs, path, metadata.file_type(), |package| {
+        package == name
+    })
+    .with_context(context)?;
 
     Ok(if ours {
         Occupant::Ours
@@ -589,33 +595,33 @@ pub fn is_generated(
     fs: &Filesystem,
     dirs: &Dirs,
     path: &Path,
-    kind: Kind,
+    file_type: FileType,
     is_for: impl Fn(&str) -> bool,
 ) -> io::Result<bool> {
-    Ok(match kind {
-        Kind::Symlink => {
-            let target = fs.read_link(path)?;
-            let target = Links::new(fs, dirs).leads_to(path, &target);
+    if file_type.is_symlink() {
+        let target = fs.read_link(path)?;
+        let target = Links::new(fs, dirs).leads_to(path, &target);
 
-            let package = target
-                .strip_prefix(&dirs.packages)
-                .ok()
-                .and_then(|rest| rest.iter().next())
-                .and_then(|package| package.to_str());
+        let package = target
+            .strip_prefix(&dirs.packages)
+            .ok()
+            .and_then(|rest| rest.iter().next())
+            .and_then(|package| package.to_str());
 
-            package.is_some_and(is_for)
-        }
-        Kind::File => {
-            let mut head = Vec::new();
-            fs.open(path)?.take(4096).read_to_end(&mut head)?;
+        return Ok(package.is_some_and(is_for));
+    }
 
-            String::from_utf8_lossy(&head)
-                .lines()
-                .filter_map(|line| line.strip_prefix(MARKER))
-                .any(is_for)
-        }
-        _ => false,
-    })
+    if file_type.is_file() {
+        let mut head = Vec::new();
+        fs.open(path)?.take(4096).read_to_end(&mut head)?;
+
+        return Ok(String::from_utf8_lossy(&head)
+            .lines()
+            .filter_map(|line| line.strip_prefix(MARKER))
+            .any(is_for));
+    }
+
+    Ok(false)
 }
 
 /// Put something in place, replacing whatever is there in one go.
@@ -698,8 +704,7 @@ pub fn intact(fs: &Filesystem, dirs: &Dirs, install: &Path, placed: &Placed) -> 
 
     match placed.checksum {
         Some(expected) => {
-            fs.symlink_metadata(path)
-                .is_ok_and(|m| m.kind() == Kind::File)
+            fs.symlink_metadata(path).is_ok_and(|m| m.is_file())
                 && fs.read(path).is_ok_and(|data| checksum(&data) == expected)
         }
         None => fs.read_link(path).is_ok_and(|target| {

@@ -13,10 +13,12 @@ use because::Context as _;
 use fanfare::Scope;
 use relative_path::RelativePathBuf;
 use terrarium::Capabilities;
+use terrarium::unix::FilesystemExt as _;
 
 use super::{App, EditOptions, Locked};
 
 use crate::blocking::run_blocking;
+use crate::capabilities::explain;
 use crate::db::Install;
 use crate::entry::{Choices, File};
 use crate::error::{Message, Result, fail};
@@ -354,7 +356,7 @@ impl App {
                         "{name} might need capabilities to work, which let it do some of what only root can:"
                     );
 
-                    for line in recommended.explain() {
+                    for line in explain(recommended) {
                         text.push_str(&format!("\n  {line}"));
                     }
 
@@ -427,7 +429,7 @@ impl App {
                 .entry(&program.path)
                 .or_insert_with(|| (Capabilities::NONE, Vec::new(), true));
 
-            *all = all.and(program.chosen.unwrap_or_default());
+            *all = all.union(program.chosen.unwrap_or_default());
             names.push(&program.name);
             *agreed &= touched.agreed.contains(&program.name);
         }

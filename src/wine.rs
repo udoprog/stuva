@@ -527,11 +527,15 @@ pub fn check(fs: &Filesystem, env: &Env, path: &Path) -> Result<PathBuf> {
 
     let metadata = fs.symlink_metadata(&resolved).with_context(context)?;
 
-    match metadata.kind() {
-        terrarium::Kind::Dir => fail!(Message::WineDirectory { path }),
-        terrarium::Kind::File if metadata.executable() => Ok(path),
-        _ => fail!(Message::NotExecutable { path }),
+    if metadata.is_dir() {
+        fail!(Message::WineDirectory { path });
     }
+
+    if !metadata.is_file() || !metadata.executable() {
+        fail!(Message::NotExecutable { path });
+    }
+
+    Ok(path)
 }
 
 /// Make sure that a directory can be used as a Wine prefix of the user. Returns
@@ -565,7 +569,7 @@ pub fn check_prefix(
     }
 
     match optional(fs.symlink_metadata(&resolved)) {
-        Ok(Some(metadata)) if metadata.kind() != terrarium::Kind::Dir => {
+        Ok(Some(metadata)) if !metadata.is_dir() => {
             fail!(Message::NotDirectory { path })
         }
         Ok(..) => Ok(path),
@@ -687,7 +691,7 @@ fn is_file(fs: &Filesystem, path: &Path) -> bool {
 
 fn target(fs: &Filesystem, path: &Path) -> Option<terrarium::Metadata> {
     let metadata = fs.symlink_metadata(&fs.canonicalize(path).ok()?).ok()?;
-    (metadata.kind() == terrarium::Kind::File).then_some(metadata)
+    metadata.is_file().then_some(metadata)
 }
 
 /// Where a program is, going by `PATH`.
@@ -705,7 +709,7 @@ fn protons(fs: &Filesystem, dirs: &Dirs) -> Vec<PathBuf> {
     let steam = dirs.steam.iter().find(|dir| {
         let apps = fs.canonicalize(dir.join("steamapps"));
         apps.and_then(|dir| fs.symlink_metadata(&dir))
-            .is_ok_and(|metadata| metadata.kind() == terrarium::Kind::Dir)
+            .is_ok_and(|metadata| metadata.is_dir())
     });
 
     let mut libraries = vec![dirs.system_steam.clone().into_os_string()];

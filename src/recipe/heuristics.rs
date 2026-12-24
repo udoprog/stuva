@@ -284,8 +284,9 @@ impl Heuristics {
                     is: "privileged",
                 })?;
 
-                let capabilities = Capabilities::parse(capabilities.iter().map(String::as_str))
-                    .map_err(|reason| Error::from(Message::BadCapabilities { reason }))?;
+                let capabilities =
+                    crate::capabilities::parse(capabilities.iter().map(String::as_str))
+                        .map_err(|reason| Error::from(Message::BadCapabilities { reason }))?;
 
                 self.privileged.push((names(patterns)?, capabilities));
             }

@@ -3,7 +3,7 @@
 use crate::test_memory::MemoryExt;
 use std::path::{Path, PathBuf};
 
-use terrarium::{FileId, Kind, Memory};
+use terrarium::{FileId, Filesystem};
 
 use crate::{Env, Way, pairs};
 
@@ -14,10 +14,11 @@ impl Env {
         self.unpacked(package).join("current")
     }
 
-    /// What there is in place of `current`.
-    fn kind(&self, package: &str) -> Option<Kind> {
+    /// Whether `current` is a directory rather than a link, if it is there.
+    fn is_dir(&self, package: &str) -> Option<bool> {
         let metadata = self.fs.symlink_metadata(self.current(package)).ok()?;
-        Some(metadata.kind())
+        assert!(metadata.is_dir() || metadata.is_symlink(), "{metadata:?}");
+        Some(metadata.is_dir())
     }
 
     /// Whether a file in `current` is the one in an install.
@@ -92,17 +93,17 @@ async fn stays_the_same_between_versions() {
         assert_eq!(links(), expected);
         assert_eq!(env.read(env.path("bin/tool")), first);
 
-        let (kind, is_linked) = match *how {
-            "hardlink" => (Kind::Dir, true),
-            "copy" => (Kind::Dir, false),
-            _ => (Kind::Symlink, true),
+        let (is_dir, is_linked) = match *how {
+            "hardlink" => (true, true),
+            "copy" => (true, false),
+            _ => (false, true),
         };
-        assert_eq!(env.kind("tool"), Some(kind));
+        assert_eq!(env.is_dir("tool"), Some(is_dir));
         assert_eq!(env.is_linked("tool", "1.0", "tool"), is_linked);
 
         // There only is one while something is in use.
         env.ok(&["remove", "tool@1.0"]).await;
-        assert_eq!(env.kind("tool"), None);
+        assert_eq!(env.is_dir("tool"), None);
         assert!(env.bin().is_empty());
         assert_eq!(env.versions("tool").await, ["2.0"]);
         env.ok(&["use", "tool@2.0"]).await;
@@ -216,7 +217,7 @@ async fn changing_how_it_is_made_loses_nothing() {
 }
 
 /// Where `current` is by now that was there at first.
-fn find(fs: &Memory, packages: &Path, id: FileId) -> Option<PathBuf> {
+fn find(fs: &Filesystem, packages: &Path, id: FileId) -> Option<PathBuf> {
     let mut queue = vec![packages.to_owned()];
 
     while let Some(dir) = queue.pop() {
@@ -326,11 +327,7 @@ async fn saving_while(args: &[&str]) {
                     .fs
                     .list(env.unpacked("tool"))
                     .into_iter()
-                    .filter(|path| {
-                        env.fs
-                            .symlink_metadata(path)
-                            .is_ok_and(|m| m.kind() == Kind::File)
-                    })
+                    .filter(|path| env.fs.symlink_metadata(path).is_ok_and(|m| m.is_file()))
                     .filter(|path| env.read(path) == b"late")
                     .collect::<Vec<_>>();
 
@@ -672,8 +669,7 @@ async fn saving_after(args: &[&str]) {
             env.ok(&["files", "ignore", "tool", "other"]).await;
 
             let files = env.fs.list(env.unpacked("tool"));
-            let is_file =
-                |path: &&PathBuf| env.fs.symlink_metadata(path).unwrap().kind() == Kind::File;
+            let is_file = |path: &&PathBuf| env.fs.symlink_metadata(path).unwrap().is_file();
             let files = files.iter().filter(is_file);
             let texts = files.map(|path| env.read(path)).collect::<Vec<_>>();
 

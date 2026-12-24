@@ -3,8 +3,6 @@
 use crate::test_memory::MemoryExt;
 use std::path::{Path, PathBuf};
 
-use terrarium::Kind;
-
 use crate::{Env, release_vodka};
 
 const INSTALL: &[&str] = &["install", "owner/vodka", "--platform", "windows"];
@@ -172,7 +170,7 @@ async fn links_are_not_followed() {
     }
 
     let metadata = env.fs.symlink_metadata(env.prefix("")).unwrap();
-    assert_eq!(metadata.kind(), Kind::Dir);
+    assert!(metadata.is_dir());
 }
 
 #[tokio::test]

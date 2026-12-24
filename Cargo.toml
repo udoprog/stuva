@@ -3,7 +3,7 @@ name = "stuva"
 version = "0.0.28"
 authors = ["John-John Tedro <udoprog@tedro.se>"]
 edition = "2024"
-rust-version = "1.100"
+rust-version = "1.100.1"
 description = "Install prebuilt release archives into your home directory, and keep track of them"
 documentation = "https://udoprog.github.io/stuva/#/manual/"
 readme = "README.md"
@@ -45,7 +45,7 @@ sha2 = "0.11.3"
 similar = "3.3.0"
 sqll = { version = "0.17.0", features = ["bundled"] }
 tar = { version = "0.4.46", default-features = false }
-terrarium = "0.9.1"
+terrarium = "0.10.1"
 tokio = { version = "1.54.2", features = ["fs", "macros", "rt-multi-thread", "signal", "sync", "time"] }
 toml = "1.2.3"
 tracing = "0.1.44"
