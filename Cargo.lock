@@ -1685,7 +1685,7 @@ dependencies = [
  "jni-sys",
  "log",
  "simd_cesu8",
- "thiserror 2.0.22",
+ "thiserror 2.0.24",
  "windows-link 0.100.0",
 ]
 
@@ -1750,7 +1750,7 @@ checksum = "72f14c90e40a6133f4805b83542a7ed7364f56070b447f56e7f4e90297122209"
 dependencies = [
  "hashbrown",
  "portable-atomic",
- "thiserror 2.0.22",
+ "thiserror 2.0.24",
 ]
 
 [[package]]
@@ -1821,9 +1821,9 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "line-clipping"
-version = "0.3.8"
+version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e752191d037c44ad111a8caa762921926658402f01cc1253f7bef2020ece4f5e"
+checksum = "fc96128f24bfc91dd8b688b86038d5d1807b8105cce0a7291ca16e0d755885a5"
 dependencies = [
  "bitflags 2.13.2",
 ]
@@ -2482,7 +2482,7 @@ dependencies = [
  "rustc-hash",
  "rustls",
  "socket2",
- "thiserror 2.0.22",
+ "thiserror 2.0.24",
  "tokio",
  "tracing",
  "web-time",
@@ -2505,7 +2505,7 @@ dependencies = [
  "rustls",
  "rustls-pki-types",
  "slab",
- "thiserror 2.0.22",
+ "thiserror 2.0.24",
  "tinyvec",
  "tracing",
  "web-time",
@@ -2618,7 +2618,7 @@ dependencies = [
  "palette",
  "serde",
  "strum",
- "thiserror 2.0.22",
+ "thiserror 2.0.24",
  "unicode-segmentation",
  "unicode-truncate",
  "unicode-width",
@@ -3256,9 +3256,9 @@ dependencies = [
 
 [[package]]
 name = "siphasher"
-version = "1.0.5"
+version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "54b968a05db2b6e4775083dace666558c5ebb5fce602385006c48dfe8d68454e"
+checksum = "cec46f711611ccc34f2e73b2c8a1ae785dc993c84467a374c7f9f70cc30acfb5"
 
 [[package]]
 name = "slab"
@@ -3274,22 +3274,23 @@ checksum = "a45c9b37f353e2af7d6d19bee9af91fb0c46dec0cdf92fa014e882ee916cb56b"
 
 [[package]]
 name = "sockel"
-version = "0.26.1"
+version = "0.26.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a12b90942dbcee762903f26ce1a431798a39e0a1edfddd2b9cf124350c7c5a25"
+checksum = "9d5847daa467d94ef03648ea7a2e4c9e9d9cd882997b119eaf266cb3897306a6"
 dependencies = [
  "js-sys",
  "sockel-core",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
  "yew",
 ]
 
 [[package]]
 name = "sockel-core"
-version = "0.26.1"
+version = "0.26.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "916852f624398bcff17a9312fc648d8258c1c01d1494768f675e48019fdecb91"
+checksum = "517cc97821c47e051f73d2dffb5f7ee6cf9686aa99096a9440e92b2f2ab2ab4e"
 dependencies = [
  "yew",
 ]
@@ -3312,20 +3313,41 @@ checksum = "023a211cb3138dbc438680b32560ad89f699977624c9f8dbb95a47d5b4c07dd3"
 
 [[package]]
 name = "sqll"
-version = "0.16.2+sqlite3.55.0"
+version = "0.17.0+sqlite3.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5e2a3aaa5f52de0cdaaa72863670a6f9b20ae175e98c8d62b8bc6d757e83c8e2"
+checksum = "97e7024076163a5457ad698a04540f88bc326782831df8caa5509d7ec5c4f829"
 dependencies = [
+ "sqll-core",
  "sqll-macros",
  "sqll-sys",
  "tokio",
 ]
 
 [[package]]
-name = "sqll-macros"
-version = "0.16.2+sqlite3.55.0"
+name = "sqll-core"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "138c6c3a8be397dafaa79cbd34e8a60561c53463317fe70a1effb47cc6205e17"
+checksum = "e4bf973420706686550b09249b177cee45c3cdf627aabb0911d0f58eaec5267d"
+dependencies = [
+ "sqll-core-macros",
+]
+
+[[package]]
+name = "sqll-core-macros"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "25050d94ca83f023e45cd77776a76078a118b79dda79ca027c4d487c2a3d4be8"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "sqll-macros"
+version = "0.17.0+sqlite3.55.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5708d73ec4565f6133c3018ec1a9a45557f5209c186ff1dca8c754e17c06982d"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3334,9 +3356,9 @@ dependencies = [
 
 [[package]]
 name = "sqll-sys"
-version = "0.16.2+sqlite3.55.0"
+version = "0.17.0+sqlite3.55.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b32ed602ad5b01f48b5c03cea9726d9994c023afda6efa5cbf80b65896bd541a"
+checksum = "a4a2d4ff5dd1a51087528706dcb7912b3cf4877d91feadd218c9d8c6430048ce"
 dependencies = [
  "cc",
  "pkg-config",
@@ -3654,12 +3676,12 @@ dependencies = [
 
 [[package]]
 name = "terrarium"
-version = "0.9.3"
+version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9486d5cd717c082e0b06dd43b664bcf426fd5f59c3ce14ce6dd64aab433f1c19"
+checksum = "a4ab9ba374421fee19dcae9ef70319a447a72e753f1d6ed1413c598124bea225"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -3673,11 +3695,11 @@ dependencies = [
 
 [[package]]
 name = "thiserror"
-version = "2.0.22"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7b7327c14fbbaded77b23f1429185cf047428534ba6ca9f748e5cc2dcafc32ba"
+checksum = "c21300cb2a837045128c2d4c73955e9e85128ad08d789c1b41c24ee1b116d8d6"
 dependencies = [
- "thiserror-impl 2.0.22",
+ "thiserror-impl 2.0.24",
 ]
 
 [[package]]
@@ -3693,9 +3715,9 @@ dependencies = [
 
 [[package]]
 name = "thiserror-impl"
-version = "2.0.22"
+version = "2.0.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b986a5e7f7af45e778b1dfb9aa98546d812c3bb6b7250d58fefc5014e90b8e7b"
+checksum = "a34eeede7ab47a68da2c8682932c532f95f05d48040854615b1abea0beb3f2a1"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -3986,15 +4008,15 @@ dependencies = [
 
 [[package]]
 name = "trug-include"
-version = "0.2.0"
+version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "497bc96938170a0644b33e79713e30ab5c33efaacf05a94a535ae8bb3b7329d2"
+checksum = "f966bf42a6160860060899d40ada6bd631e14d933b93b019543bd72444cffd51"
 
 [[package]]
 name = "trug-manual"
-version = "0.4.2"
+version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca5a57494f2950b1511407cf0718debdc3fb34e842911595cf6cc45120eb6a55"
+checksum = "f1659ac2b4ce179f77312ec488b16362b63c25e74ddb34a15501dcd97cea337f"
 dependencies = [
  "sockel-core",
  "yew",
@@ -4096,7 +4118,7 @@ dependencies = [
  "sha2 0.11.3",
  "subtle",
  "tempfile",
- "thiserror 2.0.22",
+ "thiserror 2.0.24",
  "tracing",
  "unicode-normalization",
  "windows-sys 0.61.2",
@@ -4597,7 +4619,7 @@ dependencies = [
  "rustversion",
  "serde",
  "slab",
- "thiserror 2.0.22",
+ "thiserror 2.0.24",
  "tokio",
  "tokise",
  "tracing",
