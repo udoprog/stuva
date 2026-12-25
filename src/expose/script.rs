@@ -272,7 +272,7 @@ mod tests {
             prefix: &Prefix,
             chosen: &Path,
         ) -> [&'static str; 3] {
-            let filesystem = Real.into();
+            let filesystem = Real::new().into();
             let links = Links::new(&filesystem, dirs);
             let runner = Runner::from_text(chosen.to_str().unwrap()).unwrap();
 

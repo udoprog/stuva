@@ -147,7 +147,7 @@ mod removing_tests {
             fs::set_permissions(dir.join(path), mode(0o555)).unwrap();
         }
 
-        super::remove_dir_all(&Real.into(), &dir).unwrap();
+        super::remove_dir_all(&Real::new().into(), &dir).unwrap();
         assert!(!dir.exists());
 
         // What is linked to is not touched.

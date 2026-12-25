@@ -1376,7 +1376,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             let system = self.path("system");
             let path = self.path("script");
             let dirs = self.dirs();
-            let filesystem = Real.into();
+            let filesystem = Real::new().into();
             let links = Links::new(&filesystem, &dirs);
             let finder = Finder::new(&links, &path);
             let script = super::wine(finder, "a", &self.program(), graphical, &with)
@@ -1566,7 +1566,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
             let mut dirs = Dirs::new(&env, &Config::default()).unwrap();
             dirs.system_steam = scripts.path("system");
 
-            let wines = Wines::find(&Real.into(), &env, &dirs, vec![], None);
+            let wines = Wines::find(&Real::new().into(), &env, &dirs, vec![], None);
 
             let listed = wines.list.iter().map(|wine| {
                 assert!(!wine.missing);
@@ -1583,7 +1583,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
                 let vars = vars.iter().filter(|(name, _)| *name != "STUVA_WINE");
                 let output = command.envs(vars.copied()).output().unwrap();
                 let output = String::from_utf8(output.stdout).unwrap();
-                let used = wines.used(&Real.into(), chosen);
+                let used = wines.used(&Real::new().into(), chosen);
 
                 match output.lines().next() {
                     Some(path) => assert!(used.describe().ends_with(&format!(" ({path})"))),
@@ -1777,7 +1777,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
 
         let path = scripts.path("script");
         let dirs = scripts.dirs();
-        let filesystem = Real.into();
+        let filesystem = Real::new().into();
         let links = Links::new(&filesystem, &dirs);
         let finder = Finder::new(&links, &path);
         let (text, _) =
@@ -2050,7 +2050,7 @@ echo "{name}: $STEAM_COMPAT_DATA_PATH" "$@"
         let target = scripts.dirs().current("a").join("it's/bin");
         fake_script(&target, dump);
         let path = scripts.path("wrap");
-        let filesystem = Real.into();
+        let filesystem = Real::new().into();
         let links = Links::new(&filesystem, &dirs);
         let (text, finds) = super::wrapper(Finder::new(&links, &path), "a", &target, &env).unwrap();
         assert!(finds.is_same(&links, &path, &text));

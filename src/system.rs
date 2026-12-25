@@ -172,9 +172,13 @@ impl Editor for RealEditor {
 
 impl System {
     /// The actual system.
+    #[allow(
+        clippy::disallowed_types,
+        reason = "this is where the one that everything else is handed is made"
+    )]
     pub fn current() -> Self {
         Self {
-            fs: Arc::new(Real.into()),
+            fs: Arc::new(Real::new().into()),
             env: Env::current(),
             db: None,
             proxy: true,
