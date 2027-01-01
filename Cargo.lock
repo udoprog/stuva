@@ -3421,7 +3421,7 @@ dependencies = [
 
 [[package]]
 name = "stuva"
-version = "0.0.28"
+version = "0.0.29"
 dependencies = [
  "because 0.2.3",
  "clap",
